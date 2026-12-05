@@ -41,10 +41,8 @@ from backends import Unsupported  # noqa: E402
 
 BACKENDS = ("fablecut", "kdenlive-mlt")
 NATIVE = (None, "native", "native-parametric")
-# Heavy renders that would compete. Not "node server.js": a bare basename also matches unrelated node servers such
-# as a Premiere connector that runs for a whole session, which would block every render until the gate times out.
-RENDER_GATE = {"min_free_pct": 15, "timeout_s": 600, "poll_s": 5.0,
-               "processes": ("melt", "ffmpeg", "kdenlive", "aerender", "Adobe Media Encoder")}
+# Renderer detection lives in build_receipt so every gated entrypoint uses the same workload identities.
+RENDER_GATE = {"min_free_pct": 15, "timeout_s": 600, "poll_s": 5.0}
 
 
 def adapter(backend):

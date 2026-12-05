@@ -30,6 +30,9 @@ Reported by explicit input (never inferred) under "benchmark", with "benchmark_s
   render_passes, manual_interventions, interventions[], failed_ops, recovery_ops, tool_calls, save_reopen
 Identity: "backend_identity" {backend, version, deps{}, probes[{cmd, ok, first_line, stream, error}]}.
 
+The default gate watches renderer jobs and the owned FableCut export wrapper. Idle editors and application
+connectors do not establish renderer activity. Conflict entries contain PID, UID, group, start time and role.
+
 Every metric is a measured value (0 allowed) or null with a reason in "not_measured". A zero is never "unknown".
 Exit: the command's status; 75 when the gate times out; 127 when the command cannot start; 1 on a usage error.
 """
@@ -51,7 +54,11 @@ import host_memory  # noqa: E402
 SCHEMA = "splice87.build-receipt/2"
 READABLE_SCHEMAS = ("splice87.build-receipt/1", SCHEMA)
 EXIT_GATE_TIMEOUT = 75
-DEFAULT_GATE_PROCESSES = ("melt", "ffmpeg", "node server.js")
+DEFAULT_GATE_PROCESSES = ("melt", "ffmpeg", "kdenlive_render", "aerender", "fablecut-render")
+FFMPEG_INFORMATION = {"-version", "-buildconf", "-formats", "-encoders", "-decoders", "-filters", "-muxers",
+                      "-demuxers", "-protocols", "-codecs", "-devices", "-pix_fmts", "-sample_fmts",
+                      "-layouts", "-dispositions", "-colors", "-h", "-help", "--help"}
+FABLECUT_EXPORT = re.compile(r"^(?P<python>.*?\bpython(?:\d+(?:\.\d+)*)?) +(?P<script>.+) +_fablecut-render(?: |$)")
 COUNT_KEYS = ("render_passes", "manual_interventions", "failed_ops", "recovery_ops", "tool_calls")
 SAVE_REOPEN = ("pass", "fail", "untested")
 BENCH_KEYS = COUNT_KEYS + ("interventions", "save_reopen")
@@ -113,31 +120,66 @@ def host_free_pct(run=host_memory._run):
     return int(m.group(1)) if m else None
 
 
+def _render_role(command, names):
+    # The owned export wrapper exists throughout an independent FableCut export, including its headless
+    # Chrome phase. A Node server may be a connector or an idle editor and does not establish a render.
+    if "fablecut-render" in names or "node server.js" in names:
+        match = FABLECUT_EXPORT.match(command)
+        if match and not any(ch.isspace() for ch in match["python"].lstrip()) and _fablecut_export_script(match["script"]):
+            return "fablecut-render"
+    try:
+        argv = shlex.split(command)
+    except ValueError:
+        argv = command.split()
+    if not argv:
+        return None
+    executable = os.path.basename(argv[0])
+    for name in names:
+        if name in {"fablecut-render", "node server.js"}:
+            continue
+        binary, _, argument = name.partition(" ")
+        if not (argv[0] == binary or executable == binary):
+            continue
+        if argument and argument not in argv[1:]:
+            continue
+        if executable == "ffmpeg" and (len(argv) == 1 or FFMPEG_INFORMATION.intersection(argv[1:])):
+            continue
+        return binary
+    return None
+
+
+def _fablecut_export_script(raw):
+    # Check the on-disk entrypoint, including checkouts whose directory names contain spaces.
+    path = Path(raw.strip("\"'"))
+    if not path.is_absolute() or path.name != "independent_build.py":
+        return False
+    try:
+        with path.open(encoding="utf-8") as source:
+            text = source.read(64 * 1024)
+    except (OSError, UnicodeError):
+        return False
+    return all(token in text for token in ('def step_fablecut_render(', 'driver.export_job(', 'import build_receipt'))
+
+
 def conflicting_processes(names, run=host_memory._run, own_pid=None):
-    """Report observed conflicts, or None when the process sweep is unavailable."""
+    """Report active renderer identities without logging their arguments. An unreadable sweep fails closed."""
     own_pid = os.getpid() if own_pid is None else own_pid
     found, readable = [], False
-    for line in (run(["ps", "-axo", "pid=,command="]) or "").splitlines():
-        parts = line.strip().split(None, 1)
-        if len(parts) != 2 or not parts[0].isdigit():
+    fields = "pid=,pgid=,uid=,stat=,lstart=,command="
+    for line in (run(["ps", "-axww", "-o", fields]) or "").splitlines():
+        parts = line.split(None, 9)
+        if len(parts) != 10 or not all(p.isdigit() for p in parts[:3]):
             continue
         readable = True
-        if int(parts[0]) == own_pid:
+        pid, group, uid, state = parts[:4]
+        if int(pid) == own_pid or state.startswith("Z"):
             continue
-        try:
-            argv = shlex.split(parts[1])
-        except ValueError:
-            argv = parts[1].split()
-        if not argv:
-            continue
-        executable = os.path.basename(argv[0])
-        arguments = {os.path.basename(arg) for arg in argv[1:]}
-        for name in names:
-            command, _, argument = name.partition(" ")
-            if executable == command and (not argument or argument in arguments):
-                found.append(f"{parts[0]} {parts[1][:100]}")
-                break
+        role = _render_role(parts[-1], names)
+        if role:
+            started = " ".join(parts[4:9])
+            found.append(f"{pid} {role} (uid {uid}, group {group}, started {started})")
     return found if readable else None
+
 
 def default_gate_sampler(names):
     return lambda: {"free_pct": host_free_pct(), "processes": conflicting_processes(names)}
@@ -525,7 +567,8 @@ def main(argv=None):
     r.add_argument("--gate", action="store_true")
     r.add_argument("--gate-timeout", type=float, default=900.0)
     r.add_argument("--gate-free-pct", type=int, default=50)
-    r.add_argument("--gate-process", action="append", default=[])
+    r.add_argument("--gate-process", action="append", default=[],
+                   help="override watched render roles; use an executable name or executable plus exact argument")
     r.add_argument("--gate-poll", type=float, default=5.0)
     r.add_argument("--backend-version")
     r.add_argument("--dep", action="append", type=_dep, default=[])
