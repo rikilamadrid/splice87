@@ -89,6 +89,10 @@ tested, kit or synthetic), **experimental** (partial, or not run in its native a
 **planned**. A script existing is not a status; native After Effects or Premiere claims need application evidence
 recorded by the operator (`docs/adobe-validation.md`).
 
+## Creative studies
+
+For a substantial new identity, [take distinct concepts from style frames to an animated study](creative-studies.md). Use it to check typography, picture timing and sound before committing to the full edit.
+
 ## Adding a recipe
 
 Add a record to `recipes.json` with every field (`creative_recipes.py check` lists them), point `implements` at the

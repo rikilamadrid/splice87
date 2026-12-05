@@ -51,6 +51,8 @@ First use is the absence of `studio-experience.json` in the data home; only `sta
 | director (default) | creative direction, rough cut, final film | essential and standard |
 | expert | every decision, from the brief to the final film | all |
 
+For a substantial new creative identity, the [animated study](creative-lab/creative-studies.md) serves as the creative-direction review in Director mode. Expert mode also reviews the concept and frames. In Autopilot, finish the study's internal QA and proceed with the selected direction unless the director requested an intermediate screening. Straightforward edits use the existing treatment workflow.
+
 Modes never remove a gate. In every mode: originals read-only, the storage preflight, the Premiere startup check and lease, factual integrity (stamps, dates, places and song titles match the media), privacy and exclusions (asked in every mode), technical and audio QA, and no deletion without an approved plan. The list is `SAFETY_GATES` in `scripts/splice.py`, written into every brief.
 
 ## Status and resume

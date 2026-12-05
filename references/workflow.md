@@ -43,9 +43,9 @@ Conventions:
 
 - **Purpose:** offer distinct directions before committing.
 - **Inputs:** brief, catalogue, profile, the reference library (`~/.splice87/library/INDEX.md`), and any reference the director names for this film.
-- **Steps:** if the director gives a reference, fingerprint it first (`references/creative-reference.md`). Write three treatments that differ in kind, not just tempo: give each a different dominant language (`references/creative-languages.md`). Fill every field of `assets/templates/treatments.md`, including reference influences, editing grammar, pacing curve, motion graphics vocabulary and suitability for the footage. Each treatment names the technique cards it would use and the ones it would leave out (`creative_direction.py suggest`, `technique_search.py --ids`), and a seed family for its look. Recommend one and say why. Where the director wants to compare directions on screen, build a 10–20 s proof-of-concept sequence for each in Premiere (stage 7 safety rules apply), named `{PROJ} treatment-A poc v01`.
+- **Steps:** if the director gives a reference, fingerprint it first (`references/creative-reference.md`). Write three treatments that differ in kind, not just tempo: give each a different dominant language (`references/creative-languages.md`). Fill every field of `assets/templates/treatments.md`, including reference influences, editing grammar, pacing curve, motion graphics vocabulary and suitability for the footage. Each treatment names the technique cards it would use and the ones it would leave out (`creative_direction.py suggest`, `technique_search.py --ids`), and a seed family for its look. Recommend one and say why. For a substantial new creative identity, [compare style frames and make an animated study](creative-lab/creative-studies.md). If the director requests several animated options, keep the requested option count and render each from its own source.
 - **Output:** `editing/treatments.md`.
-- **Gate:** the director picks a treatment or merges several. Then fix the film's look with `scripts/motion_kit.py style … --out editing/art-direction.json` and complete `editing/creative-direction.md`.
+- **Gate:** resolve the treatment and, where a study is used, how the chosen identity works in motion. Follow the production mode's approval point. Fix the film's look in `editing/art-direction.json` and complete `editing/creative-direction.md`.
 - **Load:** `references/craft.md`, `references/creative-languages.md`, `references/creative-reference.md`; `references/motion-design.md` if graphics are part of a treatment.
 
 ## 5. Soundtrack selection and music analysis
@@ -76,7 +76,7 @@ Conventions:
 ## 7. Rough cut in Premiere
 
 - **Purpose:** get the structure on a timeline quickly and faithfully to the paper edit. **Build early:** the first real timeline should exist in the first editing session (a plan built with `native_build.py`, which journals every step and resumes with `--resume` after an interruption). Prefer visible, incremental progress in Premiere over long preparation outside it; revisions are surgical (`native_build.py --update`), not rebuilds (see "Execution safeguards").
-- **Inputs:** approved paper edit, the open project confirmed by identity check.
+- **Inputs:** approved paper edit, the open project confirmed by identity check. Where the production mode requires sign-off on an animated study, obtain it before building the full rough cut. Carry its approved choices into the rest of the film.
 - **Steps:**
   1. Back up the `.prproj` with a dated copy.
   2. Create the bins and import the selects.
