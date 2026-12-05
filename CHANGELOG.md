@@ -8,6 +8,8 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 
 ## Unreleased
 
+- The shared receipt gate distinguishes managed FableCut exports and encoder jobs from idle applications and connectors. Independent builds now use the same default renderer detection.
+
 ### Added (orchestration)
 
 - `references/orchestration.md`: two new sections. "Keep the orchestrator productive" covers independent work while workers and renders run, bounded waits, incremental delivery, and stall detection from actual CPU and output growth. "Checkpoints and usage limits" is a host-independent protocol that uses the existing `session.py task` and `handoff` records. It covers checkpoint contents and triggers, behavior at 20/10/5% remaining when the host reports usage (never estimated), and resuming from files in Claude Code or Codex.
