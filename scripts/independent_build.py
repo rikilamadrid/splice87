@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Build a production on an independent backend (FableCut or Kdenlive/MLT) from the canonical production model.
 
+  independent_build.py import --production P.json --result RESULT.json --out REVISED.json
+      read the saved FableCut project back into a canonical revision: only mapped fields (clip timing and trims,
+      title text/position/size/colour/timing, SFX timing and gain) on the frame grid; anything else refuses it.
   independent_build.py check --production P.json --sources DIR [--backend B] [--variant V]
       capability negotiation only: which elements the backend represents natively, which it refuses and why.
       Runs no program.
@@ -361,6 +364,44 @@ def cmd_build(a):
     return 0 if record["ok"] else 1
 
 
+def saved_project_file(data, project_id):
+    """FableCut keeps the ACTIVE project in DATA/project.json and writes projects/<id>/project.json only when it
+    switches away; read the file that actually holds the latest save."""
+    try:
+        active = json.loads((data / "projects" / "index.json").read_text()).get("active")
+    except (OSError, ValueError):
+        active = None
+    return data / "project.json" if active == project_id else data / "projects" / project_id / "project.json"
+
+
+def cmd_import(a):
+    """Read a saved FableCut project back into a canonical revision (only mapped, verified fields)."""
+    from backends import fablecut_import as fi
+    production = json.loads(Path(a.production).read_text())
+    record = json.loads(Path(a.result).read_text())
+    stage = record.get("stage") or {}
+    if record.get("backend") != "fablecut" or not stage.get("project_id"):
+        print("the result is not a staged FableCut build", file=sys.stderr)
+        return 3
+    staged = json.loads(Path(stage["artifacts"][0]).read_text())
+    saved_path = saved_project_file(Path(stage["editor_data"]), stage["project_id"])
+    saved = json.loads(saved_path.read_text())
+    out = fi.import_changes(production, staged, saved, record.get("variant", "default"))
+    if isinstance(out, fi.ImportRefused):
+        print("refused, nothing written:\n  " + "\n  ".join(out.problems), file=sys.stderr)
+        return 3
+    revised, changes = out
+    delta = pm.diff(production, revised)
+    Path(a.out).write_text(json.dumps(revised, indent=1) + "\n")
+    report = {"schema": "splice87.editor-import/1", "backend": "fablecut", "saved": str(saved_path),
+              "changes": changes, "diff": {k: v for k, v in delta.items() if k != "unchanged"},
+              "unchanged": len(delta.get("unchanged", []))}
+    Path(a.out).with_suffix(".import.json").write_text(json.dumps(report, indent=2, default=str) + "\n")
+    print(f"{len(changes)} editor change(s) imported into {a.out}: "
+          + ", ".join(f"{c['element']}.{c['field']}" for c in changes) if changes else f"no editor changes; {a.out} equals the production")
+    return 0
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -382,6 +423,11 @@ def main(argv=None):
     b.add_argument("--proxies", help="FableCut only: directory of editing proxies (generated on demand)")
     b.add_argument("--proxy-height", type=int, default=1080)
     b.add_argument("--proxy-gop", type=int, default=15)
+    im = sub.add_parser("import", help="read a saved FableCut project back into a canonical revision")
+    im.add_argument("--production", required=True)
+    im.add_argument("--result", required=True, help="the build's <name>.result.json")
+    im.add_argument("--out", required=True)
+    im.set_defaults(f=cmd_import)
     s = sub.add_parser("_stage")
     for k in ("backend", "production", "sources", "project", "folder", "variant", "out", "fablecut-app",
               "kdenlive-version", "mlt-version", "proxy-map"):

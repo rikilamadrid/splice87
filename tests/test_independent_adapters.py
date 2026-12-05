@@ -164,5 +164,70 @@ class IndependentBuildEntrypoint(unittest.TestCase):
             self.assertTrue(self.ib.font_installed("Avenir Next"))
 
 
+class FableCutEditorImport(unittest.TestCase):
+    """Editor changes come back only through mapped fields; everything else refuses the whole import."""
+
+    def setUp(self):
+        from backends import fablecut_import
+        self.fi = fablecut_import
+        home = tempfile.TemporaryDirectory()
+        self.addCleanup(home.cleanup)
+        self.root = Path(home.name)
+        (self.root / "source.mov").touch()
+        self.doc = {
+            "width": 640, "height": 360, "rate": {"numerator": 30, "denominator": 1},
+            "tracks": [{"id": "V1", "kind": "video"}, {"id": "V2", "kind": "video"}],
+            "media": [{"id": "camera", "file": "source.mov", "kind": "video", "sha256": sha256(b"").hexdigest()}],
+            "clips": [{"id": "first", "track": "V1", "media": "camera", "start_frame": 0, "duration_frames": 60,
+                       "in_frame": 15}],
+            "titles": [{"id": "name", "track": "V2", "text": "Before", "start_frame": 15, "duration_frames": 30,
+                        "entrance": {"type": "fade", "duration_frames": 6}, "exit": {"type": "fade", "duration_frames": 6}}],
+        }
+        with patch.object(fablecut.mapper, "probe", return_value={"duration": 9.0}):
+            self.staged = fablecut.compile_plan(self.doc, self.root)
+
+    def saved(self):
+        return deepcopy(self.staged)
+
+    def clip(self, doc, cid):
+        return next(c for c in doc["clips"] if c["id"] == cid)
+
+    def test_a_title_edit_and_a_trim_come_back_on_the_frame_grid(self):
+        saved = self.saved()
+        self.clip(saved, "name")["props"]["text"] = "After"
+        self.clip(saved, "first")["in"] = 1.0
+        revised, changes = self.fi.import_changes(self.doc, self.staged, saved)
+        self.assertEqual(revised["titles"][0]["text"], "After")
+        self.assertEqual(revised["clips"][0]["in_frame"], 30)
+        self.assertEqual({c["field"] for c in changes}, {"props.text", "in"})
+        self.assertEqual(self.doc["titles"][0]["text"], "Before")          # the input is never modified
+
+    def test_off_grid_added_and_unmapped_changes_refuse_everything(self):
+        saved = self.saved()
+        self.clip(saved, "name")["props"]["text"] = "After"
+        self.clip(saved, "first")["start"] = 0.01
+        result = self.fi.import_changes(self.doc, self.staged, saved)
+        self.assertIsInstance(result, self.fi.ImportRefused)
+        saved = self.saved()
+        saved["clips"].append({"id": "extra", "kind": "text", "track": "V2", "start": 0, "duration": 1})
+        self.assertIn("extra: added in the editor", str(self.fi.import_changes(self.doc, self.staged, saved)))
+        saved = self.saved()
+        self.clip(saved, "first")["props"]["fit"] = "fill"
+        self.assertIn("props.fit changed and has no mapping",
+                      str(self.fi.import_changes(self.doc, self.staged, saved)))
+
+    def test_an_unchanged_project_imports_no_changes(self):
+        revised, changes = self.fi.import_changes(self.doc, self.staged, self.saved())
+        self.assertEqual((revised, changes), (self.doc, []))
+
+    def test_the_active_project_is_read_from_the_live_file(self):
+        import independent_build as ib
+        (self.root / "projects" / "p_1").mkdir(parents=True)
+        (self.root / "projects" / "index.json").write_text('{"active": "p_1"}')
+        self.assertEqual(ib.saved_project_file(self.root, "p_1"), self.root / "project.json")
+        self.assertEqual(ib.saved_project_file(self.root, "p_2"), self.root / "projects" / "p_2" / "project.json")
+
+
+
 if __name__ == "__main__":
     unittest.main()
