@@ -17,6 +17,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fe_testkit import ModuleEnv  # noqa: E402
@@ -150,6 +151,53 @@ class Availability(Base):
         S = load("storage")
         with self.assertRaises(SystemExit):
             S.load_policy()
+
+
+class ActiveStorage(Base):
+    def test_refuses_a_wrong_registered_source_volume_before_work_begins(self):
+        self.standard()
+        self.probe.uuids = {str(self.ext.parent): "bbbb-2"}
+        with self.assertRaisesRegex(self.PR.Unavailable, "is not the configured aaaa-1"):
+            self.PR.MountedStorage(self.film(self.internal), [self.ext / "source.mov"], probe=self.probe)
+
+    def test_a_disconnected_mount_is_unavailable_even_if_its_directory_exists(self):
+        self.standard()
+        project = self.film(self.internal)
+        disconnected = False
+        ismount = os.path.ismount
+
+        def mounted(path):
+            if path == self.ext.parent:
+                return not disconnected
+            return ismount(path)
+
+        with patch.object(self.PR.os.path, "ismount", side_effect=mounted):
+            storage = self.PR.MountedStorage(project, [self.ext / "source.mov"], probe=self.probe)
+            disconnected = True
+            with self.assertRaisesRegex(self.PR.Unavailable, "volume is not mounted"):
+                storage.check()
+
+    def test_a_replacement_source_directory_stops_until_a_fresh_verification(self):
+        self.standard()
+        project = self.film(self.internal)
+        source = self.ext / "source.mov"
+        source.touch()
+        original = self.ext.with_name("Original Productions")
+        ismount = os.path.ismount
+        with patch.object(self.PR.os.path, "ismount", side_effect=lambda p: p == self.ext.parent or ismount(p)):
+            storage = self.PR.MountedStorage(project, [source], probe=self.probe)
+            storage.check()
+            self.ext.rename(original)
+            self.ext.mkdir()
+            source.touch()
+            with self.assertRaisesRegex(self.PR.Unavailable, "identity changed"):
+                storage.check()
+            source.unlink()
+            self.ext.rmdir()
+            original.rename(self.ext)
+            with self.assertRaises(self.PR.Unavailable):
+                storage.check()
+            self.PR.MountedStorage(project, [source], probe=self.probe).check()
 
 
 class Resolution(Base):

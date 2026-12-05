@@ -18,6 +18,10 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 
 - Substantial creative productions use distinct treatments, representative style frames and a short animated study before the full cut (`references/creative-lab/creative-studies.md`). The production mode decides who reviews; a director's study approval is recorded on its exact bytes with `story_review.py approve-artifact`, scoped to the study (an opening is not the film).
 
+### Fixed
+
+- Premiere native builds pause when known production storage disappears or changes identity. Resume uses the existing journal after the operator verifies the remounted volumes and Premiere’s media state.
+
 ## 1.19.0 — 2026-12-05
 
 ### Added (Creative Lab on the independent route)

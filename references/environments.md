@@ -164,7 +164,7 @@ Tried: the lease and register flow (18 cases in a scratch folder); handoff harde
 
 ## Session continuity
 
-Save a private checkpoint before substantial implementation, delegation, renders, native operations, integration and context resets. Save again when a dependency completes or the next operation changes. Use a stable harness ID for engineering and `--project ROOT` for a production. The command can be run from either host, including with another checkout of the skill.
+Save a private checkpoint before substantial implementation, delegation, renders, native operations, integration and context resets. Save again after a push, a hosted job submission, a release boundary, or a change to the next operation. Record hosted run IDs or links with `--test` and local watcher PIDs with `--pid`. Keep recovery evidence outside temporary directories. Use a stable harness ID for engineering and `--project ROOT` for a production. The command can be run from either host, including with another checkout of the skill.
 
 ```sh
 python3 scripts/splice.py checkpoint save --id my-film --identity 'Film session' \
