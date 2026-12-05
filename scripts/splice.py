@@ -215,6 +215,7 @@ VERBS = {
     "start": ("start a new film, or continue its brief", "Start a new film", None),
     "resume": ("continue where the production stopped", "Resume", None),
     "status": ("where are we, and what comes next", "Where are we?", None),
+    "checkpoint": ("save or recover a private session checkpoint", "Resume a harness checkpoint", None),
     "doctor": ("check this machine: apps, tools, storage", "Check my setup", None),
     "inspire": ("a short menu of looks for this film, with reasons", "Propose a look for this film", None),
     "update": ("is this install current, and how to update it", "Is SPLICE 87 up to date?", None),
@@ -1087,6 +1088,39 @@ def lease_advice(rows, root):
     return blockers, notes, nxt
 
 
+def orchestration_of(root):
+    """Show actual run availability from the existing orchestration ledger in status and resume."""
+    import orchestrate_plan as orchestration
+    import session
+
+    tasks = (session.load(session.tasks_path(root), {}) or {}).get("tasks", {})
+    rows = []
+    for phase, task in tasks.items():
+        if task.get("status") == "done" or not task.get("phase"):
+            continue
+        path = orchestration.plan_file_default(root, phase)
+        if not path.is_file():
+            continue
+        try:
+            plan = orchestration.load_plan(path)
+            if plan.get("project") != str(root) or plan.get("phase") != phase:
+                raise orchestration.PlanError("plan identity does not match the project ledger")
+            state = orchestration.status(orchestration.live(plan))
+            if not state["complete"]:
+                rows.append(dict(state, plan_file=str(path)))
+        except (orchestration.PlanError, OSError, ValueError, KeyError) as err:
+            rows.append(dict(phase=phase, action=f"inspect project ledger and plan ({err})", plan_file=str(path)))
+    return rows
+
+
+def print_orchestration(rows):
+    for row in rows:
+        print(f"orchestration {row['phase']}: {row['action']}")
+        if row.get("inspect"):
+            for run in row["inspect"]:
+                print(f"  {run['id']}: {run['reason']}")
+
+
 def dashboard(root):
     root = Path(root).resolve()
     if not is_production(root):
@@ -1133,12 +1167,17 @@ def dashboard(root):
                                            .values()) if isinstance(t, dict) and t.get("status") == "running"]
     except Exception:                                        # noqa: BLE001
         pass
+    orchestration = orchestration_of(root)
+    if not blockers and not lease_next:
+        ready_inline = next((row for row in orchestration if row.get("productive_inline") or row.get("inline_fallback")), None)
+        if ready_inline:
+            nxt = ready_inline["action"]
     return {"production": root.name, "root": str(root), "mode": (doc or {}).get("mode"),
             "lifecycle": lifecycle_of(root), "stage": current_stage(root),
             "phases": [{"key": k, "label": lb, "done": bool(d), "evidence": d, "note": n}
                        for k, lb, d, n, _ in phases],
             "to_confirm": [p[1] for p in gaps],
-            "tasks_running": tasks_running, "exports": exports_of(root),
+            "tasks_running": tasks_running, "orchestration": orchestration, "exports": exports_of(root),
             "decisions": open_decisions(doc) if doc else [], "resources": res, "retention": retention_of(root),
             "leases": leases, "lease_notes": lease_notes, "blockers": blockers, "backend": backend, "next": nxt}
 
@@ -1158,6 +1197,7 @@ def cmd_status(a):
     print("done: " + (", ".join(done) or "nothing yet"))
     if d["tasks_running"]:
         print("in progress: " + ", ".join(d["tasks_running"]))
+    print_orchestration(d.get("orchestration", []))
     print("review exports: " + (", ".join(d["exports"]) or "none yet"))
     print("open decisions: " + ("; ".join(d["decisions"]) or "none"))
     r = d["resources"]
@@ -1184,7 +1224,7 @@ def cmd_resume(a):
     d = dashboard(root_of(a))
     if a.json:
         print(json.dumps({"skip": [p for p in d.get("phases", []) if p["done"]], "next": d["next"],
-                          "production": d["production"]}, indent=1))
+                          "production": d["production"], "orchestration": d.get("orchestration", [])}, indent=1))
         return 0
     if not d["production"]:
         print(f"Nothing to resume in {d['root']}.\nNext: {d['next']}")
@@ -1199,6 +1239,7 @@ def cmd_resume(a):
         print("To confirm (no evidence yet, although later work exists; not assumed done):")
         for g in d["to_confirm"]:
             print(f"  - {g}")
+    print_orchestration(d.get("orchestration", []))
     for p in d["phases"]:
         if p["note"]:
             print(f"  note: {p['note']}")
@@ -1215,6 +1256,8 @@ def cmd_resume(a):
 def main(argv=None):
     ap = argparse.ArgumentParser(description="SPLICE 87 commands (see references/studio-experience.md)")
     sub = ap.add_subparsers(dest="verb")
+    import session_checkpoint
+    session_checkpoint.add_parser(sub.add_parser("checkpoint"))
     h = sub.add_parser("help")
     h.add_argument("verb", nargs="?")
     d = sub.add_parser("doctor")
@@ -1237,11 +1280,15 @@ def main(argv=None):
     for name, (_, _, route) in VERBS.items():
         if route is not None:
             sub.add_parser(name).add_argument("rest", nargs=argparse.REMAINDER)
-    for p in sub.choices.values():
+    for verb, p in sub.choices.items():
+        if verb == "checkpoint":
+            continue
         p.add_argument("--project", help="production folder (default: the current folder)")
         if not any(x.dest == "json" for x in p._actions):
             p.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
+    if a.verb == "checkpoint":
+        return session_checkpoint.command(a)
     if not a.verb:
         return cmd_help(argparse.Namespace(verb=None))
     if VERBS.get(a.verb, (0, 0, None))[2] is not None:

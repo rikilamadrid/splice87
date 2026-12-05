@@ -135,6 +135,12 @@ class NoDuplicatedWork(unittest.TestCase):
         self.assertEqual(sorted(s["id"] for s in got["skipped"]), ["b", "c"])
         self.assertEqual(sorted(got["assignments"]), ["a", "d"], "a skipped dependency is satisfied, not missing")
 
+    def test_duplicate_dependency_still_waits_for_the_original_task(self):
+        st = op.dispatch([task("original", key="assets"), task("alias", key="assets"),
+                          task("edit", kind="premiere", depends_on=["alias"])], host="codex", ws=CALM)
+        self.assertEqual(st["items"]["edit"]["depends_on"], ["original"])
+        self.assertEqual(op.runnable(st), ["original"])
+
     def test_waiting_never_polls(self):
         w = op.plan([task("a")], CALM)["waiting"]
         self.assertFalse(w["poll"])
@@ -214,7 +220,9 @@ class Recorded(unittest.TestCase):
         self.lease = {"project": str(self.project), "generation": 1}
         for patcher in (mock.patch.object(session, "environment", return_value=self.env),
                         mock.patch.object(session, "require_authorised", return_value=True),
-                        mock.patch.object(session, "lease_state", return_value=("mine", self.lease))):
+                        mock.patch.object(session, "lease_state", return_value=("mine", self.lease)),
+                        mock.patch.object(session, "DATA", self.project / "private"),
+                        mock.patch.object(session, "PREMIERE_LEASE", self.project / "private/premiere.json")):
             patcher.start()
             self.addCleanup(patcher.stop)
         patcher = mock.patch.object(op, "workstation", return_value=dict(CALM))
@@ -363,6 +371,129 @@ class Recorded(unittest.TestCase):
         self.work("a")
         self.st("done", "a", "--summary", "I did it")
         self.assertEqual(self.runs()["run1.a"]["status"], "done")
+
+    def test_inline_native_edit_runs_while_a_delegated_render_uses_the_only_slot(self):
+        render = task("render", kind="research")
+        edit = task("edit", kind="premiere")
+        another = task("another-edit", kind="premiere", depends_on=["edit"])
+        integrate = task("integrate", kind="premiere", depends_on=["render"])
+        self.dispatch([render, edit, another, integrate], "--max-workers", "1")
+        self.st("start", "render", "--reserve")
+        self.st("attach", "render", "--worker-id", "actual-render-agent")
+        self.assertTrue(self.st("status")["premiere_blocked"])
+        self.st("start", "edit", ok=2)
+        session.save(session.PREMIERE_LEASE, {**self.lease, "holder": self.env})
+        with mock.patch.object(session, "alive", return_value=True):
+            info = self.st("status")
+            self.assertEqual(info["productive_inline"], "edit")
+            self.assertIsNone(info["wait_seconds"])
+            self.st("start", "edit")
+            self.st("start", "integrate", ok=2)
+            self.assertEqual(self.st("status")["wait_seconds"], 60)
+            self.work("edit")
+            self.st("done", "edit")
+            self.assertEqual(self.st("status")["productive_inline"], "another-edit")
+            self.work("render")
+            self.st("done", "render")
+            self.assertEqual(self.st("start", "integrate")["counts"]["running"], 1)
+            self.assertIn("already has an active inline task", self.st("start", "another-edit", ok=2))
+
+    def test_reservation_and_inspection_keep_ownership_until_process_exit(self):
+        self.dispatch()
+        reserved = self.st("start", "a", "--reserve")
+        self.assertIn("no attached worker identity", reserved["inspect"][0]["reason"])
+        self.st("start", "a", "--reserve", ok=2)
+        self.work("a")
+        self.assertIn("attach the actual worker identity", self.st("done", "a", ok=2))
+        with mock.patch.object(session, "proc_status", return_value={"state": "alive", "started": "today"}), \
+                mock.patch.object(session, "sh", return_value="00:00:01.00"):
+            info = self.st("attach", "a", "--worker-id", "host-actual-a", "--pid", "123")
+            self.assertEqual(info["running"][0]["activity"]["cpu"], "00:00:01.00")
+            self.assertIn("still live", self.st("fail", "a", ok=2))
+            self.assertIn("already recorded", self.st("inspect", "a", "--pid", "456", ok=2))
+            with mock.patch.object(op, "elapsed", return_value=200):
+                self.assertIn("no recent observed progress", self.st("inspect", "a")["inspect"][0]["reason"])
+        with mock.patch.object(session, "proc_status", return_value={"state": "zombie"}):
+            self.assertIn("subprocess exited", self.st("inspect", "a")["inspect"][0]["reason"])
+            self.st("fail", "a", "--summary", "render process exited without usable evidence")
+        self.st("start", "a", "--retry", "--inline")
+        self.work("a", "retry output")
+        self.st("done", "a")
+        self.assertEqual(self.runs()["run1.a"]["status"], "failed")
+        self.assertEqual(self.runs()["run1.a:2"]["mechanism"], "inline")
+        self.assertEqual(self.runs()["run1.a:2"]["status"], "done")
+
+    def test_thresholds_disable_new_workers_and_handoff_keeps_existing_evidence(self):
+        from session_checkpoint import allowance, snapshot, location
+        self.dispatch()
+        def save_usage(percent):
+            snapshot(location(project=self.project), self.env, identity="test", initiative="test", boundary="progress",
+                     next_operation="verify", usage=allowance(percent, "Observed account display"))
+        self.st("start", "a")
+        save_usage(15)
+        self.assertIn("finish the active worker", self.st("start", "b", ok=2))
+        save_usage(9)
+        self.assertEqual(self.st("status")["inline_fallback"], "b")
+        self.st("start", "b", ok=2)
+        save_usage(4)
+        self.assertIn("account allowance", self.st("start", "b", "--inline", ok=2))
+        self.work("a")
+        self.st("done", "a")
+        self.assertEqual(self.st("status")["action"], "checkpoint and hand off")
+
+    def test_reclaimed_plan_routes_only_new_runs_through_the_replacement_host(self):
+        self.dispatch(None, "--routing", str(self.routing))
+        self.st("start", "a", "--worker-id", "old-worker")
+        self.work("a")
+        self.st("done", "a")
+        replacement = {**self.env, "harness": "claude-code", "pid": 11, "pid_started": "later"}
+        with mock.patch.object(session, "environment", return_value=replacement), \
+                mock.patch.object(session, "gone", return_value="old process exited"):
+            rc, out = op.session_task(self.project, "reclaim", "--id", "run1")
+            self.assertEqual(rc, 0, out)
+            ready = next(i for i in self.st("next") if i["id"] == "b")
+            self.assertEqual(ready["model"], "unknown")
+            self.assertNotIn("observed-a", ready["prompt"])
+            state = self.st("start", "b", "--reserve")
+            self.assertEqual(state["host"], "claude-code")
+        self.assertEqual(self.runs()["run1.a"]["mechanism"], "Codex sub-agent")
+        self.assertEqual(self.runs()["run1.b"]["mechanism"], "Agent tool")
+
+    def test_unattached_reservation_requires_reconciliation_before_retry(self):
+        self.dispatch()
+        self.st("start", "a", "--reserve")
+        self.assertIn("reconcile the unattached", self.st("fail", "a", ok=2))
+        self.st("start", "a", "--retry", "--reserve", ok=2)
+        self.st("fail", "a", "--reconciled", "--summary", "The originating host confirms no worker was launched")
+        self.st("start", "a", "--retry", "--reserve")
+        self.assertTrue(self.runs()["run1.a:2"]["reserved"])
+
+    def test_a_dependent_cannot_start_after_its_prerequisite_evidence_changes(self):
+        self.dispatch([task("prepare"), task("integrate", depends_on=["prepare"])])
+        self.st("start", "prepare")
+        self.work("prepare")
+        self.st("done", "prepare")
+        self.work("prepare", "a different output")
+        self.assertIn("evidence changed", self.st("start", "integrate", ok=2))
+        self.assertNotIn("run1.integrate", self.runs())
+
+    def test_usage_gates_direct_session_dispatch_and_applies_across_phases(self):
+        from session_checkpoint import allowance, snapshot, location
+        self.dispatch()
+        snapshot(location(project=self.project), self.env, identity="test", initiative="test", boundary="progress",
+                 next_operation="verify", usage=allowance(15, "Observed account display"))
+        self.st("start", "a", "--reserve")
+        rc, out = op.session_task(self.project, "start", "--id", "sibling", "--criteria", "other.md")
+        self.assertEqual(rc, 0, out)
+        args = ("--id", "sibling", "--run-id", "sibling.a", "--worker-id", "new-worker", "--files", "other.md")
+        rc, out = op.session_task(self.project, "dispatch", *args, "--mechanism", "native")
+        self.assertEqual(rc, 2, out)
+        self.assertIn("finish the active worker", out)
+        snapshot(location(project=self.project), self.env, identity="test", initiative="test", boundary="handoff",
+                 next_operation="verify", usage=allowance(4, "Observed account display"))
+        rc, out = op.session_task(self.project, "dispatch", *args, "--mechanism", "inline")
+        self.assertEqual(rc, 2, out)
+        self.assertIn("account allowance", out)
 
     def test_without_the_project_lease_nothing_is_recorded(self):
         with mock.patch.object(session, "lease_state", return_value=("other", {})):

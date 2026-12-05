@@ -411,7 +411,9 @@ def r1a_standing_authorisation_not_reasked():
     before = (home / "environments.json").read_bytes()
     for _ in range(2):
         rc, out = run(home, "status", "--project", str(proj))
-        has(out, "standing authorisation, do not ask again")
+        expected = ("authorised-unverifiable" if ME["account"] == "unknown" else
+                    "standing authorisation, do not ask again")
+        has(out, expected)
         lacks(out, "ask the director, then record")
     rc, out = run(home, "authorise", "--label", "again", "--basis", "asked again by mistake")
     assert rc == 0
@@ -441,7 +443,9 @@ def r1c_real_register_format_still_authorises():
         has(out, "not-registered")
         print("    (this environment is not in the real register: checked that the file loads)")
         return
-    has(out, f"authorised  : authorised — standing", entry["label"])
+    expected = ("authorised  : authorised-unverifiable" if entry.get("account", "unknown") == "unknown" else
+                "authorised  : authorised — standing")
+    has(out, expected, entry["label"])
     rc, out = run(home, "authorise", "--label", "dup", "--basis", "scratch duplicate", "--scope", entry["scope"])
     has(out, "already authorised")
     assert (home / "environments.json").read_bytes() == (REAL_HOME / "environments.json").read_bytes()

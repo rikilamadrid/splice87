@@ -8,9 +8,12 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 
 ## Unreleased
 
+- Private, usage-aware session checkpoints through `splice.py checkpoint` and `session.py checkpoint`, with read-only recovery of Git state, task evidence, observed subprocesses and leases.
+- Production orchestration continues ready inline work during independent delegated jobs. The existing session ledger records output reservations before launch, observed progress and explicit retry attempts. Studio Experience shows actionable inline work in status and resume.
+
 ### Added (orchestration)
 
-- `references/orchestration.md`: two new sections. "Keep the orchestrator productive" covers independent work while workers and renders run, bounded waits, incremental delivery, and stall detection from actual CPU and output growth. "Checkpoints and usage limits" is a host-independent protocol that uses the existing `session.py task` and `handoff` records. It covers checkpoint contents and triggers, behavior at 20/10/5% remaining when the host reports usage (never estimated), and resuming from files in Claude Code or Codex.
+- `references/orchestration.md`: "Keep the orchestrator productive and checkpointed" ties the run loop (independent inline work while workers run, bounded waits, stall inspection from actual activity) to one checkpoint record, `splice.py checkpoint`, including the 20/10/5% account-allowance rules (only when the host shows them).
 
 ### Added (Project Independence: independent builds; refs #72)
 

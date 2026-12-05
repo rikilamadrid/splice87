@@ -75,7 +75,7 @@ class Base(unittest.TestCase):
 class Routing(Base):
     def test_every_verb_routes_to_a_handler_or_an_honest_fallback(self):
         for verb, (_, plain, route) in splice.VERBS.items():
-            out = self.run_splice(verb)
+            out = self.run_splice(verb, "--help", project=False) if verb == "checkpoint" else self.run_splice(verb)
             if route is None:
                 self.assertNotIn("is not automated", out, verb)
             else:
@@ -83,11 +83,19 @@ class Routing(Base):
                 self.assertIn(plain, out, verb)
                 self.assertIn("scripts/", out, verb)
         self.assertEqual(set(splice.VERBS), {"start", "resume", "status", "import", "inspire", "edit", "review",
-                                             "export", "archive", "doctor", "update", "help"})
+                                             "export", "archive", "doctor", "update", "help", "checkpoint"})
         for route in (r for _, _, r in splice.VERBS.values() if r):
             for item in route:
                 if item.startswith("python3 scripts/"):
                     self.assertTrue((SKILL / item.split()[1]).is_file(), item)
+
+    def test_checkpoint_round_trip_through_normal_studio_router(self):
+        result = self.run_splice("checkpoint", "save", "--id", "synthetic", "--identity", "test",
+                                 "--initiative", "fixture", "--boundary", "handoff", "--next-operation", "resume proof")
+        self.assertIn("periodic-checkpoints", result)
+        recovered = json.loads(self.run_splice("checkpoint", "recover", "--id", "synthetic"))
+        self.assertEqual(recovered["checkpoint"]["next_operation"], "resume proof")
+        self.assertTrue(Path(recovered["path"]).is_relative_to(self.data))
 
     def test_no_verb_prints_help(self):
         self.assertIn("start", self.run_splice(project=False))
@@ -344,6 +352,24 @@ class StatusResume(Base):
         self.assertIn("creative_direction.py check", nxt)
         self.assertNotIn("analyze_footage", nxt)             # discovery has evidence: never repeated
         self.assertIn("Summer rough v01.mp4", self.run_splice("status"))
+
+    def test_status_and_resume_surface_ready_inline_work_during_a_worker_run(self):
+        import orchestrate_plan as orchestration
+        self.complete_autopilot_brief()
+        plan = orchestration.dispatch([{"id": "render", "kind": "research"},
+                                       {"id": "fill-cue-sheet", "kind": "mechanical", "tokens": 500}],
+                                      host="codex", ws=dict(cpus=8, pressure=1, swap_gb=0, observed=True),
+                                      phase="production")
+        plan.update(project=str(self.proj.resolve()), phase="production")
+        orchestration.save_plan(orchestration.plan_file_default(self.proj, "production"), plan)
+        ledger = self.proj / ".film-editor/tasks.json"
+        ledger.write_text(json.dumps({"tasks": {"production": {"id": "production", "status": "running",
+            "phase": {"max_workers": 1, "runs": {"production.render": {
+                "status": "running", "mechanism": "Codex sub-agent", "worker_id": "host-render"}}}}}}))
+        for verb in ("status", "resume"):
+            dashboard = json.loads(self.run_splice(verb, "--json"))
+            self.assertEqual(dashboard["orchestration"][0]["productive_inline"], "fill-cue-sheet")
+            self.assertIn("fill-cue-sheet", dashboard["next"])
 
     def test_templates_are_not_evidence(self):
         self.complete_autopilot_brief()
