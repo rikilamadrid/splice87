@@ -684,6 +684,20 @@ def sequences_of(prproj):
 
 # ---------------------------------------------------------------- classification
 
+def creative_approval_keys(root, shared=()):
+    """Use one dependency set for this production and the others already scanned."""
+    from story_review import approval_inventory
+
+    keys, problems = {}, []
+    for project in (root, *shared):
+        approvals, blocked = approval_inventory(project)
+        problems.extend(f"{project.name}: {problem}" for problem in blocked)
+        for record in approvals:
+            for path in (record["record"], *(asset["path"] for asset in record["assets"])):
+                for key in keys_of(project / path):
+                    keys[key] = record["record"]
+    return keys, problems
+
 class Context:
     """Everything one classification needs; built fresh at plan time and again at apply time."""
 
@@ -699,6 +713,9 @@ class Context:
         self.cats = PROFILE_CATS["approve-version" if operation == "approve-version" else profile] if operation else set()
         self.blockers, self.uncertainties = [], []
         self.files, self.links = scan_files(root)
+        related = list(other_productions(root, pol, also_scan))
+        self.approved_artifacts, approval_problems = creative_approval_keys(root, related)
+        self.blockers.extend(approval_problems)
         self.real_root = os.path.realpath(root)
         self.permanent = {x.casefold() for x in S.config(root).get("permanent_dirs") or []}
         # Premiere projects of this production: main projects and auto-saves/backups
@@ -723,7 +740,7 @@ class Context:
             for k in keys:
                 self.refs.setdefault(k, set()).add(rel)
         self.other_projects = []
-        for prod in other_productions(root, pol, also_scan):
+        for prod in related:
             try:
                 found = list(project_files(prod))
             except Refused as e:
@@ -865,6 +882,11 @@ class Context:
         ext = p.suffix.lower()
         low = rel.casefold()
         parts = [x.casefold() for x in p.parts]
+        if self.approved_artifacts:
+            records = sorted(self.approved_artifacts[key] for key in keys_of(self.root / rel)
+                             if key in self.approved_artifacts)
+            if records:
+                return REQUIRED, None, f"exact creative approval recorded in {records[0]}", None
         if ext in ARCHIVES or low.endswith(".tar.gz"):
             return self.original(rel, "archive file")
         if ext in CAMERA:
@@ -1440,10 +1462,15 @@ def make_reclaim_plan(project, products_archive=None, products_folder=None, by=N
     products = products_ref(ldoc, products_archive, products_folder)
     rep = L.verify_final_products(root, dict(ldoc, **products), pol, vault_config, inspector)   # archive re-hashed
     files, links = scan_files(root)
+    approval_keys, approval_problems = creative_approval_keys(root, other_productions(root, pol))
+    protected = {}
     candidates = []
     for rel, f in sorted(rep["files"].items()):
         info = files.get(rel)
         if info is None:
+            continue
+        if approval_keys and approval_keys.keys() & keys_of(root / rel):
+            protected[rel] = "named by creative approval evidence"
             continue
         cat = RECLAIM_KINDS[f["kind"]]
         reason = {"archived": f"identical to {f.get('archive_path')} in the final-products archive",
@@ -1462,7 +1489,7 @@ def make_reclaim_plan(project, products_archive=None, products_folder=None, by=N
             "products": {**products, "manifest_sha256": rep["manifest_sha256"], "folder": rep["folder"],
                          "archived_files": rep["archived_files"], "closeout_plan": rep["closeout_plan"]},
             "candidates": sorted(candidates, key=move_order), "by_category": by_cat, "also_scan": [],
-            "protected": {}, "unknown": [{"path": u, "reason": "not covered"} for u in rep["unique_local"][:200]],
+            "protected": protected, "unknown": [{"path": u, "reason": "not covered"} for u in rep["unique_local"][:200]],
             "unknown_count": len(rep["unique_local"]),
             "symlinks": {"count": len(links), "pointing_outside": sum(1 for l in links if not l["inside"]),
                          "note": "symlinks are never followed, never proposed, and their targets never touched"},
@@ -1470,7 +1497,7 @@ def make_reclaim_plan(project, products_archive=None, products_folder=None, by=N
             "offline_before": [], "retained_deliverables": [], "contributions": [],
             "vault": {"configured": None, "used": False, "status": "final-products archive (see products)"},
             "estimate": estimate, "recovery_location": recovery_location(root, plan_id),
-            "tracked": {"files": {}, "other_projects": {}}, "blockers": list(rep["problems"]), "uncertainties": [],
+            "tracked": {"files": {}, "other_projects": {}}, "blockers": [*rep["problems"], *approval_problems], "uncertainties": [],
             "delivery_package": None, "photos_evidence": None,
             "note": "Proposal only. Nothing was moved. Apply needs the director's approval and the token."}
     return store_plan(root, plan)
@@ -1504,7 +1531,7 @@ def reclaim_summary(plan):
     return "\n".join(lines)
 
 
-def reclaim_pending(root, plan, pol, js, is_excluded, vault_config=None, inspector=None):
+def reclaim_pending(root, plan, pol, js, is_excluded, vault_config=None, inspector=None, also_scan=()):
     """Fresh reclaim checks at apply: the archive manifest unchanged, every pending file still covered the same
     way (originals' preservation re-verified now), unchanged since the plan. Returns (pending, item checks): each
     archived file's archive copy is re-hashed right before the local file moves."""
@@ -1518,10 +1545,16 @@ def reclaim_pending(root, plan, pol, js, is_excluded, vault_config=None, inspect
     if products.get("products_archive"):
         _, vault = L.vault_root(vault_config, inspector)
         check = vault.connected
+    approval_keys, approval_problems = creative_approval_keys(root, other_productions(root, pol, also_scan))
+    if approval_problems:
+        raise Refused("creative approval evidence is unavailable: " + "; ".join(approval_problems))
     folder = Path(rep["folder"])
     pending, changed, item_check = [], [], {}
     for c in plan["candidates"]:
         if is_excluded(c["path"]) or c["path"] in js["moved"] or not os.path.lexists(root / c["path"]):
+            continue
+        if approval_keys and approval_keys.keys() & keys_of(root / c["path"]):
+            changed.append(f"{c['path']}: now protected by creative approval")
             continue
         if has_symlink_component(root, c["path"]):
             changed.append(f"{c['path']}: its path now goes through a symlink")
@@ -1893,6 +1926,13 @@ def apply_plan(project, plan_id, confirm, exclude=(), quarantine=None, remove_ed
                vault_config=None, inspector=None, also_scan=()):
     pol = pol if pol is not None else S.load_policy()
     root = production_root(project, pol)
+    with versions_locked(root):
+        return _apply_plan(root, plan_id, confirm, exclude, quarantine, remove_editable_project,
+                           pol, vault_config, inspector, also_scan)
+
+
+def _apply_plan(root, plan_id, confirm, exclude, quarantine, remove_editable_project,
+                pol, vault_config, inspector, also_scan):
     plan, d = load_plan(root, plan_id)
     if confirm != plan["token"]:
         raise Refused("the confirmation token does not match this plan; nothing moved")
@@ -1934,7 +1974,7 @@ def apply_plan(project, plan_id, confirm, exclude=(), quarantine=None, remove_ed
 
     item_check = {}
     if plan["operation"] == "reclaim":
-        pending, item_check = reclaim_pending(root, plan, pol, js, is_excluded, vault_config, inspector)
+        pending, item_check = reclaim_pending(root, plan, pol, js, is_excluded, vault_config, inspector, also_scan)
     else:
         # 1. the projects, build plans and delivery package are as the plan saw them
         ldoc = lifecycle_doc(root)
@@ -2097,7 +2137,7 @@ def apply_plan(project, plan_id, confirm, exclude=(), quarantine=None, remove_ed
         raise Refused(f"apply stopped (nothing further moved): {stopped}. {counts['moved']} files were moved and are "
                       f"recoverable with `cleanup.py recover`; apply again after a new plan")
     if plan["operation"] == "approve-version" or plan["approved_version"]:
-        record_versions(root, plan)
+        _record_versions(root, plan)
     append_jsonl(journal, {"event": "completed", "free_bytes": free_after, **counts})
     first = next(e for e in read_jsonl(journal) if e.get("event") == "apply-started")
     return {"status": "applied" if not refused else "applied, some files kept", "plan_id": plan_id, **counts,

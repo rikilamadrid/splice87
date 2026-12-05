@@ -31,9 +31,11 @@ import datetime
 import hashlib
 import json
 import math
+import os
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -295,6 +297,139 @@ def sha256_file(path):
     return h.hexdigest()
 
 
+APPROVAL_DIR = Path(".film-editor/creative-approvals")
+APPROVAL_KIND = "splice87.creative-artifact-approval/1"
+APPROVAL_SCOPES = ("concept", "style-frame", "opening-study", "creative-direction", "complete-film")
+CONCEPT_ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
+SHA256 = re.compile(r"[0-9a-f]{64}")
+
+
+def _approval_path(root, filename):
+    # Store portable logical paths. A verified source symlink can be copied
+    # or relinked during recovery and still prove the same bytes.
+    path = Path(os.path.abspath(root / filename))
+    if not path.is_relative_to(root) or path == root:
+        raise ValueError(f"{filename!r}: approval artifacts need a path inside the production")
+    return path
+
+
+def _approval_fingerprint(root, filename):
+    path = _approval_path(root, filename)
+    if not path.is_file():
+        raise ValueError(f"{path.relative_to(root)}: approval input is not a readable file")
+    before = path.stat()
+    if not before.st_size:
+        raise ValueError(f"{path.relative_to(root)}: approval input is empty")
+    digest = sha256_file(path)
+    after = path.stat()
+    identity = lambda st: (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+    if identity(before) != identity(after):
+        raise ValueError(f"{path.relative_to(root)}: approval input changed while reading it")
+    return {"path": path.relative_to(root).as_posix(), "bytes": after.st_size, "sha256": digest}
+
+
+def approve_artifact(root, scope, concept, version, artifact, dependencies, approved_by, decision=None):
+    """Persist an explicit director decision for the exact artifact and dependencies."""
+    from cleanup import versions_locked
+
+    root = Path(root).resolve(strict=True)
+    if scope not in APPROVAL_SCOPES or not CONCEPT_ID.fullmatch(concept) or type(version) is not int or version < 1:
+        raise ValueError("use a known approval scope, a stable lowercase concept ID and a positive version")
+    if not isinstance(approved_by, str) or not approved_by.strip():
+        raise ValueError("the director's approval needs an approver")
+    directory = root / APPROVAL_DIR
+    target = directory / f"{scope}--{concept}--v{version:02d}.json"
+    with versions_locked(root):
+        if directory.is_symlink() or not directory.resolve().is_relative_to(root):
+            raise ValueError("the creative approval directory must belong to this production")
+        directory.mkdir(parents=True, exist_ok=True)
+        if os.path.lexists(target):
+            raise ValueError("this approval version is already recorded")
+        main = _approval_fingerprint(root, artifact)
+        sources = {}
+        for filename in dependencies:
+            asset = _approval_fingerprint(root, filename)
+            if asset["path"] != main["path"]:
+                sources[asset["path"]] = asset
+        doc = {"kind": APPROVAL_KIND, "scope": scope, "concept_id": concept, "version": version,
+               "approved_by": approved_by, "approved_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+               "decision": decision, "artifact": main, "dependencies": [sources[name] for name in sorted(sources)]}
+        fd, scratch = tempfile.mkstemp(prefix=".approval-", dir=directory)
+        try:
+            with os.fdopen(fd, "w") as stream:
+                stream.write(json.dumps(doc, indent=2) + "\n")
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(scratch, target)
+        finally:
+            Path(scratch).unlink(missing_ok=True)
+    return target
+
+
+def _approval_assets(root, doc):
+    if (not isinstance(doc, dict) or doc.get("kind") != APPROVAL_KIND or doc.get("scope") not in APPROVAL_SCOPES
+            or not isinstance(doc.get("concept_id"), str) or not CONCEPT_ID.fullmatch(doc["concept_id"])
+            or type(doc.get("version")) is not int or doc["version"] < 1
+            or not isinstance(doc.get("approved_by"), str) or not doc["approved_by"].strip()
+            or not isinstance(doc.get("approved_at"), str) or not doc["approved_at"]
+            or not isinstance(doc.get("dependencies"), list)):
+        raise ValueError("invalid creative approval record")
+    assets = [doc.get("artifact"), *doc["dependencies"]]
+    for asset in assets:
+        if (not isinstance(asset, dict) or not isinstance(asset.get("path"), str)
+                or not isinstance(asset.get("sha256"), str) or not SHA256.fullmatch(asset["sha256"])
+                or type(asset.get("bytes")) is not int or asset["bytes"] <= 0):
+            raise ValueError("creative approval has an invalid artifact or dependency")
+        if _approval_path(root, asset["path"]).relative_to(root).as_posix() != asset["path"]:
+            raise ValueError("creative approval paths must be relative to the production")
+    return assets
+
+
+def check_approval(root, doc, scope):
+    """An approval applies to one scope and the recorded bytes only."""
+    root = Path(root).resolve(strict=True)
+    assets = _approval_assets(root, doc)
+    if doc["scope"] != scope:
+        return [f"recorded scope {doc['scope']} does not approve {scope}"]
+    problems = []
+    for asset in assets:
+        try:
+            have = _approval_fingerprint(root, asset["path"])
+        except (OSError, ValueError):
+            problems.append(f"{asset['path']}: approval input is missing or unreadable")
+            continue
+        if have != asset:
+            problems.append(f"{asset['path']}: bytes changed after approval")
+    return problems
+
+
+def approval_inventory(root):
+    """Metadata for cleanup and portability. Stale approvals still preserve recorded sources."""
+    root = Path(root).resolve(strict=True)
+    directory = root / APPROVAL_DIR
+    records, problems = [], []
+    if (directory.is_symlink() or not directory.resolve().is_relative_to(root)
+            or directory.exists() and not directory.is_dir()):
+        return records, ["the creative approval directory cannot be verified"]
+    try:
+        paths = sorted(path for path in directory.iterdir() if path.suffix == ".json")
+    except FileNotFoundError:
+        return records, problems
+    except OSError as exc:
+        return records, [f"cannot enumerate creative approval records: {exc}"]
+    for path in paths:
+        try:
+            if path.is_symlink():
+                raise ValueError("an approval record cannot be a symlink")
+            doc = json.loads(path.read_text())
+            assets = _approval_assets(root, doc)
+            records.append({"record": path.relative_to(root).as_posix(), "scope": doc["scope"],
+                            "concept_id": doc["concept_id"], "version": doc["version"], "assets": assets})
+        except (OSError, ValueError, TypeError) as exc:
+            problems.append(f"{path.name}: {exc}")
+    return records, problems
+
+
 def span_hash(plan, t0, t1):
     """Hash of the plan items overlapping [t0, t1]: the evidence an observation about that span rests on."""
     rows = [i for i in list(plan.get("video", [])) + list(plan.get("audio", []))
@@ -431,8 +566,30 @@ def main(argv=None):
     e.add_argument("--export", required=True)
     e.add_argument("--ranges", required=True)
     e.add_argument("--out", required=True)
+    approval = sub.add_parser("approve-artifact")
+    approval.add_argument("--project", required=True)
+    approval.add_argument("--scope", choices=APPROVAL_SCOPES, required=True)
+    approval.add_argument("--concept", required=True)
+    approval.add_argument("--version", type=int, required=True)
+    approval.add_argument("--artifact", required=True)
+    approval.add_argument("--dependency", action="append", default=[])
+    approval.add_argument("--approved-by", required=True)
+    approval.add_argument("--decision")
+    check = sub.add_parser("check-approval")
+    check.add_argument("record")
+    check.add_argument("--project", required=True)
+    check.add_argument("--scope", choices=APPROVAL_SCOPES, required=True)
     a = ap.parse_args(argv)
     try:
+        if a.cmd == "approve-artifact":
+            path = approve_artifact(a.project, a.scope, a.concept, a.version, a.artifact, a.dependency,
+                                    a.approved_by, a.decision)
+            print(path)
+            return 0
+        if a.cmd == "check-approval":
+            problems = check_approval(a.project, json.loads(Path(a.record).read_text()), a.scope)
+            print(json.dumps({"valid": not problems, "problems": problems}, indent=2))
+            return 2 if problems else 0
         if a.cmd == "qa":
             plan, pictures, graphics = load(a.plan, a.pkg)
             found = qa(plan, pictures, graphics, a.min_dwell_wps)

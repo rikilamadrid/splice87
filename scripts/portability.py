@@ -80,6 +80,17 @@ def manifest(root, hash_files=True):
                 rel = p.resolve().relative_to(root).as_posix()
                 files[rel] = dict(path=rel, bytes=p.stat().st_size, sha256=sha256(p) if hash_files else None)
     doc = dict(root=str(root), files=sorted(files.values(), key=lambda f: f["path"]))
+    from story_review import approval_inventory
+
+    approvals, problems = approval_inventory(root)
+    if approvals or problems:
+        doc["creative_approvals"] = [
+            {**approval, "record_sha256": sha256(root / approval["record"]) if hash_files else None,
+             "external_assets": [asset["path"] for asset in approval["assets"]
+                                 if not (root / asset["path"]).resolve().is_relative_to(root)]}
+            for approval in approvals
+        ]
+        doc["creative_approval_problems"] = problems
     target = root / MANIFEST
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.with_suffix(".tmp")

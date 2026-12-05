@@ -746,6 +746,72 @@ class EditionQaVeto(Raw):
             "edition": {"format": fmt, "version": version or "v%02d" % i}, "sha256": h,
             "results": [{"level": "PASS", "check": "decode"}]}))
 
+    def test_an_approval_protects_an_edition_qa_file_after_an_older_hold_plan(self):
+        import story_review
+
+        self.project()
+        (self.p / "exports/superseded").mkdir()
+        for i in range(1, 4):
+            path, sha = self.mk(f"exports/superseded/Film v{i:02d}.mp4", bytes([i]) * 1000)
+            self.qa(i, path, sha)
+        rel = "exports/superseded/Film v01.mp4"
+        plan = self.hold_plan()
+        self.assertIn(rel, [row["path"] for row in plan["hold"]])
+        record = story_review.approve_artifact(self.p, "opening-study", "opening", 1, rel, [], "Director")
+        self.assertNotIn(rel, self.paths(SP.retention_report(self.p)))
+        with self.assertRaisesRegex(SP.Refused, "no longer a retention candidate"):
+            SP.apply_hold(self.p, plan["plan_id"], yes=True)
+        record.write_text("{unreadable")
+        result = SP.retention_report(self.p)
+        self.assertEqual(self.paths(result), [])
+        self.assertTrue(result["dependency_blockers"])
+
+    def test_an_approval_in_another_scanned_production_protects_its_dependency(self):
+        import story_review
+
+        self.project()
+        (self.p / "exports/superseded").mkdir()
+        for i in range(1, 4):
+            path, sha = self.mk(f"exports/superseded/Film v{i:02d}.mp4", bytes([i]) * 1000)
+            self.qa(i, path, sha)
+        rel = "exports/superseded/Film v01.mp4"
+        other = self.tmp / "Other"
+        other.mkdir()
+        (other / "Other.prproj").write_text("<PremiereData/>")
+        (other / "preview.mov").write_bytes(b"approved creative study")
+        (other / "dependency.mp4").symlink_to(self.p / rel)
+        record = story_review.approve_artifact(other, "opening-study", "opening", 1, "preview.mov",
+                                              ["dependency.mp4"], "Director")
+        self.assertEqual(story_review.check_approval(other, json.loads(record.read_text()), "opening-study"), [])
+        self.assertNotIn(rel, self.paths(SP.retention_report(self.p, also_scan=(other,))))
+
+    def test_an_approval_for_held_bytes_protects_them_from_purge(self):
+        import story_review
+
+        self.project()
+        vers = {}
+        for i in range(1, 4):
+            path, sha = self.mk(f"exports/Film v{i:02d}.mp4", bytes([i]) * 1000)
+            vers[f"v{i:02d}"] = {"artifacts": [str(path.relative_to(self.p))]}
+            if i >= 2:
+                vers[f"v{i:02d}"]["validated"] = {"master": str(path), "sha256": sha}
+        self.versions({"*": {"versions": vers}})
+        plan = self.hold_plan()
+        self.assertEqual(len(plan["hold"]), 1)
+        SP.apply_hold(self.p, plan["plan_id"], yes=True)
+        held, = SP.held_entries(self.p)
+        local = self.p / SP.HOLDING / held["held"]
+        copy = self.tmp / "archive" / plan["hold"][0]["path"]
+        copy.parent.mkdir(parents=True)
+        shutil.copy2(local, copy)
+        record = story_review.approve_artifact(self.p, "opening-study", "opening", 1, local, [], "Director")
+        result = SP.purge(self.p, plan["plan_id"], self.tmp / "archive", yes=True, device_of=OTHER_DEVICE)
+        self.assertEqual(result["deleted"], 0)
+        self.assertTrue(local.is_file())
+        record.write_text("{unreadable")
+        with self.assertRaisesRegex(SP.Refused, "creative approval evidence"):
+            SP.purge(self.p, plan["plan_id"], self.tmp / "archive", yes=True, device_of=OTHER_DEVICE)
+
     def test_current_and_rollback_masters_in_exports_superseded_are_never_candidates_or_held(self):
         self.project()
         (self.p / "exports/superseded").mkdir()
