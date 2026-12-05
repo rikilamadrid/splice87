@@ -8,6 +8,12 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 
 ## Unreleased
 
+### Changed (a fresh session finds the whole studio)
+
+- The skill description and session start name the independent route (FableCut for editable projects, Kdenlive/MLT for masters), so a session without Premiere no longer assumes the connector is required. `references/backends.md` gives a when-to-use table for Premiere, FableCut, MLT, the import and Creative Lab overlays.
+- SKILL.md routes offline media, renamed or remounted drives and moved productions to `portability.py audit|relink-plan`, and states its match rule: the manifest's size and SHA-256, a single candidate, never a filename alone.
+- Distributed examples and docs no longer name the private development sessions or a personal production.
+
 ### Added (creative development)
 
 - Substantial creative productions use distinct treatments, representative style frames and a short animated study before the full cut (`references/creative-lab/creative-studies.md`). The production mode decides who reviews; a director's study approval is recorded on its exact bytes with `story_review.py approve-artifact`, scoped to the study (an opening is not the film).

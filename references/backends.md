@@ -133,7 +133,19 @@ server that was already running needs separate evidence. `compare` accepts versi
 ## Independent adapters (`scripts/independent_build.py`)
 
 FableCut and Kdenlive/MLT build a canonical production directly. Each project is written as one structured file, with no
-per-clip calls:
+per-clip calls.
+
+Which route for which job (the hybrid workflow validated on a 220 s real-media film):
+
+| Job | Route | Why |
+|---|---|---|
+| An existing production, or the director works in Premiere | Premiere (default) | nothing migrates silently; a change of backend needs a recorded reason |
+| Editable timeline for creative work and director review | FableCut, with `--proxies` for camera footage | editable project that survives save and reopen; drafts from proxies ran about 5× faster than from originals on the same section |
+| The master | Kdenlive/MLT `--render` from the original media | original quality and fast (220 s in about 133 s); refuses proxies |
+| Edits made in FableCut | `independent_build.py import`, then rebuild the MLT master | one-way, mapped fields only; anything else refuses |
+| Sophisticated graphics, animation and sound | Creative Lab engines, brought in as rendered overlays with their `editable_source` | both backends composite them; never counted as native |
+
+Commands:
 
     independent_build.py check --production P.json --sources DIR [--backend B] [--variant V]
     independent_build.py build --production P.json --sources DIR --project PROJ --artifacts DIR [--render] ...

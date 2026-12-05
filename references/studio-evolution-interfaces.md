@@ -36,7 +36,7 @@ of the other's registry or review.
    cannot disagree. `--min-dwell-wps N` is an explicit director-set override over the whole time on screen; nothing else changes the rate. Graphic variety stays with `motion_lifecycle.py audit`.
 
 
-## Orchestration interface for Studio Experience (Harness C)
+## Orchestration interface for Studio Experience
 
 `orchestrate_plan.py` is a thin planner over `session.py`'s task ledger: routing (model, effort), the worker cap and every worker record belong to session. Studio Experience (onboarding, command routing, first-run configuration, status, resume) should call it, not re-implement it:
 

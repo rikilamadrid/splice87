@@ -42,7 +42,7 @@ Changes that touch Premiere behaviour should be exercised in a **disposable sand
 
 ## Operating policy (integration and release)
 
-- **One integration and release owner.** Exactly one harness owns `main`, release branches, tags, releases and the global install at a time; the director names it. Everyone else hands work over as a branch and a note in `~/.splice87/coordination/COORDINATION.md`.
+- **One integration and release owner.** Exactly one harness owns `main`, release branches, tags, releases and the global install at a time; the director names it. Everyone else hands work over as a branch with a note on its pull request (or in a shared coordination log, if the maintainers keep one).
 - **No competing release branches and no unauthorised pushes to `main`.** A release is one linear integration branch. Merge by fast-forward push of noreply-authored commits, never the GitHub merge button (it records the account's personal email). Before pushing `main`, run `python3 tools/identity_guard.py origin/main..HEAD`; CI also checks every push to `main`. A commit already published with a wrong address is never rewritten without the owner's authorisation: the owner may allow it by exact sha in `PUBLISHED_EXCEPTIONS` (one commit, one role), which keeps every other commit strictly checked.
 - **No accumulation of open PRs.** Open a PR only for work that will be reviewed and merged in the same sitting; if five are open, stop and consolidate before opening a sixth. A freeze on new PRs is declared in the coordination log.
 - **Delivered means installed.** A feature is delivered only after implementation, independent review (by a reviewer that did not write it), merge, release and installation. A PR is not delivery.

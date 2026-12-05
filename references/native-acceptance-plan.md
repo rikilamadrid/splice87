@@ -38,4 +38,4 @@ Plan with: 12 clips of one moving source (2 of them with Volume curves reaching 
 1. Fill in the table of results per step (pass / fail / changed) in `.film-editor/native-acceptance/RESULTS.md` with the SHA-256 of the plan and the version of the skill under test.
 2. Each failure becomes an issue or a code change with the recorded evidence; no rule is silently loosened to make a step pass.
 3. Update issue #47: move each passing capability from "synthetic-tested" to "native-tested". A capability becomes "production-proven" only after it has run on a real production and its evidence is attached there.
-4. Quit nothing, install nothing, release nothing: Harness C owns integration, release and global installation.
+4. Quit nothing, install nothing, release nothing: integration, release and installation belong to the maintainer who owns releases.

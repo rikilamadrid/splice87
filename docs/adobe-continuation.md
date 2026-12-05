@@ -18,7 +18,7 @@ Owner: Phase 3 engineering harness. Primary harness owns integration, releases, 
 3. Exercise remaining AE recipes one at a time; don't replace the active AEP automatically. Coordinate manual project closure or implement a separately reviewed own-fixture lifecycle before switching.
 4. Extend PS into actual masked photo assets/treatments and demonstrate output. Current geometric cover does not establish those capabilities.
 5. AME automation needs a host adapter with durable async lease ownership, event IDs, callbacks, reconciliation and real failures. Official AME 27 UXP API is public beta and developer-mode activation needs director permission. Installed Premiere 26 vs AE/AME 27 blocks assuming Dynamic Link compatibility; application upgrades need coordination/approval.
-6. Obtain/verify production startup lease before Venice; initial candidate has not used it. No personal production or Vault 87 access.
+6. Obtain/verify production startup lease before Venice; initial candidate has not used it. No personal production or archive-volume access.
 7. Upgrade registry/matrix rows only with scoped observed evidence. Primary harness integrates dependency handling, Studio display, release and global install.
 
 ## Independent review
@@ -48,7 +48,7 @@ Native evidence in After Effects 27.0x78 and Photoshop 28.0 (all synthetic, priv
 
 - Venice assets (native AE 27 / PS 28, synthetic-free public-domain material, with C2 sidecars under the demo project's `graphics/`): `lower_rialto_v01` (mask-reveal lower third with a legibility plate, 1080p30, Venice fonts and palette), `chapter_depth_v01` (parallax chapter card), `cover_end_v02` (editorial photo cover). New options: `plate` style for the lower third; `focus_y` for the cover.
 - AME: UXP panel stays experimental (host never connects in AME 27.0.0.72). Delivery validation moves to Premiere `queue_export` or a watch folder. Output QA (`adobe_ame.py qa`) and journal binding (`--ame-folder`) are implemented and unit-tested only.
-- Premiere: **not yet validated.** Premiere 26.5.3 was running with only the director's `Dali 7.prproj` open; B took no lease, opened nothing and logged the limitation for Harness A (single-document sessions need dirty-state reading and a queue-the-request rule). The Venice interoperability block (import three assets, build ~16 s sequence, export, `queue_export` to AME, QA) waits for a free Premiere.
+- Premiere: **not yet validated.** Premiere 26.5.3 was running with only a personal production open; B took no lease, opened nothing and logged the limitation for Harness A (single-document sessions need dirty-state reading and a queue-the-request rule). The Venice interoperability block (import three assets, build ~16 s sequence, export, `queue_export` to AME, QA) waits for a free Premiere.
 - Everything marked verified in the registry has native evidence for After Effects or Photoshop alone; no capability claims Premiere or Media Encoder.
 
 ## Venice interoperability runbook (one short Premiere session, ~15 min)

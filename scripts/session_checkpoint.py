@@ -236,7 +236,7 @@ def add_parser(parser):
     commands = parser.add_subparsers(dest='checkpoint_action', required=True)
     for action in ('save', 'show', 'recover'):
         sub = commands.add_parser(action)
-        sub.add_argument('--id', help='stable name, e.g. harness-b; otherwise use the production ID')
+        sub.add_argument('--id', help='stable name, e.g. my-film; otherwise use the production ID')
         sub.add_argument('--project', help='production folder whose leases and ledger are recorded')
         sub.add_argument('--json', action='store_true')
     save = commands.choices['save']

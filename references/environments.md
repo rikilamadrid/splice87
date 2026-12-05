@@ -167,10 +167,10 @@ Tried: the lease and register flow (18 cases in a scratch folder); handoff harde
 Save a private checkpoint before substantial implementation, delegation, renders, native operations, integration and context resets. Save again when a dependency completes or the next operation changes. Use a stable harness ID for engineering and `--project ROOT` for a production. The command can be run from either host, including with another checkout of the skill.
 
 ```sh
-python3 scripts/splice.py checkpoint save --id harness-b --identity 'Harness B' \
-  --initiative 'Production acceptance' --boundary implementation --worktree ROOT \
-  --next-operation 'Verify the integrated candidate' --pr '#73 awaiting integration'
-python3 scripts/splice.py checkpoint recover --id harness-b
+python3 scripts/splice.py checkpoint save --id my-film --identity 'Film session' \
+  --initiative 'My film: rough cut' --boundary render --worktree ROOT \
+  --next-operation 'Check the rough-cut export, then the director review'
+python3 scripts/splice.py checkpoint recover --id my-film
 python3 scripts/splice.py checkpoint show --project ROOT
 ```
 
