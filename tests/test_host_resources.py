@@ -277,7 +277,7 @@ class Durability(tb.Base):
         for bad in ("0", "500"):
             rc, out, err = self.prod("--checkpoint-every", bad)
             self.assertEqual(rc, 1, out + err)
-            self.assertIn("at least every 200", err)
+            self.assertIn("--checkpoint-every must be 1–", err)      # the cap now follows the production and host
         self.assertEqual(self.requests(), [])
 
     def test_a_save_that_did_not_reach_the_disk_stops_the_build(self):
