@@ -13,6 +13,7 @@ Mapping notes (FableCut 1.23.x, see its CLAUDE.md "project.json schema"):
   titles       -> kind:text clip, entrance/exit -> transitionIn/transitionOut
 """
 import argparse, json, math, os, subprocess, sys
+from fractions import Fraction
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import edit_v2 as V2  # noqa: E402  (v2 fields: beats, motion, counters, silence, helper plates)
 
@@ -23,7 +24,7 @@ TRANS = {"crossfade": "fade", "fade": "fade", "slide_up": "slide-up", "slide_dow
 def probe(path):
     try:
         out = subprocess.run(["ffprobe", "-v", "error", "-show_entries",
-                              "format=duration:stream=codec_type,codec_name,width,height,r_frame_rate,channels,sample_rate",
+                              "format=duration:stream=codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,channels,sample_rate",
                               "-of", "json", path], capture_output=True, text=True, check=True).stdout
         d = json.loads(out)
     except Exception:
@@ -32,8 +33,16 @@ def probe(path):
     for s in d.get("streams", []):
         if s["codec_type"] == "video" and "width" not in info:
             info.update(width=s["width"], height=s["height"], codec=s["codec_name"])
-            n, _, m = s.get("r_frame_rate", "0/1").partition("/")
-            if m and float(m): info["fps"] = round(float(n) / float(m), 3)
+            # FableCut probes reopened media using its measured average rate. The nominal rate can differ on VFR.
+            # This is descriptive asset metadata; clip trims stay in seconds and never use this average as a clock.
+            for field in ("avg_frame_rate", "r_frame_rate"):
+                try:
+                    fps = Fraction(s.get(field) or "0")
+                except (ValueError, ZeroDivisionError):
+                    continue
+                if fps > 0:
+                    info["fps"] = round(float(fps), 3)
+                    break
         elif s["codec_type"] == "audio" and "audioCodec" not in info:
             info.update(audioCodec=s["codec_name"], audioChannels=s.get("channels"), sampleRate=int(s.get("sample_rate", 0) or 0))
     return info

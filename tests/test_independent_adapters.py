@@ -2,11 +2,12 @@
 
 from copy import deepcopy
 from hashlib import sha256
+import json
 from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import patch, Mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from backends import Unsupported, fablecut, kdenlive_mlt
@@ -38,6 +39,21 @@ class IndependentAdapters(unittest.TestCase):
         result = fablecut.verify(self.doc, before | {"saved": changed})
         self.assertFalse(result["ok"])
         self.assertTrue(result["placement"]["misplaced"])
+
+    def test_fablecut_vfr_media_probe_matches_reopen_without_changing_edit_timing(self):
+        stream = dict(codec_type="video", codec_name="h264", width=608, height=1080,
+                      r_frame_rate="30/1", avg_frame_rate="1100/53")
+        probe = Mock(stdout=json.dumps({"format": {"duration": "5.3"}, "streams": [stream]}))
+        with patch.object(fablecut.mapper.subprocess, "run", return_value=probe) as invoked:
+            native = fablecut.compile_plan(self.doc, self.root)
+            self.assertIn("avg_frame_rate", invoked.call_args.args[0][4])
+            self.assertEqual(native["media"][0]["fps"], 20.755)
+            self.assertEqual(native["fps"], 30)
+            self.assertEqual(native["clips"][0]["in"], 0.5)
+            self.assertTrue(fablecut.verify(self.doc, {"sources": self.root, "saved": native})["ok"])
+            stream["avg_frame_rate"] = "0/0"
+            probe.stdout = json.dumps({"format": {"duration": "5.3"}, "streams": [stream]})
+            self.assertEqual(fablecut.mapper.probe(self.root / "source.mov")["fps"], 30)
 
     @patch.object(kdenlive_mlt.mapper, "probe", return_value=(True, True, 3.0))
     def test_mlt_checks_persisted_source_and_timeline_frames(self, probe):
