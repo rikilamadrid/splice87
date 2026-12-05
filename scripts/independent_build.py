@@ -6,6 +6,7 @@
       Runs no program.
   independent_build.py build --production P.json --sources DIR --project PROJ --artifacts DIR [--backend B]
                              [--variant V] [--name N] [--render] [--fablecut-app DIR] [--melt PATH]
+                             [--proxies DIR [--proxy-height H] [--proxy-gop N]]
       construct the editable project (FableCut: import, save, restart, reopen, read back; MLT: write the
       .kdenlive project and read it back), then optionally render it. Each step runs as its own measured
       process with a build receipt (build_receipt /2). The result record goes to ARTIFACTS/<name>.result.json
@@ -13,7 +14,12 @@
 
 The backend is never chosen silently: --backend, or the choice recorded by `backend_plan.py select`. When both
 are given they must agree (a migration is a `backend_plan.py select --change-reason` decision). Elements the
-backend cannot represent stop the build before anything is written; nothing is dropped. Exit codes: 0 ok,
+backend cannot represent stop the build before anything is written; nothing is dropped.
+
+--proxies DIR (FableCut only) stages the editor with constant-frame-rate proxies of the camera video (made by
+proxies.py, kept in DIR keyed by source sha256) so editing and draft exports are practical. The canonical
+production is unchanged and the result record says "media": "proxy" with the source->proxy mapping. A proxy is
+never a master: the MLT path refuses --proxies, and final renders read the original media. Exit codes: 0 ok,
 1 build or verification failed, 2 usage, 3 unsupported (with the reason)."""
 
 import argparse
@@ -196,6 +202,8 @@ def step_stage(a):
     kwargs = dict(sources=a.sources, project=a.project, artifacts=a.folder, variant=a.variant)
     if a.backend == "fablecut":
         kwargs["app"] = a.fablecut_app
+        if a.proxy_map:
+            kwargs["proxies"] = json.loads(Path(a.proxy_map).read_text())
     else:
         kwargs["kdenlive_version"], kwargs["mlt_version"] = a.kdenlive_version, a.mlt_version
     result = mod.build(production, **kwargs)
@@ -203,6 +211,19 @@ def step_stage(a):
         result = {"ok": False, "unsupported": result.reason, "alternatives": list(result.alternatives)}
     Path(a.out).write_text(json.dumps(result, indent=2, default=str) + "\n")
     return 0 if result.get("ok") else 1
+
+
+def step_proxies(a):
+    import proxies
+    production = json.loads(Path(a.production).read_text())
+    try:
+        mapping = proxies.build_map(production, a.sources, a.proxies, a.variant, height=int(a.proxy_height),
+                                    gop=int(a.proxy_gop))
+    except (proxies.ProxyError, pm.ProductionError, OSError) as e:
+        print(e, file=sys.stderr)
+        return 1
+    Path(a.out).write_text(json.dumps(mapping, indent=2) + "\n")
+    return 0
 
 
 def step_fablecut_render(a):
@@ -259,6 +280,10 @@ def cmd_build(a):
     if not report["ok"]:
         print(json.dumps(report["refused"], indent=2), file=sys.stderr)
         return 3
+    if a.proxies and backend != "fablecut":
+        print(f"--proxies is for the FableCut editing path only: {backend} renders masters, and a master is never "
+              "made from proxies", file=sys.stderr)
+        return 3
     name = a.name or f"{production.get('name') or 'production'}-{a.variant}".replace("/", "-")
     folder = Path(a.artifacts).resolve() / f"{name}-{time.strftime('%Y%m%dT%H%M%S')}"
     folder.mkdir(parents=True)
@@ -286,10 +311,24 @@ def cmd_build(a):
         cmd += ["--kdenlive-version", kv or "unknown", "--mlt-version", mv or "unknown"]
     for w in report["warnings"]:
         print(f"warning: {w}", file=sys.stderr)
+    receipts = []
+    if a.proxies:
+        map_out = folder / "proxies.json"
+        pcmd = [sys.executable, str(Path(__file__).resolve()), "_proxies", "--production",
+                str(Path(a.production).resolve()), "--sources", str(Path(a.sources).resolve()), "--proxies",
+                str(Path(a.proxies).resolve()), "--variant", a.variant, "--proxy-height", str(a.proxy_height),
+                "--proxy-gop", str(a.proxy_gop), "--out", str(map_out)]
+        proxy_receipt, proxy_receipt_path = measured(pcmd, backend, "proxies", folder)
+        receipts.append(str(proxy_receipt_path))
+        if proxy_receipt.get("exit_code") != 0 or not map_out.is_file():
+            print("proxy generation failed; see " + str(proxy_receipt_path), file=sys.stderr)
+            return 1
+        cmd += ["--proxy-map", str(map_out)]
     stage_receipt, stage_receipt_path = measured(cmd, backend, "stage", folder, version=version)
     stage = json.loads(stage_out.read_text()) if stage_out.is_file() else {"ok": False, "reason": "stage wrote nothing"}
     record = {"schema": "splice87.independent-build/1", "backend": backend, "variant": a.variant, "name": name,
-              "negotiation": report, "stage": stage, "receipts": [str(stage_receipt_path)],
+              "negotiation": report, "stage": stage, "receipts": receipts + [str(stage_receipt_path)],
+              "media": stage.get("media", "original"), "proxies": stage.get("proxies"),
               "status": "synthetic-tested" if stage.get("ok") else "failed", "render": None}
     if stage.get("ok") and a.render:
         output = folder / f"{name}.mp4"
@@ -306,6 +345,8 @@ def cmd_build(a):
         check = check_render(output, expected_output(production, a.variant)) if render_receipt.get("exit_code") == 0 \
             else {"ok": False, "reason": render_receipt.get("error") or f"exit {render_receipt.get('exit_code')}"}
         record["render"] = {"output": str(output), **check}
+        if record["media"] == "proxy":
+            record["render"]["master"] = False      # a draft from proxies; a master renders from the originals
         record["status"] = "render-validated" if check["ok"] else "failed"
     record["ok"] = record["status"] != "failed"
     (folder / f"{name}.result.json").write_text(json.dumps(record, indent=2, default=str) + "\n")
@@ -340,11 +381,18 @@ def main(argv=None):
     b.add_argument("--render", action="store_true")
     b.add_argument("--fablecut-app")
     b.add_argument("--melt")
+    b.add_argument("--proxies", help="FableCut only: directory of editing proxies (generated on demand)")
+    b.add_argument("--proxy-height", type=int, default=1080)
+    b.add_argument("--proxy-gop", type=int, default=15)
     s = sub.add_parser("_stage")
     for k in ("backend", "production", "sources", "project", "folder", "variant", "out", "fablecut-app",
-              "kdenlive-version", "mlt-version"):
+              "kdenlive-version", "mlt-version", "proxy-map"):
         s.add_argument("--" + k)
     s.set_defaults(f=step_stage)
+    pr = sub.add_parser("_proxies")
+    for k in ("production", "sources", "proxies", "variant", "proxy-height", "proxy-gop", "out"):
+        pr.add_argument("--" + k, required=True)
+    pr.set_defaults(f=step_proxies)
     r = sub.add_parser("_fablecut-render")
     for k in ("fablecut-app", "data", "project-id", "out"):
         r.add_argument("--" + k, required=True)

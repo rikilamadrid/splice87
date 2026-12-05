@@ -8,6 +8,10 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 
 ## Unreleased
 
+### Added (FableCut editing proxies)
+
+- `scripts/proxies.py` and `independent_build.py build --backend fablecut --proxies DIR`: the FableCut editor is staged with constant-frame-rate H.264/AAC proxies (at most 1080p, GOP 15, audio kept) of the camera video, kept in `DIR/<source sha256>/` and reused. The canonical production is unchanged; the result record says `"media": "proxy"` and lists each source-to-proxy mapping (digests, rate, frame count, first/last-timestamp check, offset 0). Proxy generation and the draft export are separate measured steps. The Kdenlive/MLT path refuses `--proxies`: a master always renders from the original media. Status: implemented and synthetic-tested (`tests/test_proxies.py`); the measured export numbers are in `references/backends.md`.
+
 ### Added (orchestration)
 
 - `references/orchestration.md`: two new sections. "Keep the orchestrator productive" covers independent work while workers and renders run, bounded waits, incremental delivery, and stall detection from actual CPU and output growth. "Checkpoints and usage limits" is a host-independent protocol that uses the existing `session.py task` and `handoff` records. It covers checkpoint contents and triggers, behavior at 20/10/5% remaining when the host reports usage (never estimated), and resuming from files in Claude Code or Codex.

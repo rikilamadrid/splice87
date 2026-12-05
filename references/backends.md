@@ -153,6 +153,18 @@ per-clip calls:
 - **Each step is a measured process.** Staging and rendering each run under `build_receipt.run`, and the render waits on
   the shared gate. The result, `ARTIFACTS/<name>-<time>/<name>.result.json`, records negotiation, staging readback,
   receipts and an ffprobe check of size and duration. Its pointer is `PROJ/.film-editor/independent/<name>.json`.
+- **Editing proxies (FableCut only, `scripts/proxies.py`).** `build --proxies DIR` stages the editor with
+  constant-frame-rate H.264/AAC proxies (at most 1080p, GOP 15, `yuv420p`, audio kept) of the camera video. Proxies sit
+  in `DIR/<source sha256>/` and are reused, never copied twice. The canonical production still names the originals. The
+  result record says `"media": "proxy"` and lists, per source, the source and proxy digests, rate, frame count and
+  first/last-timestamp check. The proxy keeps the source clock (offset 0, verified to under one frame), so `in`/`in_frame`
+  address the same picture; VFR and other-rate sources are resampled with ffmpeg's `fps` filter (nearest frame).
+  Images and audio pass through. A proxy is never a master: Kdenlive/MLT refuses `--proxies`, and a final render uses the
+  original media. Status: implemented and synthetic-tested (mocked ffmpeg), plus render-validated as a draft on one 220 s plan (mixed
+  4K, NTSC, VFR and 640x360 sources, 1080p default edition, loaded machine). Proxies took 13 s and 58 MB; the staged
+  editor read back identical after save, restart and reopen. The headless export took 182 s wall (36 frames/s,
+  578 s CPU, 110 MB) and A/V sync held at 92.000 s. Original media on a 20 s range of the same plan ran at 3.5
+  frames/s (171 s), so the 220 s original export is about 30 min. The export is a draft, not a master.
 - **Status uses fixed words.** A staged build is `synthetic-tested`, and an output that passes the check is
   `render-validated`. Neither is native-tested, production-proven or director-approved. Keep keyframed video, other
   transitions and other title moves on a creative route such as web_render or an overlay that keeps its
