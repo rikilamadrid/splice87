@@ -132,6 +132,8 @@ def generate(edit, media_dir, kver, mver):
     # tracks by MLT index
     tracks = {1: dict(name="A1", audio=True), 2: dict(name="A2", audio=True),
               3: dict(name="V1", audio=False), 4: dict(name="V2", audio=False)}
+    if any(c["track"] == "V3" for c in edit["clips"]):      # rendered overlays: their own track above titles
+        tracks[5] = dict(name="V3", audio=False)
     for t in tracks.values(): t["seg"] = []; t["trans"] = []
     mixes = {x["to"]: x for x in edit.get("transitions", [])}
     mix_from = {x["from"]: x for x in edit.get("transitions", [])}
@@ -143,7 +145,7 @@ def generate(edit, media_dir, kver, mver):
     for c in edit["clips"]:
         m = media[c["media"]]; i = info[c["media"]]
         start, n, in_f = F(c["start"]), F(c["duration"]), F(c.get("in", 0))
-        vtrack = 3 if c["track"] == "V1" else 4
+        vtrack = {"V1": 3, "V2": 4, "V3": 5}[c["track"]]
         vf = []
         if m["kind"] == "image" and c.get("keyframes"):
             kf = c["keyframes"]
@@ -241,7 +243,7 @@ def generate(edit, media_dir, kver, mver):
     # ---- playlists + track tractors ----
     pl_xml, tr_xml, seq_tracks, seq_trans = [], [], [], []
     pid_counter = [0]
-    for idx in (1, 2, 3, 4):
+    for idx in sorted(tracks):
         t = tracks[idx]
         tp = []
         for pl in (0, 1):
@@ -249,6 +251,8 @@ def generate(edit, media_dir, kver, mver):
             segs = sorted([s for s in t["seg"] if s["pl"] == pl], key=lambda s: s["start"])
             body, cur = [], 0
             for s in segs:
+                if s["start"] < cur:
+                    raise ValueError(f"{t['name']}: entries overlap at frame {s['start']} (lane ends at {cur})")
                 if s["start"] > cur: body.append(f'<blank length="{s["start"] - cur}"/>')
                 body.append(f'<entry in="{s["in_f"]}" out="{s["in_f"] + s["n"] - 1}" producer="{s["prod"]}">'
                             + prop("kdenlive:id", newid()) + "".join(s["extra"]) + "".join(s["filters"]) + "</entry>")
@@ -279,11 +283,11 @@ def generate(edit, media_dir, kver, mver):
                          if t["audio"] else "") + "</tractor>")
         seq_tracks.append(f'<track producer="{tid}"/>')
     # sequence-level transitions: audio mix per audio track; qtblend composite per video track
-    for b in (1, 2, 3, 4):
+    for b in sorted(tracks):
         seq_trans.append(f'<transition mlt_service="mix" a_track="0" b_track="{b}" always_active="1" sum="1">'
                          + prop("internal_added", 237) + prop("kdenlive_id", "mix") + "</transition>")
     # composite V1 onto black, V2 onto result (full length; titles/images carry own alpha)
-    for b in (3, 4):
+    for b in sorted(i for i in tracks if not tracks[i]["audio"]):
         seq_trans.append(f'<transition mlt_service="qtblend" a_track="0" b_track="{b}" in="0" out="{total_f - 1}">'
                          + prop("compositing", 0) + prop("distort", 0) + prop("rotate_center", 0)
                          + prop("internal_added", 237) + prop("kdenlive_id", "qtblend") + "</transition>")
@@ -297,7 +301,7 @@ def generate(edit, media_dir, kver, mver):
            + prop("kdenlive:maxduration", total_f) + prop("kdenlive:producer_type", 17)
            + prop("kdenlive:control_uuid", seq_uuid) + prop("kdenlive:id", newid())
            + prop("kdenlive:folderid", 2) + prop("kdenlive:sequenceproperties.hasAudio", 1)
-           + prop("kdenlive:sequenceproperties.hasVideo", 1) + prop("kdenlive:sequenceproperties.tracksCount", 4)
+           + prop("kdenlive:sequenceproperties.hasVideo", 1) + prop("kdenlive:sequenceproperties.tracksCount", len(tracks))
            + prop("kdenlive:sequenceproperties.verticalzoom", 1) + prop("kdenlive:sequenceproperties.zonein", 0)
            + prop("kdenlive:sequenceproperties.zoneout", total_f) + prop("kdenlive:sequenceproperties.zoom", 8)
            + prop("kdenlive:sequenceproperties.position", 0) + prop("kdenlive:sequenceproperties.scrollPos", 0)

@@ -28,7 +28,7 @@ FIELDS = {
     "sfx": {"media", "in", "gain_db", "cue", "anchor_t", "anchor_event", "relation", "offset_ms"},
     "markers": {"t", "label", "color"},
 }
-METADATA = {"id", "track", "provenance", "backend", "editability", "role"}
+METADATA = {"id", "track", "provenance", "backend", "editability", "role", "editable_source"}
 TIMING = {"start", "duration", "start_frame", "duration_frames", "in_frame", "out_frame", "fade_in_frames",
           "fade_out_frames", "time_frame"}
 SUPPORTED_OPS = {"clip", "clip.move", "title", "transition.crossfade", "audio.music", "audio.fade", "audio.duck",
@@ -53,7 +53,8 @@ def plan(element):
         return Unsupported("the element requests a different backend")
     if section == "sections":
         return {"metadata": True}
-    if row.get("editability") not in (None, "native", "native-parametric"):
+    if row.get("editability") not in (None, "native", "native-parametric") and not (
+            row.get("editability") == "rendered-overlay" and section == "clips"):
         return Unsupported("this route requires native FableCut elements", ("route a source-bound overlay",))
     if section not in SECTIONS:
         return Unsupported(f"{section} requires another declared creative route", ("route a source-bound overlay",))

@@ -144,11 +144,11 @@ per-clip calls:
   refusals with reasons, and explicit skips. It also checks whole plans, including media kinds, digests and source
   windows. Any refusal stops `build` before anything is written. Missing title fonts produce a warning.
 - **FableCut** (`scripts/backends/fablecut.py`) maps clips, scale and pan keyframes, titles with entrance and exit,
-  crossfades, music with fades and ducking, SFX and markers. Each build imports the project into an isolated FableCut data
+  crossfades, music with fades and ducking, SFX, markers, and rendered overlay clips that keep their `editable_source`. Each build imports the project into an isolated FableCut data
   folder, saves it, restarts the server, reopens it and reads it back. `--render` runs the server's headless export.
 - **Kdenlive/MLT** (`scripts/backends/kdenlive_mlt.py`) writes a `.kdenlive` project and reads its frames back. It maps
   V1 clips (fit or cover for video, animated stills), V2 titles with slide-up and fade, crossfades, music with
-  fades and ducking, and SFX. Markers are recorded as skipped: this route renders and has no verified editable GUI
+  fades and ducking, SFX, and rendered overlays on V3 (alpha ProRes and other alpha movies from the Creative Lab engines, each keeping its `editable_source`). Entries that would overlap in one lane are an error, never shifted. Markers are recorded as skipped: this route renders and has no verified editable GUI
   workflow. `--render` uses the `melt` bundled with Kdenlive (or `--melt`/`SPLICE87_MELT`).
 - **Each step is a measured process.** Staging and rendering each run under `build_receipt.run`, and the render waits on
   the shared gate. The result, `ARTIFACTS/<name>-<time>/<name>.result.json`, records negotiation, staging readback,

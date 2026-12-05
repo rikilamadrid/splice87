@@ -119,8 +119,13 @@ class IndependentBuildEntrypoint(unittest.TestCase):
                              "duration_frames": 30, "editability": "rendered-overlay",
                              "editable_source": {"path": "graphics/lower-third.json"}})
         report = self.ib.negotiate(doc, "fablecut")
-        self.assertEqual(report["native"], 1)
-        self.assertEqual(report["refused"][0]["key"], "default:lower-third")
+        self.assertEqual((report["native"], report["overlays"], report["refused"]), (1, ["default:lower-third"], []))
+        doc["tracks"].append({"id": "V3", "kind": "video"})
+        doc["clips"][1]["track"] = "V3"
+        mlt = self.ib.negotiate(doc, "kdenlive-mlt")
+        self.assertEqual((mlt["native"], mlt["overlays"]), (1, ["default:lower-third"]))
+        doc["clips"][1]["track"] = "V1"
+        self.assertTrue(self.ib.negotiate(doc, "kdenlive-mlt")["refused"])   # overlays never share the picture track
 
     def test_render_check_compares_size_and_duration(self):
         out = self.root / "film.mp4"
