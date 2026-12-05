@@ -235,7 +235,7 @@ def retention_report(production, keep=2, film=None, now=None, also_scan=()):
     protected_versions = _protected_numbers(versions, lifecycle)
     # what is kept is computed once, over ALL films; every candidate of every source is vetoed against it
     state = version_state(root, keep, None, versions, lifecycle)
-    kept = kept_keys(root, state, versions, lifecycle)
+    kept = kept_keys(root, state, versions, lifecycle, creative_keys=ctx.approved_artifacts)
     owners = _artifact_films(root, versions)
     package = root / 'exports' / 'delivery.json'
     declared_delivery = set()
@@ -465,7 +465,7 @@ class Kept(set):
         return bool(keys & self) or any(k.startswith(f + '/') for k in keys for f in self)
 
 
-def kept_keys(production, state=None, versions=None, lifecycle=None):
+def kept_keys(production, state=None, versions=None, lifecycle=None, creative_keys=None, also_scan=()):
     """Case- and NFC-folded keys (cleanup.keys_of, realpaths included) of everything a kept version names (its validated
     master included) and the delivery package names. Pure path arithmetic: works for files that have since been moved."""
     import cleanup
@@ -474,6 +474,14 @@ def kept_keys(production, state=None, versions=None, lifecycle=None):
     lifecycle = cleanup.lifecycle_doc(root) if lifecycle is None else lifecycle
     state = state or version_state(root, versions=versions, lifecycle=lifecycle, verify=False)
     keys = Kept()
+    if creative_keys is None:
+        import storage
+
+        related = cleanup.other_productions(root, storage.load_policy(), also_scan)
+        creative_keys, problems = cleanup.creative_approval_keys(root, related)
+        if problems:
+            raise Refused("creative approval evidence is unavailable: " + "; ".join(problems))
+    keys.update(creative_keys)
 
     def add(text):
         if isinstance(text, str) and text and len(text) < 1024 and '\n' not in text:
@@ -784,31 +792,32 @@ def apply_hold(production, plan_id, yes=False, now=None, also_scan=()):
     plan, path = load_plan(root, plan_id)
     if problems := guard(root):
         raise Refused('; '.join(problems))
-    fresh = {cleanup.fold(c['path']): c for c in retention_report(root, plan.get('keep', 2), plan.get('film'), now,
-                                                                   also_scan)['candidates']}
-    holding = root / HOLDING
-    if holding.is_symlink() or (holding.parent.is_symlink()):
-        raise Refused('the holding folder is a symlink')
-    paths, meta = [], {}
-    for h in plan['hold']:
-        p = root / h['path']
-        if p.is_symlink() or not p.is_file():
-            raise Refused('%s changed since the plan: make a new plan' % h['path'])
-        st = os.lstat(p)
-        if st.st_size != h['bytes'] or st.st_mtime_ns != h['mtime_ns']:
-            raise Refused('%s changed since the plan: make a new plan' % h['path'])
-        if cleanup.fold(h['path']) not in fresh:
-            raise Refused('%s is no longer a retention candidate (a version was approved or kept, or it is referenced): '
-                          'make a new plan' % h['path'])
-        if not os.path.realpath(p).startswith(os.path.realpath(root) + os.sep):
-            raise Refused('%s resolves outside the production' % h['path'])
-        paths.append(p)
-        meta[str(Path(os.path.abspath(p)))] = dict(plan_id=plan_id, sha256=h['sha256'], version=h.get('version'),
-                                                   film=h.get('film'), source=h.get('source'))
-    hold(paths, holding, meta)
-    plan['applied'] = time.strftime('%Y-%m-%dT%H:%M:%S')
-    write_plan(plan)
-    return dict(held=len(paths), bytes=sum(h['bytes'] for h in plan['hold']), holding=str(holding), plan_id=plan_id)
+    with cleanup.versions_locked(root):
+        fresh = {cleanup.fold(c['path']): c for c in retention_report(root, plan.get('keep', 2), plan.get('film'), now,
+                                                                       also_scan)['candidates']}
+        holding = root / HOLDING
+        if holding.is_symlink() or (holding.parent.is_symlink()):
+            raise Refused('the holding folder is a symlink')
+        paths, meta = [], {}
+        for h in plan['hold']:
+            p = root / h['path']
+            if p.is_symlink() or not p.is_file():
+                raise Refused('%s changed since the plan: make a new plan' % h['path'])
+            st = os.lstat(p)
+            if st.st_size != h['bytes'] or st.st_mtime_ns != h['mtime_ns']:
+                raise Refused('%s changed since the plan: make a new plan' % h['path'])
+            if cleanup.fold(h['path']) not in fresh:
+                raise Refused('%s is no longer a retention candidate (a version was approved or kept, or it is referenced): '
+                              'make a new plan' % h['path'])
+            if not os.path.realpath(p).startswith(os.path.realpath(root) + os.sep):
+                raise Refused('%s resolves outside the production' % h['path'])
+            paths.append(p)
+            meta[str(Path(os.path.abspath(p)))] = dict(plan_id=plan_id, sha256=h['sha256'], version=h.get('version'),
+                                                       film=h.get('film'), source=h.get('source'))
+        hold(paths, holding, meta)
+        plan['applied'] = time.strftime('%Y-%m-%dT%H:%M:%S')
+        write_plan(plan)
+        return dict(held=len(paths), bytes=sum(h['bytes'] for h in plan['hold']), holding=str(holding), plan_id=plan_id)
 
 
 def held_entries(production):
@@ -872,8 +881,8 @@ def purge(production, plan_id, archive_root=None, yes=False, device_of=_device, 
     manifest = holding / 'manifest.json'
     if holding.is_symlink() or holding.parent.is_symlink() or not manifest.is_file():
         return dict(deleted=0, kept=0, reason='nothing is held', skipped={})
-    with _locked(holding):
-        kept = kept_keys(root, state)
+    with cleanup.versions_locked(root), _locked(holding):
+        kept = kept_keys(root, state, also_scan=also_scan)
         entries = _settle(holding, json.loads(manifest.read_text()))
         deleted, left, skipped = 0, [], {}
         real_holding = os.path.realpath(holding)
@@ -897,8 +906,8 @@ def purge(production, plan_id, archive_root=None, yes=False, device_of=_device, 
                 why = 'the recorded original is outside the production'
             elif role != 'superseded':
                 why = 'its version is no longer superseded (%s)' % role
-            elif kept.hit(cleanup.keys_of(original)):
-                why = 'a kept version or the delivery package names it now'
+            elif kept.hit(cleanup.keys_of(original) | cleanup.keys_of(held)):
+                why = 'a kept version, creative approval or the delivery package names it now'
             elif any(os.path.islink(real_archive.joinpath(*rel.parts[:i + 1])) for i in range(len(rel.parts))):
                 why = 'a symlink on the archive path'
             elif not copy.is_file() or copy.is_symlink():

@@ -148,6 +148,16 @@ def frame_rate(value):
     return rate
 
 
+def checkpoint_limits(item_count, physical_mb):
+    """Conservative production defaults pending the disposable performance sweep."""
+    memory_cap = (25 if not physical_mb or physical_mb < 16 * 1024 else
+                  50 if physical_mb < 32 * 1024 else
+                  100 if physical_mb < 64 * 1024 else 200)
+    timeline_cap = 25 if item_count > 400 else 50 if item_count > 150 else 200
+    cap = min(memory_cap, timeline_cap)
+    return min(cap, 50), cap
+
+
 def frame_number(t, fps):
     return round(float(t) * fps)
 
@@ -867,6 +877,7 @@ class Builder:
         self.max_ops = max(0, int(getattr(args, "max_ops", 0) or 0))
         self.ckpt_every = max(0, int(getattr(args, "checkpoint_every", 0) or 0))
         self.ckpt_mark = 0                       # ops at the last checkpoint
+        self.confirmed_removals = set()
         self.last_level = None
         self.stats = CallStats()
         self.progress = progress or Progress(None, len(vids) + len(auds), every=0, stream=None)
@@ -983,7 +994,7 @@ class Builder:
         found = media_presence.check_timeline(pics, clips, project_ids=self.nodes)
         return mine + [f"{f['id']}: {f['where']}: {f['problem']}" for f in found]
 
-    def checkpoint(self, placed, why):
+    def checkpoint(self, placed, why, *, removal_inventory=None, removed_ids=()):
         """Read the timeline back, compare every placed item with the journal, and record a durable checkpoint
         (clip IDs and a timeline fingerprint). The project is saved only when the run was authorized to save."""
         self.verify_active(strong=True)
@@ -994,6 +1005,9 @@ class Builder:
         else:
             clips = self.actual()
         problems = self.placed_problems(placed, clips)
+        fingerprint = timeline_fingerprint(clips)
+        if removal_inventory is not None and fingerprint != timeline_fingerprint(removal_inventory.values()):
+            problems.append("the surviving timeline differs from the verified surgical removal inventory")
         if problems:
             self.j.append(ev="checkpoint", why=why, ops=self.ops, placed=len(placed), verified=False, saved=False,
                           problems=problems[:20])
@@ -1002,9 +1016,11 @@ class Builder:
         saved = None
         if self.a.save or self.production:
             saved = self.durable_save(placed)
+        clip_ids = removal_inventory if removal_inventory is not None else (cid for _, cid, _ in placed)
         self.j.append(ev="checkpoint", why=why, ops=self.ops, placed=len(placed), verified=True, saved=bool(saved),
-                      save=saved, fingerprint=timeline_fingerprint(clips),
-                      clipIds=sorted(str(cid) for _, cid, _ in placed))
+                      save=saved, fingerprint=fingerprint, clipIds=sorted(map(str, clip_ids)),
+                      removedIds=sorted(map(str, self.confirmed_removals.union(removed_ids))),
+                      removalPhase=removal_inventory is not None)
         self.check_journal_on_disk()
         self.ckpt_mark = self.ops
 
@@ -1052,23 +1068,28 @@ class Builder:
                              f"on disk, {len(self.j.records)} in memory): another process wrote to it or the disk "
                              "refused a write. Nothing further was sent", 2)
 
-    def boundary(self, placed):
-        """Between items (never inside a step): host check, periodic verified checkpoint, bounded run length."""
+    def boundary(self, placed, *, removal_inventory=None, removed_ids=()):
+        """Guard both placement and removal phases at a complete operation boundary."""
+        can_checkpoint = bool(placed) or removal_inventory is not None
+
+        def checkpoint(why):
+            self.checkpoint(placed, why, removal_inventory=removal_inventory, removed_ids=removed_ids)
+
         try:
             self.guard_host(placed)
         except Paused:
-            if placed and self.ckpt_every and self.ops - self.ckpt_mark >= self.ckpt_every:
+            if can_checkpoint and self.ckpt_every and self.ops - self.ckpt_mark >= self.ckpt_every:
                 try:                             # best effort: do not leave a due checkpoint unsaved
-                    self.checkpoint(placed, "before pause")
+                    checkpoint("before pause")
                 except (BuildError, prc.ClientError):
                     pass
             raise
-        if self.ckpt_every and self.ops - self.ckpt_mark >= self.ckpt_every and placed:
-            self.checkpoint(placed, "periodic")
+        if self.ckpt_every and self.ops - self.ckpt_mark >= self.ckpt_every and can_checkpoint:
+            checkpoint("periodic")
             self.guard_host(placed)
         if self.max_ops and self.ops >= self.max_ops:
-            if placed and self.ops != self.ckpt_mark:
-                self.checkpoint(placed, "operation bound")
+            if can_checkpoint and self.ops != self.ckpt_mark:
+                checkpoint("operation bound")
             self.pause("operation bound", f"{self.ops} native operations sent (bound {self.max_ops}), "
                        f"{len(placed)} items placed", placed)
 
@@ -1079,7 +1100,17 @@ class Builder:
         if not cp or not cp.get("verified"):
             return
         have = {str(c["clipId"]) for c in self.actual()}
-        gone = [cid for cid in cp.get("clipIds", []) if cid not in have]
+        planned_later = set()
+        if cp.get("removalPhase") or cp.get("removedIds"):
+            index = next(i for i, record in reversed(list(enumerate(self.j.records))) if record is cp)
+            after = self.j.records[index + 1:]
+            planned_later = {str(r["clipId"]) for r in after if r.get("ev") == "intent"
+                             and str(r.get("key", "")).startswith("u:rm:") and r.get("clipId") is not None}
+        gone = [cid for cid in cp.get("clipIds", []) if cid not in have and cid not in planned_later]
+        resurrected = have.intersection(cp.get("removedIds", []))
+        if resurrected:
+            raise BuildError(f"checkpoint mismatch: {len(resurrected)} checkpointed removals have reappeared. "
+                             "Inspect the saved project before resuming the update", 2)
         if gone:
             raise BuildError(f"checkpoint mismatch: {len(gone)} of {len(cp.get('clipIds', []))} clips recorded at the "
                              "last verified checkpoint are not on the timeline (Premiere may have reopened an older "
@@ -2218,14 +2249,22 @@ class Builder:
         # 4. tracks the new layout needs, and the removals
         first = (src or cur)["videoTracks"], (src or cur)["audioTracks"]
         self.setup_tracks(vt, at, nv, na, first=first)
-        for k in diff["removed"] + diff["changed"] + diff["moved"]:
+        targets = diff["removed"] + diff["changed"] + diff["moved"]
+        removed_ids = {mapping[f"{k[0]}:{k[1]}"] for k in targets} - live.keys()
+        self.confirmed_removals.update(removed_ids)
+        for k in targets:
             cid = mapping[f"{k[0]}:{k[1]}"]
-            self.boundary([])                  # host gate and the --max-ops bound apply to removals like to placements
+            self.boundary([], removal_inventory=live, removed_ids=removed_ids)
             self.verify_active()
             self.step(f"u:rm:{k[0]}:{k[1]}", {"clipId": cid},
                       lambda cid=cid: self.call("remove_clip", clipId=cid, includeLinked=False) and {} or {},
                       verify=lambda cid=cid: {"removed": cid} if cid not in {c["clipId"] for c in self.actual()} else None)
             self.claimed.discard(cid)
+            live.pop(cid, None)
+            removed_ids.add(cid)
+            self.confirmed_removals.add(cid)
+        if targets:
+            self.boundary([], removal_inventory=live, removed_ids=removed_ids)
 
         # 5. placements of what changed, moved or is new
         placed, removed, limited = [], 0, 0
@@ -2416,9 +2455,10 @@ def main(argv=None):
                     help="bound this run to N native mutations: at the next item boundary it takes a verified "
                          "checkpoint and stops with exit 8 (paused, nothing lost); run again with --resume for the next "
                          "batch. 0 = unbounded (default)")
-    ap.add_argument("--checkpoint-every", type=int, default=50, metavar="N",
-                    help="every N native mutations, read the timeline back, verify every placed item against the "
-                         "journal and record a checkpoint (saved too when --save is given). 0 = off (default 50)")
+    ap.add_argument("--checkpoint-every", type=int, metavar="N",
+                    help="verify and save at a complete operation boundary after N native mutations. "
+                         "Production defaults and caps depend on timeline size and host memory. "
+                         "Disposable runs default to 50 and may use 0 to disable periodic checkpoints.")
     ap.add_argument("--active-every", type=int, default=5, metavar="N",
                     help="re-check the active sequence before clip-ID-targeted mutations at most every N of them "
                          "(position-targeted mutations always re-check; default 5)")
@@ -2468,9 +2508,21 @@ def main(argv=None):
         if a.repair and not a.resume:
             raise BuildError("--repair continues an interrupted or damaged build: pass --resume with it", 1)
         a.production = bool(a.production or not (a.assume_lease or a.disposable))
-        if a.production and not 1 <= a.checkpoint_every <= 200:
-            raise BuildError("a production build checkpoints (verified save) at least every 200 native operations: "
-                             f"--checkpoint-every {a.checkpoint_every} is not allowed", 1)
+        if a.production:
+            host_mb = host_memory.default_sampler()().get("physical_mb")
+            planned_items = len(vids) + len(auds)
+            if a.update:
+                source_state = Journal(journal_path(a.project, a.name)).last("state") or {}
+                planned_items = max(planned_items, len(source_state.get("items") or []))
+            default_interval, cap = checkpoint_limits(planned_items, host_mb)
+            if a.checkpoint_every is None:
+                a.checkpoint_every = default_interval
+            if not 1 <= a.checkpoint_every <= cap:
+                raise BuildError(f"--checkpoint-every must be 1–{cap} for this production and host", 1)
+        elif a.checkpoint_every is None:
+            a.checkpoint_every = 50
+        elif not 0 <= a.checkpoint_every <= 200:
+            raise BuildError("--checkpoint-every must be 0–200 in a disposable build", 1)
         generation = a.generation if a.generation is not None else read_generation(a.project)
         if a.assume_lease:
             lease = assumed_lease(a.assume_lease)

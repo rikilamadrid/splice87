@@ -12,15 +12,17 @@ Start work as dependencies clear. While the Premiere owner edits or exports, wor
 
 ## Plan the delegation first (default)
 
-Before delegating, run `python3 scripts/orchestrate_plan.py dispatch TASKS.json --project ROOT [--phase ID] [--routing ROUTING.json]` (`plan` shows the same decisions without recording anything; `limits` shows the workstation alone). It detects the host (`--host auto`: Claude Code, Codex, or none), starts a session phase in the project's task ledger (`session.py task start --max-workers N`, under the project lease), and writes a static plan file (default `ROOT/.film-editor/orchestration/PHASE.plan.json`) that names the native delegation call for that host, or, where delegation is unavailable, an efficient sequential fallback: every task inline, in dependency order, one at a time, with the reason recorded. It chooses for each task, from its signals and the host's memory pressure, swap and CPUs: inline or a worker, the dependency waves and the phase's worker cap (at most three, fewer under memory pressure, none beyond the orchestrator when it is critical). Routing is session's: the model and effort come from the harness-discovered options in `--routing` through `session.py`'s `phase_route` (profile mechanical, standard or complex), and are recorded as `unknown` when no options are given; this tool names no model. It drops duplicated work (same `key`, or an output already current for its inputs), gives each worker a bounded context, one owned output (`output`, default `orchestration/PHASE/ID.md`) and a conclusion-only return, and says not to poll: wait for completion notifications, with a heartbeat of at least 1200 s as a fallback. Premiere work is always the lease holder's, inline.
+Before delegating, run `python3 scripts/orchestrate_plan.py dispatch TASKS.json --project ROOT [--phase ID] [--routing ROUTING.json]` (`plan` shows the same decisions without recording anything; `limits` shows the workstation alone). It detects the host (`--host auto`: Claude Code, Codex, or none), starts a session phase in the project's task ledger (`session.py task start --max-workers N`, under the project lease), and writes a static plan file (default `ROOT/.film-editor/orchestration/PHASE.plan.json`) that names the native delegation call for that host, or, where delegation is unavailable, an efficient sequential fallback: every task inline, in dependency order, one at a time, with the reason recorded. It chooses for each task, from its signals and the host's memory pressure, swap and CPUs: inline or a worker, the dependency waves and the phase's worker cap (at most three, fewer under memory pressure, none beyond the orchestrator when it is critical). Routing is session's: the model and effort come from the harness-discovered options in `--routing` through `session.py`'s `phase_route` (profile mechanical, standard or complex), and are recorded as `unknown` when no options are given; this tool names no model. It drops duplicated work (same `key`, or an output already current for its inputs), gives each worker a bounded context, one owned output (`output`, default `orchestration/PHASE/ID.md`) and a conclusion-only return, and preserves actual dependencies when duplicate tasks are removed. Premiere work is always the lease holder's, inline.
 
-Run loop (the orchestrator, one step at a time):
-1. `orchestrate_plan.py next --state S` lists what may start now (dependencies done, the phase's worker cap respected, an inline task only when nothing else runs).
-2. Start each with the host's own mechanism (Claude Code: the Agent tool with the listed model and `run_in_background`; Codex: a sub-agent; no delegation: do it yourself), then `start --state S ID [--worker-id AGENT]`. That is `session.py task dispatch`, so the per-phase worker cap, output ownership and run-identity checks apply and a refusal is reported, not bypassed.
-3. On completion, `done --state S ID --summary "..."` (or `fail`): `session.py task complete-worker`, with the owned output as evidence. The worker writes that output; `done` refuses a missing or empty one and never writes it. A failed task blocks its dependants, which `status` names; nothing is started on a guess.
-4. `status --state S` is the one machine-readable view (`schema orchestration/1`: counts, next, blocked, complete, phase, max_concurrent) that guided onboarding, command routing and resume read: they never need to parse the plan.
+Run loop for the orchestrator:
 
-The session task ledger is the only record of what ran; the plan file holds the static plan and never progress, so status is always derived from the ledger. Neither spawns anything by itself.
+1. Save a private [session checkpoint](environments.md#session-continuity) before substantial delegation. `orchestrate_plan.py next --state S` lists the ready tasks. The coordinator has one inline slot and the project ledger serializes it across phases. An open worker slot is independent of the inline slot. A ready Premiere task also requires the coordinator's current exclusive lease for the project.
+2. For a delegated task, run `start --state S ID --reserve` before invoking the host. Include the returned run ID in the worker's brief. Then run `attach --state S ID --worker-id AGENT` with the actual host ID after launch. A reservation owns the outputs immediately. An unattached reservation is a reconciliation item after a restart. Check the original host and artifacts before launching again. Use `fail --reconciled --summary REASON` only after confirming the old worker never launched or has exited. A replacement host uses its own delegation mechanism and its own discovered routing snapshot (`start --routing`), while previous runs retain their recorded identities. Start inline work with `start --state S ID`.
+3. While a worker is running, start the next independent inline task. Record asset components with separately owned outputs and their real dependencies so they can be integrated as they complete. The coordinator starts dependent edits only after the required outputs pass `done`. This verifies the worker's own file and records its hash. The launcher rechecks required output hashes before starting a dependent task. `splice.py status` and `resume` show ready inline work from the standard project plan and ledger.
+4. If nothing is ready, use the completion notification and the `wait_seconds` bound from `status`. On a quiet or blocked run, use `inspect --state S ID [--pid PID]` and the host's actual activity. Attach or inspect can record a subprocess attributed by the coordinator. An optional task `watch` array names progress files within the project, and `progress_seconds` sets the observation threshold (120 seconds by default). File size, update time and sampled process CPU indicate activity. A quiet sample alone cannot prove a stall. When a run is settled and lacks usable evidence, record `fail --summary REASON`. Use `start --retry [--inline]` to reallocate it under a new run ID. A still-live or unverified registered subprocess blocks releasing its output ownership.
+5. Close the phase through `session.py task done` after every required output is verified. For a non-default `--state` path, keep it in the checkpoint and use the explicit plan path in the run loop. A plan already on disk is resumed through `next` or `status`.
+
+The session task ledger records what ran. The plan holds static tasks and dependencies. `status` exposes readiness, blocked descendants, active runs, the next productive inline task, and the wait or inspection decision. The host still launches its own workers.
 
 ## Standard production workstreams
 
@@ -63,65 +65,16 @@ session.py task done --project ROOT --id picture-lock-v02
 - Capture an observable budget with `--budget-tokens` and usage with `--observed-tokens`. The run record preserves an overage and the phase records peak active workers. Unavailable settings or counts are recorded as unknown.
 - Settle a run from its harness completion with both IDs and its owned outputs. The task record hashes the evidence at completion and checks it again before closing the phase. Use `--reuse-evidence` when an existing proof still applies. Use `--outcome failed` or `cancelled` with a note when the run stopped without its outputs. Resume through `task list` and `task reclaim` when the old owner is confirmed gone. Reclaim keeps the active run records available for reconciliation. The record launches no polling processes.
 
-## Keep the orchestrator productive
+## Keep the orchestrator productive and checkpointed
 
-Delegation must shorten the critical path. It must never add waiting. While a worker, render or export runs, the
-orchestrator keeps doing the next independent work. Examples: native edits that do not depend on the pending asset,
-placeholder placement at the asset's final timing, the next section's assembly, or QA of an earlier export. Before
-waiting, list what is blocked and what is not. Wait only when nothing independent remains. Then wait on completion
-notifications with a bounded timeout. Never loop on a marker file.
+Delegation must shorten the critical path. The run loop above is how: start the next independent inline task while
+workers run, integrate each owned output as it passes `done`, and wait only when `status` shows nothing ready, bounded
+by its `wait_seconds`. When a run is quiet, use `inspect` and actual activity (CPU, output growth, latest log line)
+before deciding it is stalled. A quiet sample alone proves nothing. Native operations on one application stay
+serialized under its lease holder.
 
-Ask workers for incremental delivery where the work divides: first usable asset, then the rest. Integrate each component
-as it lands. If a worker or render seems stalled, check actual progress before deciding: process CPU, output size or
-frame count growing, and the latest log line. A process with no CPU and no output growth for several minutes is stalled.
-Record it in the task ledger and recover or reassign it. Do not keep waiting. Native operations on the same application
-stay serialized under the lease holder. Workers never touch them.
-
-## Checkpoints and usage limits (every host)
-
-Context and account usage run out without warning, and a new session (Claude Code or Codex) must be able to continue
-from files alone. Treat these as separate measures: context-window use, the account's usage allowance, measured tokens
-(`task --observed-tokens`), and anything only estimated. Use a percentage only when the host shows it. Never estimate one,
-and never claim a monitor the host does not have.
-
-Write a checkpoint with `session.py task update --project ROOT --id ID --note TEXT`, plus `session.py handoff` when
-ownership changes. Each checkpoint records:
-
-- host and harness;
-- branch or worktree and the verified commit;
-- uncommitted changes;
-- active workers with their owned outputs;
-- leases held;
-- running renders and their PIDs;
-- finished artifacts and test or QA results, with exit codes;
-- what is blocked and on what;
-- the next concrete operation.
-
-Keep checkpoints short and incremental. Append to them; do not rewrite them. Private paths and production names stay in
-the project's `.film-editor/` and the private coordination state. Never commit them to the public repository.
-
-Checkpoint before:
-
-- delegating substantial work, or starting a major implementation;
-- an expensive native operation or a long render;
-- integration or release;
-- any known context reset, transfer or usage limit.
-
-When reliable remaining-usage figures exist:
-
-- **below 20%:** finish what is in progress and drop discretionary investigation;
-- **below 10%:** start no new workers or unrelated work, write a complete checkpoint, and keep to bounded fixes, tests and a
-  safe handoff;
-- **below 5%:** start nothing substantial. Preserve changes and evidence, record blockers and the next step, and stop at a
-  recoverable boundary.
-
-Do not spend the end of an allowance polishing reports.
-
-**Resume:**
-
-1. Read the last checkpoint.
-2. Verify it against reality: git state, the files on disk, `session.py task list` and `session.py recover`.
-3. Establish who owns each surviving process from its working directory and parent, not its name. Never stop another
-   session's process.
-4. Reuse finished worker outputs whose evidence still holds.
-5. Continue with the recorded next operation.
+Checkpoints use one record: `splice.py checkpoint save|recover|show`. See
+[session continuity](environments.md#session-continuity) for its fields, the triggers (delegation, renders, native
+operations, integration, context resets, handoffs) and the account-allowance thresholds at 20, 10 and 5%. Use those
+thresholds only when the host shows the allowance; never estimate it. Context window, measured tokens and account
+allowance are separate measures. Do not spend the end of an allowance polishing reports.

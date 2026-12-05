@@ -96,3 +96,19 @@ An independent audio reviewer gets the export, the previous export, the mix plan
 ## After the review
 
 The editor reads the review with the director. The director decides which notes to take. Accepted notes go into `editing/review-notes.md` and are applied on a new sequence version; rejected ones are recorded with the reason, so the next review does not raise them again. Notes about the tools or this procedure go to `~/.splice87/HANDOFF.md`.
+
+
+## Exact creative artifact approvals
+
+Use `story_review.py approve-artifact` to record an explicit director decision for a concept, style frame,
+opening study, creative direction, or complete film. Pass `--project`, `--scope`, the stable `--concept` ID,
+`--version`, `--artifact`, `--approved-by`, and one `--dependency` per source needed to reproduce the preview.
+The record stores relative paths, the approved scope and hashes of the exact bytes. Give a regenerated result
+a new version and preserve the original decision.
+
+`story_review.py check-approval RECORD --project ROOT --scope SCOPE` checks the same scope and all referenced
+bytes. A dependency change invalidates that decision for the changed material. The old record and its listed
+sources remain protected during cleanup, reversible holds and purge, including dependencies shared with
+other scanned productions. Portable manifests include approval records and their recorded
+dependencies, with links outside the copied production flagged. The complete-film lifecycle and delivery
+checks remain separate from this artifact decision.

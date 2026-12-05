@@ -161,3 +161,21 @@ Observed when a second production took the Premiere lease from a session that he
 ## Tried and not tried
 
 Tried: the lease and register flow (18 cases in a scratch folder); handoff hardening, generations, `check` and the task ledger (47 cases, `tests/test_session.py`, run from Claude Code); the server starting from a second Claude Code profile; Premiere driven from that profile through the sandbox runner. Not tried: a fresh Claude Code session discovering the skill through the project link; any Codex session (skill discovery, the project `.codex/config.toml`, `disabled_tools`, `AGENTS.md`, this script inside Codex's sandbox). If Codex does not pick up the project config, the director adds the server to the Codex home they choose with `codex mcp add premiere-connector -- <node> <server.js>` and copies `disabled_tools` from `assets/harness/codex-config.toml`.
+
+## Session continuity
+
+Save a private checkpoint before substantial implementation, delegation, renders, native operations, integration and context resets. Save again when a dependency completes or the next operation changes. Use a stable harness ID for engineering and `--project ROOT` for a production. The command can be run from either host, including with another checkout of the skill.
+
+```sh
+python3 scripts/splice.py checkpoint save --id harness-b --identity 'Harness B' \
+  --initiative 'Production acceptance' --boundary implementation --worktree ROOT \
+  --next-operation 'Verify the integrated candidate' --pr '#73 awaiting integration'
+python3 scripts/splice.py checkpoint recover --id harness-b
+python3 scripts/splice.py checkpoint show --project ROOT
+```
+
+A save records the host identity, Git HEAD and dirty path status, the next operation, and project task and lease observations when applicable. Supply `--verified-commit FULL_SHA` only after verifying that exact HEAD. Repeat `--artifact`, `--test`, `--pr`, `--remaining`, `--specialist` and `--pid` to retain evidence and ongoing ownership. For an engineering specialist include its actual host ID, assigned files and evidence location. Record the subprocesses the harness actually launched or can attribute. Checkpoints are private files under `$FILM_EDITOR_HOME/coordination/checkpoints/` (or the default data home). Keep credentials out of all fields. A checkpoint records working-tree paths without saving their contents or committing anything.
+
+When the host exposes reliable **account** allowance, add `--account-remaining PERCENT --account-source 'observed account display'`. Above 20% keep normal resource-aware execution. Below 20% finish active responsibilities first. Below 10% stop launching specialists and save a complete checkpoint. Below 5% settle ongoing safe work and hand off without beginning substantial implementation. The production runner uses an observation from its project checkpoint for up to one hour while the exact owner is verifiable. Context-window capacity, measured tokens and account allowance are separate. With unknown allowance, checkpoint at the boundaries above.
+
+`recover` prints the recorded and currently observed Git, artifacts, process, task ledger and lease state. Reconcile any difference before restarting. Inspect active host workers by their IDs and named outputs. Review outstanding subprocess state using PID and start time, and check completed ledger artifacts against their hashes. No process is signalled and no lease is claimed by this command. Use the existing `session.py recover` and `task reclaim` procedures for production ownership. When the old host identity cannot be checked, resolve its outstanding operations before replacing the checkpoint with `--handoff-from RECORDED_AT`. An observed live owner blocks replacement. When a Codex server is shared across threads, its PID alone cannot establish whether the recorded thread is live. A replacement should reuse verified specialist output and resume only the missing responsibilities.

@@ -17,6 +17,7 @@ account. It never switches accounts or credentials and never kills a process.
                        why a lease cannot be claimed and whether it is safely recoverable: process state (zombie,
                        reused pid, absent), start time, heartbeat age and unconfirmed native operations. Never stops
                        or signals any process, and never needs a parent daemon terminated.
+  session.py checkpoint save|show|recover [--id SLUG | --project ROOT]  private harness continuity
   session.py connector [--node PATH --server PATH] [--check]   where this machine's premiere-connector lives
   session.py preflight --project ROOT [--wait S] [--timeout S]  live get_status probe and denied-tool refusal check
   session.py startup   --project ROOT [--expect-project NAME] [--wait S] [--timeout S] [--note TEXT]
@@ -1380,6 +1381,27 @@ def phase_start(project, a, env, tasks):
     return phase
 
 
+def worker_activity(project, run):
+    """One observation of declared files and an explicitly attributed PID, without inspecting its argv."""
+    from session_checkpoint import file_state
+
+    process = run.get("process")
+    state, cpu = None, None
+    if process:
+        pid, started = process["pid"], process["pid_started"]
+        state = proc_status(pid, started)["state"]
+        if state == "alive":
+            cpu = (sh("ps", "-o", "time=", "-p", str(pid)) or "").strip() or None
+            if proc_status(pid, started)["state"] != "alive":
+                cpu = None
+    samples = {rel: file_state(project / rel) for rel in phase_paths(project, run.get("watch") or run["outputs"])}
+    previous = run.get("activity") or {}
+    changed = samples != previous.get("files") or (cpu is not None and cpu != previous.get("cpu"))
+    stamp = now()
+    return dict(observed_at=stamp, last_change=stamp if changed else previous.get("last_change", stamp),
+                files=samples, process_state=state, cpu=cpu)
+
+
 def phase_worker(project, a, env, task, tasks):
     phase = task.get("phase")
     if not phase or task["status"] != "running":
@@ -1392,9 +1414,35 @@ def phase_worker(project, a, env, task, tasks):
         if any(run_id == a.run_id or (r["worker_id"] == a.worker_id and r["status"] == "running")
                for run_id, r in all_runs):
             raise ValueError("the run ID or a running worker with that ID is already recorded")
-        active = sum(r["status"] == "running" for r in runs.values())
-        if active >= phase["max_workers"]:
+        from session_checkpoint import current_allowance
+
+        inline = a.mechanism == "inline"
+        mode = current_allowance(project, env)["mode"]
+        if mode == "handoff" or (not inline and mode == "no-new-workers"):
+            raise ValueError("account allowance requires checkpointing and finishing or handing off current work")
+        if not inline and mode == "finish-current" and any(r["status"] == "running" and r["mechanism"] != "inline"
+                                                           for _, r in all_runs):
+            raise ValueError("finish the active worker before launching another at this account allowance")
+        active = sum(r["status"] == "running" and r["mechanism"] != "inline" for r in runs.values())
+        if inline and any(r["mechanism"] == "inline" and r["status"] == "running" for _, r in all_runs):
+            raise ValueError("the orchestrator already has an active inline task for this project")
+        if not inline and active >= phase["max_workers"]:
             raise ValueError("the phase's concurrent worker limit is already reached")
+        for dependency in a.prerequisite_runs or []:
+            prior = runs.get(dependency) or {}
+            if prior.get("status") != "done" or not prior.get("evidence"):
+                raise ValueError(f"dependency {dependency} has no verified completion")
+            try:
+                current = phase_evidence(project, prior["outputs"])
+            except (OSError, ValueError) as err:
+                raise ValueError(f"dependency {dependency} lost its evidence: {err}") from err
+            if any(prior["evidence"].get(name) != digest for name, digest in current.items()):
+                raise ValueError(f"dependency {dependency} evidence changed after completion")
+        if a.needs_premiere:
+            lease = load(PREMIERE_LEASE) or {}
+            if not (inline and lease.get("project") == str(project) and same_process(lease.get("holder"), env)
+                    and alive(lease["holder"])):
+                raise ValueError("this task requires the orchestrator's current Premiere lease for this project")
         if not (a.mechanism and a.files) or (a.budget_tokens is not None and a.budget_tokens < 1):
             raise ValueError("give the worker mechanism and owned outputs, with a positive token budget when available")
         outputs = phase_paths(project, a.files)
@@ -1405,14 +1453,46 @@ def phase_worker(project, a, env, task, tasks):
         runs[a.run_id] = {"worker_id": a.worker_id, "harness": env["harness"], "mechanism": a.mechanism,
                          "profile": a.profile, "status": "running", "started_at": now(),
                          "dependencies": a.dependencies or [], "outputs": outputs,
+                         "reserved": a.reserve, "watch": phase_paths(project, a.watch or outputs),
                          "baseline": phase_evidence(project, list(dict.fromkeys(outputs + phase["criteria"])), missing_ok=True),
                          "budget_tokens": a.budget_tokens if a.budget_tokens is not None else "unknown",
                          **phase_route(a, env["harness"])}
-        phase["peak_workers"] = max(active + 1, phase.get("peak_workers", 0))
+        phase["peak_workers"] = max(active + (not inline), phase.get("peak_workers", 0))
     else:
         run = runs.get(a.run_id)
-        if not run or run["worker_id"] != a.worker_id or run["status"] != "running":
+        if not run or run["status"] != "running":
             raise ValueError("no active worker matches the supplied worker and run IDs")
+        if a.action == "attach-worker":
+            if not run.get("reserved") or any(r["worker_id"] == a.worker_id and r["status"] == "running"
+                                               for other in tasks.values() for r in (other.get("phase") or {}).get("runs", {}).values()):
+                raise ValueError("attach needs an unattached reservation and a unique actual worker ID")
+            run.update(worker_id=a.worker_id, reserved=False, attached_at=now())
+        elif run["worker_id"] != a.worker_id:
+            raise ValueError("no active worker matches the supplied worker and run IDs")
+        if a.action in ("attach-worker", "observe-worker"):
+            if a.pid is not None:
+                if a.pid < 1:
+                    raise ValueError("process ID must be positive")
+                previous = run.get("process")
+                if previous and previous["pid"] != a.pid and proc_status(previous["pid"], previous["pid_started"])[
+                        "state"] in {"alive", "unknown"}:
+                    raise ValueError("a live or unverified subprocess is already recorded for this worker")
+                info = proc_status(a.pid, previous["pid_started"] if previous and previous["pid"] == a.pid else None)
+                if info["state"] != "alive" or not info.get("started"):
+                    raise ValueError("process identity could not be verified")
+                run["process"] = {"pid": a.pid, "pid_started": info["started"]}
+            run["activity"] = worker_activity(project, run)
+            if a.note:
+                run["progress_note"] = a.note
+            return
+        if run.get("reserved"):
+            if a.outcome == "done":
+                raise ValueError("attach the actual worker identity before accepting its output")
+            if not (a.reconciled and (a.note or "").strip()):
+                raise ValueError("reconcile the unattached reservation with the host and record the reason before releasing it")
+        if (process := run.get("process")) and proc_status(
+                process["pid"], process["pid_started"])["state"] in {"alive", "unknown"}:
+            raise ValueError("the recorded subprocess is still live or unverified; reconcile it before releasing ownership")
         if a.observed_tokens is not None and a.observed_tokens < 0:
             raise ValueError("an observed token count must be nonnegative")
         if (a.outcome == "done" and not a.evidence) or (a.outcome != "done" and not (a.note or "").strip()):
@@ -1535,7 +1615,7 @@ def cmd_task(a):
                         raise ValueError("worker evidence changed after completion")
                     phase.update(evidence=evidence, reuse_evidence=a.reuse_evidence)
                 t["status"] = "done"
-            elif a.action in ("dispatch", "complete-worker"):
+            elif a.action in ("dispatch", "complete-worker", "attach-worker", "observe-worker"):
                 phase_worker(project, a, env, t, tasks)
             elif a.action == "update" and t.get("status") == "abandoned":
                 t["status"] = "running"
@@ -1914,7 +1994,7 @@ def main():
         if name == "link":
             s.add_argument("--check", action="store_true")
     s = sub.add_parser("task", help="lightweight ledger of work in progress, so abandoned work can be found and reclaimed")
-    s.add_argument("action", choices=["start", "update", "done", "list", "reclaim", "dispatch", "complete-worker"])
+    s.add_argument("action", choices=["start", "update", "done", "list", "reclaim", "dispatch", "complete-worker", "attach-worker", "observe-worker"])
     s.add_argument("--project", required=True)
     s.add_argument("--id", help="short slug, e.g. shot-catalogue")
     s.add_argument("--files", nargs="+", help="files this task writes (added to the list)")
@@ -1923,6 +2003,10 @@ def main():
     s.add_argument("--max-workers", type=int, help="maximum active worker runs for a phase (default 1)")
     s.add_argument("--application", choices=["premiere"])
     s.add_argument("--worker-id")
+    s.add_argument("--reserve", action="store_true", help="reserve ownership before spawning a delegated worker")
+    s.add_argument("--needs-premiere", action="store_true")
+    s.add_argument("--watch", nargs="+", help="paths within the project to observe as incremental progress")
+    s.add_argument("--pid", type=int, help="PID explicitly attributed to this worker by the coordinator")
     s.add_argument("--run-id")
     s.add_argument("--mechanism")
     s.add_argument("--profile", choices=["mechanical", "standard", "complex"], default="standard")
@@ -1932,11 +2016,15 @@ def main():
     s.add_argument("--actual-model")
     s.add_argument("--actual-effort")
     s.add_argument("--dependencies", nargs="+")
+    s.add_argument("--prerequisite-runs", nargs="+", help="completed run IDs whose owned evidence must still match")
+    s.add_argument("--reconciled", action="store_true", help="the coordinator verified the unattached reservation with the host")
     s.add_argument("--budget-tokens", type=int)
     s.add_argument("--observed-tokens", type=int)
     s.add_argument("--evidence", nargs="+")
     s.add_argument("--outcome", choices=["done", "failed", "cancelled"], default="done")
     s.add_argument("--reuse-evidence", action="store_true", help="explicitly accept existing evidence for this completion")
+    import session_checkpoint
+    session_checkpoint.add_parser(sub.add_parser("checkpoint", help="private usage-aware harness continuity"))
     s = sub.add_parser("connector", help="record or check where this machine's premiere-connector MCP server lives")
     s.add_argument("--node", help="path to the node binary that runs the server")
     s.add_argument("--server", help="path to the server entry point (prmcp: dist/server.js)")
@@ -1963,6 +2051,8 @@ def main():
     s.add_argument("--basis", required=True, help="what the director said, quoted, and when")
     s.add_argument("--scope", default="film-editor work only")
     a = p.parse_args()
+    if a.cmd == "checkpoint":
+        return session_checkpoint.command(a)
     if a.cmd == "task":
         try:
             return cmd_task(a)

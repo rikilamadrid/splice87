@@ -28,7 +28,7 @@ FIELDS = {
     "sfx": {"media", "in", "gain_db", "cue", "anchor_t", "anchor_event", "relation", "offset_ms"},
     "markers": {"t", "label", "color"},
 }
-METADATA = {"id", "track", "provenance", "backend", "editability", "role"}
+METADATA = {"id", "track", "provenance", "backend", "editability", "role", "editable_source"}
 TIMING = {"start", "duration", "start_frame", "duration_frames", "in_frame", "out_frame", "fade_in_frames",
           "fade_out_frames", "time_frame"}
 SUPPORTED_OPS = {"clip", "clip.move", "title", "transition.crossfade", "audio.music", "audio.fade", "audio.duck",
@@ -53,7 +53,8 @@ def plan(element):
         return Unsupported("the element requests a different backend")
     if section == "sections":
         return {"metadata": True}
-    if row.get("editability") not in (None, "native", "native-parametric"):
+    if row.get("editability") not in (None, "native", "native-parametric") and not (
+            row.get("editability") == "rendered-overlay" and section == "clips"):
         return Unsupported("this route requires native FableCut elements", ("route a source-bound overlay",))
     if section not in SECTIONS:
         return Unsupported(f"{section} requires another declared creative route", ("route a source-bound overlay",))
@@ -80,8 +81,11 @@ def plan(element):
     return {"placement": row}
 
 
-def compile_plan(production, sources, variant="default"):
-    """Read canonical elements, checking the media and rejecting unmapped properties before staging."""
+def compile_plan(production, sources, variant="default", proxies=None):
+    """Read canonical elements, checking the media and rejecting unmapped properties before staging.
+
+    proxies: None (originals) or a proxies.build_map() mapping. The canonical production is not changed: only the
+    FableCut media entries (src, geometry, rate) point at the proxy files, so the editor works on them."""
     try:
         rows = pm.elements(production, variant)
     except pm.ProductionError as error:
@@ -124,6 +128,12 @@ def compile_plan(production, sources, variant="default"):
         return Unsupported(f"could not represent the plan in FableCut: {error}")
     for native_media, source in zip(native["media"], output["media"], strict=True):
         native_media["src"] = "/media/" + quote(source["file"])
+        entry = ((proxies or {}).get("entries") or {}).get(source["id"])
+        if entry:
+            native_media["src"] = "/media/" + quote(entry["staged"])
+            native_media["proxyOf"] = source["file"]
+            native_media.update(width=entry["width"], height=entry["height"], fps=round(
+                entry["rate"]["numerator"] / entry["rate"]["denominator"], 3), codec="h264")
     for row in sfx:
         native["clips"].append({"id": row["id"], "mediaId": "m_" + row["media"], "kind": "audio", "track": row["track"],
                                 "start": row["start"], "in": row.get("in", 0), "duration": row["duration"],
@@ -147,7 +157,7 @@ def _placement(document):
 
 def verify(production, actual):
     """Measure canonical clip placement and the native render-relevant properties."""
-    expected = compile_plan(production, actual["sources"], actual.get("variant", "default"))
+    expected = compile_plan(production, actual["sources"], actual.get("variant", "default"), actual.get("proxies"))
     if isinstance(expected, Unsupported):
         return {"ok": False, "reason": expected.reason}
     differences = driver.compare_projects(expected, actual["saved"])
@@ -158,12 +168,12 @@ def verify(production, actual):
     return {"ok": not differences and placement["ok"], "differences": differences, "placement": placement}
 
 
-def build(production, *, sources, project, artifacts, app, variant="default"):
+def build(production, *, sources, project, artifacts, app, variant="default", proxies=None):
     """Save and reopen a new editable project in an isolated application data directory."""
     choice = read_choice(project)
     if choice and choice["backend"] != BACKEND_ID:
         return Unsupported(f"this production records {choice['backend']} as its backend")
-    compiled = compile_plan(production, sources, variant)
+    compiled = compile_plan(production, sources, variant, proxies)
     if isinstance(compiled, Unsupported):
         return compiled
     folder = Path(tempfile.mkdtemp(prefix="fablecut-", dir=artifacts))
@@ -174,17 +184,23 @@ def build(production, *, sources, project, artifacts, app, variant="default"):
         trip = driver.roundtrip(app, opened_dir, compiled)
         media_dir = opened_dir / "editor" / "media"
         files = {Path(media["file"]): media for media in production.get("media", [])}
+        entries = (proxies or {}).get("entries") or {}
         for relative, media in files.items():
-            source = Path(sources) / relative
-            target = media_dir / relative
+            entry = entries.get(media["id"])
+            source = Path(entry["proxy"]) if entry else Path(sources) / relative
+            target = media_dir / (entry["staged"] if entry else relative)
             target.parent.mkdir(parents=True, exist_ok=True)
             with source.open("rb") as src, target.open("xb") as dst:
                 shutil.copyfileobj(src, dst)
-            if media.get("sha256") and digest_file(target) != media["sha256"].lower():
-                raise driver.ProjectError(f"{media['id']}: source changed while staging")
+            expected_digest = entry["proxy_sha256"] if entry else (media.get("sha256") or "").lower()
+            if expected_digest and digest_file(target) != expected_digest:
+                raise driver.ProjectError(f"{media['id']}: {'proxy' if entry else 'source'} changed while staging")
         saved = json.loads((opened_dir / "reopened.json").read_text())
     except (OSError, ValueError, driver.ProjectError) as error:
         return {"ok": False, "artifacts": [str(folder)], "readback": None, "reason": str(error)}
-    result = verify(production, {"sources": sources, "variant": variant, "saved": saved})
-    return {"ok": result["ok"], "artifacts": [str(plan_path), str(opened_dir / "editor")], "readback": result,
-            "project_id": trip["project"], "editor_data": str(opened_dir / "editor")}
+    result = verify(production, {"sources": sources, "variant": variant, "saved": saved, "proxies": proxies})
+    record = {"ok": result["ok"], "artifacts": [str(plan_path), str(opened_dir / "editor")], "readback": result,
+              "project_id": trip["project"], "editor_data": str(opened_dir / "editor"), "media": "original"}
+    if proxies:
+        record.update(media="proxy", proxies=proxies)
+    return record

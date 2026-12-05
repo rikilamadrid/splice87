@@ -144,17 +144,41 @@ per-clip calls:
   refusals with reasons, and explicit skips. It also checks whole plans, including media kinds, digests and source
   windows. Any refusal stops `build` before anything is written. Missing title fonts produce a warning.
 - **FableCut** (`scripts/backends/fablecut.py`) maps clips, scale and pan keyframes, titles with entrance and exit,
-  crossfades, music with fades and ducking, SFX and markers. Each build imports the project into an isolated FableCut data
+  crossfades, music with fades and ducking, SFX, markers, and rendered overlay clips that keep their `editable_source`. Each build imports the project into an isolated FableCut data
   folder, saves it, restarts the server, reopens it and reads it back. `--render` runs the server's headless export.
 - **Kdenlive/MLT** (`scripts/backends/kdenlive_mlt.py`) writes a `.kdenlive` project and reads its frames back. It maps
   V1 clips (fit or cover for video, animated stills), V2 titles with slide-up and fade, crossfades, music with
-  fades and ducking, and SFX. Markers are recorded as skipped: this route renders and has no verified editable GUI
+  fades and ducking, SFX, and rendered overlays on V3 (alpha ProRes and other alpha movies from the Creative Lab engines, each keeping its `editable_source`). Entries that would overlap in one lane are an error, never shifted. Markers are recorded as skipped: this route renders and has no verified editable GUI
   workflow. `--render` uses the `melt` bundled with Kdenlive (or `--melt`/`SPLICE87_MELT`).
 - **Each step is a measured process.** Staging and rendering each run under `build_receipt.run`, and the render waits on
   the shared gate. The result, `ARTIFACTS/<name>-<time>/<name>.result.json`, records negotiation, staging readback,
   receipts and an ffprobe check of size and duration. Its pointer is `PROJ/.film-editor/independent/<name>.json`.
-- **Status uses fixed words.** A staged build is `synthetic-tested`, and an output that passes the check is
-  `render-validated`. Neither is native-tested, production-proven or director-approved. Keep keyframed video, other
+- **Editing proxies (FableCut only, `scripts/proxies.py`).** `build --proxies DIR` stages the editor with
+  constant-frame-rate H.264/AAC proxies (at most 1080p, GOP 15, `yuv420p`, audio kept) of the camera video. Proxies sit
+  in `DIR/<source sha256>/` and are reused, never copied twice. The canonical production still names the originals. The
+  result record says `"media": "proxy"` and lists, per source, the source and proxy digests, rate, frame count and
+  first/last-timestamp check. The proxy keeps the source clock (offset 0, verified to under one frame), so `in`/`in_frame`
+  address the same picture; VFR and other-rate sources are resampled with ffmpeg's `fps` filter (nearest frame).
+  Images and audio pass through. A proxy is never a master: Kdenlive/MLT refuses `--proxies`, and a final render uses the
+  original media. Status: implemented and synthetic-tested (mocked ffmpeg), plus render-validated as a draft on one 220 s plan (mixed
+  4K, NTSC, VFR and 640x360 sources, 1080p default edition, loaded machine). Proxies took 13 s and 58 MB; the staged
+  editor read back identical after save, restart and reopen. The headless export took 182 s wall (36 frames/s,
+  578 s CPU, 110 MB) and A/V sync held at 92.000 s. Original media on a 20 s range of the same plan ran at 3.5
+  frames/s (171 s), so the 220 s original export is about 30 min. The export is a draft, not a master.
+- **Editor changes come back through `independent_build.py import`** (`scripts/backends/fablecut_import.py`). It reads
+  the project FableCut saved (the live `project.json` of the active project; a missing project index refuses) against the
+  exact staged plan, and writes a canonical revision plus `<out>.import.json` (changes and `production_model.diff`).
+  Mapped: clip start, trim and duration (trims on the media's own frame grid, `out` kept equal to in + duration),
+  title text, position, size, colour and timing, and SFX start and gain. Everything else refuses the whole import with
+  the element named: an added or removed clip, a key the editor added (transition, keyframe, volume, effect), music,
+  media, markers, an off-grid time, or a `--production` other than the one the project was built from. The input is
+  never modified. This is a one-way import of editor edits, not live synchronisation. Status: synthetic-tested and
+  exercised on the 220 s fixture: a title edited and saved through FableCut, restarted and reopened, came back as
+  exactly the independently written canonical revision; the MLT master from the originals then differed from the
+  baseline master only inside that title's window (1–4 s), with identical audio.
+- **Status uses fixed words.** A staged build is `synthetic-tested`, an output that passes the check is
+  `render-validated`, and a proxy export that passes it is `draft-validated` (`"master": false` in the record and its
+  pointer). Neither is native-tested, production-proven or director-approved. Keep keyframed video, other
   transitions and other title moves on a creative route such as web_render or an overlay that keeps its
   `editable_source`.
 

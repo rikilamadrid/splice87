@@ -6,11 +6,31 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 - **MINOR**: new backward-compatible capabilities and integrations.
 - **MAJOR**: breaking changes, with migration instructions.
 
-## Unreleased
+## 1.19.0 — 2026-12-05
+
+### Added (Creative Lab on the independent route)
+
+- Rendered overlays (`editability: rendered-overlay` with `editable_source`) build on FableCut and on Kdenlive/MLT (own V3 track). They are counted as overlays, never as native. Render-validated: an alpha ProRes 4444 lower third composites only inside its box and its 2–5 s window (mean difference ≈143 inside, ≈1 outside).
+- MLT generator: overlapping entries in one lane are now refused. Before, they were silently shifted later; readback caught a 15-frame shift.
+
+- Private, usage-aware session checkpoints through `splice.py checkpoint` and `session.py checkpoint`, with read-only recovery of Git state, task evidence, observed subprocesses and leases.
+- Production orchestration continues ready inline work during independent delegated jobs. The existing session ledger records output reservations before launch, observed progress and explicit retry attempts. Studio Experience shows actionable inline work in status and resume.
+
+### Added (editor changes back into the production)
+
+- `independent_build.py import --production P --result R --out REVISED` reads a saved FableCut project back into a canonical revision: clip timing and trims, title text/position/size/colour/timing and SFX timing/gain, on the frame grid. Any other change refuses the whole import by name. A one-way import, not live sync. Exercised on the 220 s fixture with a title edit through FableCut and an MLT master from the originals that differs only in that title's window.
+- Proxy exports are `draft-validated` (not `render-validated`), and the result and pointer carry `media` and `master`. The proxy cache name includes every encode setting.
+- The MLT route refuses overlapping SFX or V3 overlays at `check`, naming both elements, instead of failing during build.
+
+### Added (FableCut editing proxies)
+
+- `scripts/proxies.py` and `independent_build.py build --backend fablecut --proxies DIR`: the FableCut editor is staged with constant-frame-rate H.264/AAC proxies (at most 1080p, GOP 15, audio kept) of the camera video, kept in `DIR/<source sha256>/` and reused. The canonical production is unchanged; the result record says `"media": "proxy"` and lists each source-to-proxy mapping (digests, rate, frame count, first/last-timestamp check, offset 0). Proxy generation and the draft export are separate measured steps. The Kdenlive/MLT path refuses `--proxies`: a master always renders from the original media. Status: implemented and synthetic-tested (`tests/test_proxies.py`); the measured export numbers are in `references/backends.md`.
+
+- The shared receipt gate distinguishes managed FableCut exports and encoder jobs from idle applications and connectors. Independent builds now use the same default renderer detection.
 
 ### Added (orchestration)
 
-- `references/orchestration.md`: two new sections. "Keep the orchestrator productive" covers independent work while workers and renders run, bounded waits, incremental delivery, and stall detection from actual CPU and output growth. "Checkpoints and usage limits" is a host-independent protocol that uses the existing `session.py task` and `handoff` records. It covers checkpoint contents and triggers, behavior at 20/10/5% remaining when the host reports usage (never estimated), and resuming from files in Claude Code or Codex.
+- `references/orchestration.md`: "Keep the orchestrator productive and checkpointed" ties the run loop (independent inline work while workers run, bounded waits, stall inspection from actual activity) to one checkpoint record, `splice.py checkpoint`, including the 20/10/5% account-allowance rules (only when the host shows them).
 
 ### Added (Project Independence: independent builds; refs #72)
 
@@ -23,6 +43,9 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 - Orchestration is operational: `orchestrate_plan.py dispatch/next/start/done/fail/status` with host detection (Claude Code, Codex, none), host-native delegation instructions, a sequential fallback when delegation is unavailable and a run view `orchestration/1` for Studio Experience. It delegates routing to `session.py` instead of duplicating it: model and effort come from `session.phase_route` (harness-discovered `--routing`, `unknown` otherwise; no built-in model names), the worker cap is the session phase's `max_workers`, and every worker is recorded only through `session.py task dispatch` / `complete-worker`, so the per-phase cap and output-ownership checks apply. Progress is derived from the session task ledger; the plan file stores no progress. Interface change: `dispatch` now needs `--project` (and takes `--phase`, `--routing`); `start`/`done`/`fail` take the project from the plan file (`--project` is only a consistency check), and the plan file no longer holds a status.
 - A Volume key rejected at a clip boundary is recovered automatically in a normal build (guard of one frame plus targeted repair of that clip, journaled as `key-guard-auto`); `--no-auto-guard` restores the stop-and-recipe behaviour.
 - The removal loop of a surgical update now honours `--max-ops` and the host gate; a fake that switches the active sequence mid-build (`FAKE_SWITCH_AT`) proves a build halts without writing to the other sequence.
+- Exact, scoped creative artifact approvals bind the director's decision to a preview and its dependency hashes. Cleanup protects the approval records and listed assets, and portability manifests include them.
+
+- Surgical removal batches verify and save the complete surviving timeline before pausing. The journal binds surviving and removed clip IDs to the checkpoint. Production checkpoint defaults and caps depend on timeline size and physical memory; the native acceptance sweep is pending.
 - Background and under-picture items are checked for presence like any other picture.
 - Retention is one engine, `storage_plan.retention_report` (read by `splice.py status`, `retention.py` and any native sequence step through `retention_kept`); `retention.py` is its command line. It adds `validated.sha256` evidence, current/rollback/in-flight roles, cross-production references, recency and the configured archive root to cleanup's protected set, so film-level `approved`/`final`/`keep` are honoured and only derived files of superseded versions are ever held. One reversible store (`.film-editor/retention-hold`), hold and purge by plan id, lease guard through `session.lease_state`, case/NFC-folded path comparison, symlink refusal on the archive and hold paths, cross-device and hash checks, and master re-hash before any deletion.
 - `--resume --repair` restores the automatic key guard from the journal (`key-guard-auto`), so a guarded audio clip is no longer removed and re-placed.

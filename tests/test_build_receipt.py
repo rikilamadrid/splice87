@@ -191,10 +191,38 @@ class Gate(unittest.TestCase):
         self.assertEqual(g["outcome"], "timeout")
         self.assertIn("unreadable", g["reason"])
 
+    @staticmethod
+    def process(pid, command, state="S"):
+        return f"{pid} {pid} 501 {state} Sat Dec 5 21:00:00 2026 {command}\n"
+
     def test_process_matching(self):
-        ps = "10 /usr/bin/melt -verbose\n11 ffmpeg -i a\n12 node server.js\n13 python build_receipt.py ffmpeg\n14 vim melting.txt\n15 /opt/homebrew/bin/node /tmp/fablecut/server.js\n"
-        got = br.conflicting_processes(["melt", "ffmpeg", "node server.js"], run=lambda c, t=5: ps, own_pid=999)
-        self.assertEqual([g.split()[0] for g in got], ["10", "11", "12", "15"])
+        ps = "".join(self.process(pid, command, state) for pid, command, state in (
+            (10, "/usr/bin/melt -verbose", "S"), (11, "ffmpeg -i source -f null -", "R"),
+            (12, "node /var/tmp/prmcp/dist/server.js", "S"), (13, "python build_receipt.py ffmpeg", "S"),
+            (14, "node /var/tmp/fablecut/server.js", "S"), (15, "ffmpeg -version", "R"),
+            (16, "ffmpeg -i src", "Z"), (17, "ffmpeg -i src", "S"), (18, "kdenlive session.kdenlive", "S"),
+            (19, "aerender -project fixture.aep", "R")))
+        got = br.conflicting_processes(br.DEFAULT_GATE_PROCESSES, run=lambda c: ps, own_pid=17)
+        self.assertEqual([x.split()[:2] for x in got], [["10", "melt"], ["11", "ffmpeg"], ["19", "aerender"]])
+        self.assertIn("uid 501, group 10, started Sat Dec 5 21:00:00 2026", got[0])
+
+    def test_premiere_connector_no_longer_blocks_a_ready_gate(self):
+        ps = self.process(42, "node /var/tmp/prmcp/dist/server.js")
+        for names in (br.DEFAULT_GATE_PROCESSES, ("node server.js",)):
+            def sampled():
+                return {"free_pct": 55, "processes": br.conflicting_processes(names, run=lambda _cmd: ps)}
+            self.assertEqual(br.wait_gate(50, 0, 1, names, sampler=sampled)["outcome"], "passed")
+
+    def test_verified_fablecut_export_wrapper_blocks_before_an_encoder_appears(self):
+        with tempfile.TemporaryDirectory(prefix="gate path with spaces ") as tmp:
+            entry = Path(tmp) / "independent_build.py"
+            entry.write_text("import build_receipt\ndef step_fablecut_render(a): driver.export_job(base, options)\n")
+            ps = self.process(22, f"/usr/bin/python3 {entry} _fablecut-render --project-id sample")
+            ps += self.process(23, "python3 /tmp/unverified/independent_build.py _fablecut-render")
+            ps += self.process(24, f"/usr/bin/python3 {entry} _stage --project-id sample")
+            for names in (br.DEFAULT_GATE_PROCESSES, ("node server.js",)):
+                got = br.conflicting_processes(names, run=lambda c: ps)
+                self.assertEqual([row.split()[:2] for row in got], [["22", "fablecut-render"]])
 
     def test_a_missing_process_sweep_blocks_the_gate(self):
         self.assertIsNone(br.conflicting_processes(["melt"], run=lambda _cmd: ""))

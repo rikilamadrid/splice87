@@ -192,6 +192,67 @@ class ReviewBoundToExport(unittest.TestCase):
         self.assertEqual(made2, [])
 
 
+class ExactCreativeApproval(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name).resolve()
+        (self.root / "graphics").mkdir()
+        self.artifact = self.root / "graphics" / "opening-v01.mov"
+        self.artifact.write_bytes(b"first approved preview")
+        self.dependency = self.root / "graphics" / "editable.json"
+        self.dependency.write_text('{"style":"study"}')
+
+    def approve(self):
+        return sr.approve_artifact(self.root, "opening-study", "opening", 1, self.artifact,
+                                   [self.dependency], "Director")
+
+    def test_exact_approval_is_scoped_immutable_and_invalidates_changed_source(self):
+        record = self.approve()
+        doc = json.loads(record.read_text())
+        self.assertEqual(sr.check_approval(self.root, doc, "opening-study"), [])
+        self.assertTrue(sr.check_approval(self.root, doc, "complete-film"))
+        self.dependency.write_text('{"style":"changed"}')
+        self.assertTrue(any("changed" in reason for reason in sr.check_approval(self.root, doc, "opening-study")))
+        with self.assertRaisesRegex(ValueError, "already recorded"):
+            self.approve()
+        self.assertEqual(json.loads(record.read_text()), doc)
+
+    def test_cleanup_and_portability_keep_the_exact_approval_sources(self):
+        import cleanup
+        import portability
+
+        record = self.approve()
+        self.dependency.write_text('{"style":"changed"}')
+        args = (self.root, {}, None, "playback", {5}, (), None, {}, None)
+        context = cleanup.Context(*args)
+        for path in (record, self.artifact, self.dependency):
+            kind, _, reason, _ = context.classify(path.relative_to(self.root).as_posix())
+            self.assertEqual(kind, cleanup.REQUIRED)
+            self.assertIn("creative approval", reason)
+        portable = portability.manifest(self.root)["creative_approvals"][0]
+        self.assertEqual(portable["record_sha256"], sr.sha256_file(record))
+        self.assertEqual(portable["scope"], "opening-study")
+        self.assertEqual(len(portable["assets"]), 2)
+
+    def test_unreadable_approval_directory_is_not_treated_as_empty(self):
+        from unittest.mock import patch
+
+        self.approve()
+        with patch.object(Path, "iterdir", side_effect=PermissionError("fixture")):
+            records, problems = sr.approval_inventory(self.root)
+        self.assertEqual(records, [])
+        self.assertTrue(any("cannot enumerate" in item for item in problems))
+
+    def test_a_corrupt_approval_is_reported_as_a_cleanup_blocker(self):
+        import cleanup
+
+        record = self.approve()
+        record.write_text("{broken")
+        context = cleanup.Context(self.root, {}, None, "playback", {5}, (), None, {}, None)
+        self.assertTrue(any(record.name in issue for issue in context.blockers))
+
+
 class ReviewFindings(unittest.TestCase):
     """Cases an independent review found: misclassified pictures, malformed records, silent skips, rotated sources."""
 
