@@ -66,6 +66,30 @@ same-name twin mounted (`/Volumes/X 1`, created by macOS when a stale folder sit
 - Unplug a production drive only when no session holds a lease on a production on it and Premiere has closed its
   projects; eject it from Finder first.
 
+### Resume after an unexpected disconnect
+
+`native_build.py` checks the project and known external mounts before connector requests and while waiting for
+replies. On a detected change it exits 8, preserves the existing journal and leaves the application open. A
+request already sent can still take effect. Keep its unresolved journal intent and the last verified project save.
+
+1. Stop affected work. Leave the open project and unsaved edits alone until the operator has identified any modal
+   dialog and checked the state. Record whether the operation was pending, what blocked it, and the last verified
+   save. If Accessibility is unavailable or the connector cannot relink selected media, record that and use the
+   operator's supported Premiere controls.
+2. Reconnect the original drives. Run `python3 scripts/production_roots.py list` to verify configured volume UUIDs
+   and mount paths. Treat a matching folder or volume name alone as insufficient. Check original media against
+   inventory hashes if a path has changed. Use the existing portability relink plan and an offline project copy
+   when paths really need to change, and verify that the copy opens.
+3. Check Premiere's application and project identity, timeline, and actual online-media readback. A file can be
+   readable on disk while Premiere still flags it offline. Investigate this state before any bulk relink, save or
+   restart. Preserve unsaved edits and an independently verified saved project before any action that could change
+   either. Use `--resume` only after the media state is verified. If the journal cannot establish whether a pending
+   mutation applied, keep the partial sequence and recover from a verified checkpoint or build a new version.
+
+For bounded read-only diagnostics on macOS and Linux, use
+`python3 scripts/run_status.py run --timeout SECONDS -- COMMAND ...`. The wrapper stops its own command group. A
+timeout around a connector mutation leaves the application-side outcome unknown and requires readback.
+
 ## Moving a production to another root
 
 `scripts/production_migrate.py` moves a production between roots (internal to an external SSD, one drive to another)

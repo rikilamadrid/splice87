@@ -43,11 +43,11 @@ PROTOCOL = "2024-11-05"
 INIT_TIMEOUT = 20.0
 
 TIMEOUT_DIAGNOSIS = (
-    "Premiere did not answer {tool} within {secs:g}s. The usual cause is a modal dialog open in Premiere "
-    "(save prompt, missing or offline media, a warning, a crash report) that blocks scripting until someone "
-    "closes it; other causes are a long render or import, or a busy panel. Ask the director to look at "
-    "Premiere and dismiss the dialog. Do not repeat a mutation blindly: it may have applied. Re-read "
-    "get_status, get_project_info and the timeline first, then decide."
+    "Premiere did not answer {tool} within {secs:g}s. Possible causes include a modal dialog (save, offline media, "
+    "warning or crash report), a long render or import, or a busy panel. Ask the operator to check Premiere "
+    "without dismissing a dialog that has not been identified. If storage disconnected, verify the original "
+    "volumes and check Premiere's media state after remount. Do not repeat a mutation blindly: it may have applied. Re-read "
+    "get_status, get_project_info and the timeline before retrying."
 )
 NOT_CONNECTED = (
     "the connector server runs but the Premiere panel is not connected: Premiere must be running with "
@@ -115,17 +115,20 @@ def denied_tools(project=None):
 class Client:
     """A stdio MCP client for one server process. Use as a context manager."""
 
-    def __init__(self, node, server, denied, timeout=90.0, log=None):
+    def __init__(self, node, server, denied, timeout=90.0, log=None, storage_check=None):
         self.cmd = [node, server]
         self.log = Path(log) if log else None          # optional JSONL audit of every tool call
         self.denied = set(denied)
         self.timeout = timeout
+        self.storage_check = storage_check
         self.proc = None
         self.lines = queue.Queue()
         self.stderr = []
         self.next_id = 0
 
     def __enter__(self):
+        if self.storage_check:
+            self.storage_check()
         try:
             self.proc = subprocess.Popen(self.cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                          stderr=subprocess.PIPE, text=True, bufsize=1)
@@ -175,6 +178,8 @@ class Client:
         self.proc = None
 
     def _send(self, msg):
+        if self.storage_check:
+            self.storage_check()
         try:
             self.proc.stdin.write(json.dumps(msg) + "\n")
             self.proc.stdin.flush()
@@ -195,6 +200,8 @@ class Client:
         secs = self.timeout if timeout is None else timeout
         end = time.monotonic() + secs
         while True:
+            if self.storage_check:
+                self.storage_check()
             left = end - time.monotonic()
             if left <= 0:
                 raise ClientError(TIMEOUT_DIAGNOSIS.format(tool=label or method, secs=secs), 4)
@@ -202,6 +209,8 @@ class Client:
                 line = self.lines.get(timeout=min(left, 1.0))
             except queue.Empty:
                 continue
+            if self.storage_check:
+                self.storage_check()
             if line is None:
                 raise ClientError("the connector server exited" + self._tail(), 5)
             try:
@@ -221,6 +230,8 @@ class Client:
     def _audit(self, tool, arguments, text, is_error):
         if not self.log:
             return
+        if self.storage_check:
+            self.storage_check()
         try:
             with self.log.open("a") as f:
                 f.write(json.dumps({"t": time.strftime("%Y-%m-%dT%H:%M:%S"), "tool": tool, "args": arguments,
@@ -291,7 +302,7 @@ def status_project(text):
     return proj if isinstance(proj, str) and proj.strip() else None
 
 
-def open_client(project=None, timeout=None, log=None):
+def open_client(project=None, timeout=None, log=None, storage_check=None):
     paths = connector_paths()
     if not paths:
         raise ClientError("premiere-connector is not configured on this machine: run "
@@ -301,7 +312,7 @@ def open_client(project=None, timeout=None, log=None):
         raise ClientError(f"premiere-connector files missing: {', '.join(missing)}", 3)
     if timeout is None:
         timeout = float(os.environ.get("FILM_EDITOR_PRC_TIMEOUT", "90"))
-    return Client(*paths, denied=denied_tools(project), timeout=timeout, log=log)
+    return Client(*paths, denied=denied_tools(project), timeout=timeout, log=log, storage_check=storage_check)
 
 
 def probe(project=None, wait=15.0, timeout=None):

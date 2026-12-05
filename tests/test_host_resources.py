@@ -252,6 +252,40 @@ class Durability(tb.Base):
     def cps(self):
         return [r for r in self.journal("Test v01") if r["ev"] == "checkpoint"]
 
+    def test_storage_loss_in_flight_preserves_checkpoint_and_refuses_uncertain_replay(self):
+        rc, out, err = self.prod(FAKE_DETACH_PROJECT_ON="overwrite_clip")
+        self.assertEqual(rc, 8, out + err)
+        self.assertIn("storage unavailable", err)
+        self.assertIn("pending request as unconfirmed", err)
+        self.assertEqual(self.requests()[-1]["name"], "overwrite_clip")
+        self.assertEqual(list(self.project.iterdir()), [])
+        self.assertFalse(list(self.tmp.glob("build_*.json")))
+
+        detached = self.project.with_name(self.project.name + ".detached")
+        self.assertTrue((detached / "Sandbox.prproj").stat().st_size)
+        self.project.rmdir()
+        detached.rename(self.project)
+        pre_resume = self.journal("Test v01")
+        self.assertTrue(self.cps()[-1]["saved"])
+        self.assertEqual(pre_resume[-1]["ev"], "intent")
+        partial = self.timeline("Test v01")
+        rc, out, err = self.prod("--resume")
+        self.assertEqual(rc, 2, out + err)
+        self.assertIn("has no connector receipt", err)
+        self.assertFalse([call for call in self.mutations() if call["name"] != "set_active_sequence"])
+        self.assertEqual(self.timeline("Test v01"), partial)
+
+        # Model a deliberate reopening of the earlier verified save in the disposable fixture.
+        state = self.fake()
+        state["sequences"] = json.loads((self.project / "Sandbox.prproj").read_text())
+        self.state.write_text(json.dumps(state))
+        saved_timeline = self.timeline("Test v01")
+        rc, out, err = self.prod(name="Test v02")
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(self.timeline("Test v01"), saved_timeline)
+        self.assertEqual(sum(c[0] == "A001.mov" and c[1] == "video" for c in self.timeline("Test v02")), 1)
+        self.assertTrue([r for r in self.journal("Test v02") if r["ev"] == "checkpoint"][-1]["saved"])
+
     def test_a_production_build_saves_at_every_checkpoint_without_save(self):
         rc, out, err = self.prod("--checkpoint-every", "6")
         self.assertEqual(rc, 0, out + err)

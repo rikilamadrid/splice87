@@ -401,9 +401,10 @@ Each rule below exists because a real production lost time or work to its absenc
   path and size and reuses it; a same-named item from another path or of another size stops the build (exit 2) instead of
   creating a duplicate. The rest is imported before the sequence is created, in batches (`--import-batch`, default 8),
   each with its own timeout (`--import-timeout`, default 300 s) so one slow batch does not hide behind the 90 s default.
-  On a timeout it queries the project for what arrived, records it (`timeout` journal record), stops with exit 4 and names
-  the likely cause: a modal dialog in Premiere (media offline or unsupported, a codec or save prompt, a warning, a crash
-  report). It never retries. The director dismisses the dialog; `--resume` then imports only what is missing.
+  On a timeout it queries the project for what arrived when the panel answers, records it (`timeout` journal record),
+  and stops with exit 4. The operator checks for a busy import or a modal dialog (offline media, a codec or save prompt,
+  a warning, a crash report) before choosing a recovery action. `--resume` checks the project and imports missing files
+  after the operator verifies its media state.
 - **Surgical updates.** `native_build.py --update --plan NEW.json --name "SEQ v07"` (plan items need an `id`; graphics
   layers get one from their file and start) applies the plan diff to the existing sequence per §5's versioning: it
   verifies the source against its journal, `clone_sequence`s it to the next version (`SEQ v08`, or `--to`), makes a
@@ -448,6 +449,9 @@ A large native assembly once drove Premiere's reported memory past what the Mac 
 - **Production saves.** Without `--disposable`, every checkpoint (including one before the first placement and one before a pause when due) saves and verifies: same project, lease held, project file non-empty and rewritten, journal on disk matches. A failed verification stops with exit 2.
 - **Repair.** `--resume --repair` re-places only missing or wrong journaled items and refuses occupied slots. Residual risk: a clamped overwrite could trim a neighbour before the fingerprint check notices, so production saves first; reopening that save undoes the damage.
 - **Measured (synthetic fake connector, 40 % linked clips, 612 items):** original behavior 6,439 calls, 380,493 clip records, 277 MB of responses, 1,237 timeline reads, 3,219 active-sequence checks, 164 s; lean 3,762 calls, 10,518 clip records, 4.6 MB, 31 timeline reads, 30 strong checks, 47 s; both with zero readback problems. The fake's `get_active_sequence` returns per-track item lists (as modelled from the connector), so the routine check now uses `get_project_info`. **Not established:** whether this amplification, undo history, retained ExtendScript objects or media loading drives Premiere's memory. That needs a disposable project and the designated operator.
+
+A detected storage disconnect also exits 8 and can leave an outstanding request without a receipt. Follow
+[Resume after an unexpected disconnect](storage.md#resume-after-an-unexpected-disconnect) before restarting the build.
 
 ### Production checkpoint intervals
 

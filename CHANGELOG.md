@@ -27,6 +27,7 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 ### Fixed
 
 - The Kdenlive/MLT master dropped a clip's camera sound unless `audio` was set, while FableCut kept it: one production played differently on the two backends. `production_model.clip_sound` is now the one rule: camera sound is kept unless a decision says otherwise.
+- Premiere native builds pause when known production storage disappears or changes identity. Resume uses the existing journal after the operator verifies the remounted volumes and Premiere’s media state.
 
 ## 1.19.1 — 2026-12-05
 

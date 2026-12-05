@@ -62,6 +62,7 @@ import fact_check  # noqa: E402
 import media_presence  # noqa: E402
 import premiere_client as prc  # noqa: E402
 import premiere_levels as levels  # noqa: E402
+import production_roots as production_storage  # noqa: E402
 import storage  # noqa: E402
 
 PICTURE_TIERS = ["background", "picture", "panel", "photo"]     # bottom to top; graphics go above all of them
@@ -436,7 +437,8 @@ def director_intent_preflight(a, vids=None, auds=None):
     """The director's hard requirements (intent.py ledger in editing/brief.json) refuse the build before Premiere
     is touched: a rejected source or range (also through a freeze frame or a rendered composition), a missing
     required inclusion, an unconfirmed person as a named introduction, or unexplained silence of requested camera
-    sound. Unverified exclusions (a derived file without lineage) are reported, not passed."""
+    sound. A hard exclusion that cannot be verified (an unreadable source, a derived file without lineage)
+    also refuses: the unidentified file may be the rejected one."""
     if not a.project or not (Path(a.project) / "editing" / "brief.json").is_file():
         return
     import intent
@@ -466,7 +468,7 @@ def director_intent_preflight(a, vids=None, auds=None):
               "intent.py lineage, or record newer director feedback with intent.py supersede)", 2)
 
 
-def extract_stills(vids, plan_path, media_root=None, stills_bin="02 Photos/Stills"):
+def extract_stills(vids, plan_path, media_root=None, stills_bin="02 Photos/Stills", *, storage_check=None):
     """Before any Premiere call: every freeze_at clip becomes a PNG of that exact source frame (the connector has
     no frame hold), kept in `stills/` next to the plan. A missing source, a failed extraction or a frame past the
     end stops the build here, before anything is created."""
@@ -475,6 +477,8 @@ def extract_stills(vids, plan_path, media_root=None, stills_bin="02 Photos/Still
     for k, v in enumerate(vids):
         if not v.get("still"):
             continue
+        if storage_check:
+            storage_check()
         src = Path(v["path"]) if v.get("path") else root / v["src"]
         if not src.is_file():
             raise BuildError(f"{v['src']}: freeze_at needs the source file (plan `path` or --media-root); {src} not found")
@@ -486,6 +490,8 @@ def extract_stills(vids, plan_path, media_root=None, stills_bin="02 Photos/Still
             tmp = png.with_name(png.stem + ".part.png")
             r = subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", f"{at:.3f}", "-i", str(src), "-frames:v", "1",
                                 str(tmp)], capture_output=True, text=True)
+            if storage_check:
+                storage_check()
             if r.returncode != 0 or not tmp.is_file() or tmp.stat().st_size == 0:
                 tmp.unlink(missing_ok=True)
                 raise BuildError(f"{v['src']}: no frame extracted at freeze_at {at} (past the end?) "
@@ -686,7 +692,8 @@ class Journal:
     """Append-only JSONL of every mutation step, written BEFORE (intent) and AFTER (done, with returned ids) it
     runs, and fsynced: a crash or a timeout leaves the last intent without a done. path=None keeps it in memory."""
 
-    def __init__(self, path):
+    def __init__(self, path, storage_check=None):
+        self.storage_check = storage_check
         self.path = Path(path) if path else None
         self.records, self.state = [], {}
         if self.path and self.path.is_file():
@@ -705,6 +712,8 @@ class Journal:
             self.state.setdefault(key, {})["done"] = rec
 
     def append(self, **rec):
+        if self.storage_check:
+            self.storage_check()
         rec = dict(rec, t=time.strftime("%Y-%m-%dT%H:%M:%S"))
         self._add(rec)
         if self.path:
@@ -722,6 +731,8 @@ class Journal:
 
     def rotate(self):
         """Set a finished build's journal aside (its sequence no longer exists): a new build starts a clean one."""
+        if self.storage_check:
+            self.storage_check()
         if self.path and self.path.is_file():
             self.path.rename(self.path.with_name(f"{self.path.stem}.{time.strftime('%Y%m%dT%H%M%S')}.old"))
         self.records, self.state = [], {}
@@ -812,8 +823,9 @@ class Progress:
     (`builds/<name>.progress.json`) that a harness can poll without touching Premiere. Phase changes, pauses and
     stops are always written; steady-state updates at most every `every` seconds."""
 
-    def __init__(self, path, total, every=20.0, stream=None, clock=time.monotonic):
+    def __init__(self, path, total, every=20.0, stream=None, clock=time.monotonic, storage_check=None):
         self.path, self.total, self.every, self.stream, self.clock = path, total, every, stream, clock
+        self.storage_check = storage_check
         self.phase, self.done, self.blocker, self.last_write = "starting", 0, None, None
         self.window = []                          # (clock, items done): recent throughput
         self.started = clock()
@@ -842,6 +854,8 @@ class Progress:
                    swap_growth_gb=(host or {}).get("swap_growth_gb"), blocker=self.blocker,
                    elapsed_s=round(now - self.started))
         if self.path:
+            if self.storage_check:
+                self.storage_check()
             try:
                 tmp = Path(str(self.path) + ".tmp")
                 tmp.parent.mkdir(parents=True, exist_ok=True)
@@ -878,9 +892,10 @@ UNVERIFIED = ("the step was started, never confirmed, and its effect cannot be r
               "(it may or may not have applied; repeating it could duplicate it). Check it in Premiere, then run "
               "again with --resume --redo-unverified to repeat it, or bump the version")
 IMPORT_TIMEOUT_HELP = (
-    "Premiere did not finish the import in {secs:g}s. {arrived} The usual cause is a modal dialog open in Premiere "
-    "(media offline or unsupported, a codec or save prompt, a warning, a crash report): ask the director to look at "
-    "Premiere and dismiss it. Nothing was retried. Run again with --resume: it reads the project, reuses what "
+    "Premiere did not finish the import in {secs:g}s. {arrived} Check for a modal dialog "
+    "(offline media, a codec or save prompt, a warning, a crash report) or a busy import. Have the operator "
+    "identify the blocker and verify the original volumes and Premiere media state before resuming. "
+    "Nothing was retried. --resume reads the project, reuses what "
     "arrived and imports only what is missing, in batches of --import-batch.")
 
 
@@ -2557,6 +2572,12 @@ def main(argv=None):
             a.checkpoint_every = 50
         elif not 0 <= a.checkpoint_every <= 200:
             raise BuildError("--checkpoint-every must be 0–200 in a disposable build", 1)
+        input_paths = [it["path"] for it in (*vids, *auds) if it.get("path")]
+        if a.media_root:
+            input_paths.append(a.media_root)
+        out = Path(a.report) if a.report else Path(a.plan).resolve().parent / f"build_{target.replace(' ', '_')}.json"
+        journal_file = journal_path(a.project, target)
+        volumes = production_storage.MountedStorage(a.project, [a.plan, out, journal_file, *input_paths])
         generation = a.generation if a.generation is not None else read_generation(a.project)
         if a.assume_lease:
             lease = assumed_lease(a.assume_lease)
@@ -2567,10 +2588,12 @@ def main(argv=None):
         if a.pkg or any(v.get("still") for v in vids):     # imports graphics packages and writes stills
             storage.gate_or_exit(a.project, "import", override=a.storage_override)
         director_intent_preflight(a, vids, auds)   # before any connector call: rejected material never reaches Premiere
-        vids = extract_stills(vids, a.plan, a.media_root, a.stills_bin)
+        volumes.check()
+        vids = extract_stills(vids, a.plan, a.media_root, a.stills_bin, storage_check=volumes.check)
+        volumes.check()
         log = Path(a.plan).resolve().parent / f"build_{target.replace(' ', '_')}.calls.jsonl"
-        journal = Journal(journal_path(a.project, target))
-        with prc.open_client(a.project, a.timeout, log=log) as client:
+        journal = Journal(journal_file, storage_check=volumes.check)
+        with prc.open_client(a.project, a.timeout, log=log, storage_check=volumes.check) as client:
             connected, text = client.status(wait=15)
             if not connected:
                 raise prc.ClientError(prc.NOT_CONNECTED, 5)
@@ -2580,7 +2603,8 @@ def main(argv=None):
                 growth_mb_per_op=a.growth_mb_per_op))
             progress = Progress(journal.path.with_suffix(".progress.json") if journal.path else None,
                                 len(vids) + len(auds), every=a.progress_every,
-                                stream=sys.stderr if a.progress_every > 0 else None)
+                                stream=sys.stderr if a.progress_every > 0 else None,
+                                storage_check=volumes.check)
             b = Builder(client, plan, fps, vids, auds, a, journal=journal, lease=lease, gate=gate, progress=progress)
             try:
                 report = (b.update if a.update else b.run)(vmap, vt, nv, amap, at, na)
@@ -2591,19 +2615,28 @@ def main(argv=None):
                               saved=False, journal=str(journal.path))
                 if isinstance(e, Paused):
                     report["paused"] = dict(e.info, message=str(e))
-        out = Path(a.report) if a.report else Path(a.plan).resolve().parent / f"build_{target.replace(' ', '_')}.json"
+        volumes.check()
         if report.get("paused") and out.exists():
             out = out.with_name(out.stem + ".paused.json")      # never clobber an earlier complete report
         out.write_text(json.dumps(report, indent=1) + "\n")
         if plan.get("canonical_tracks") is not None and report.get("native_cost"):
             # These are observed builder calls. Reopening is a separate acceptance step.
             events = {"tool_calls": report["native_cost"]["calls"], "save_reopen": "untested"}
+            volumes.check()
             out.with_suffix(".events.json").write_text(json.dumps(events, indent=1) + "\n")
         print(json.dumps(report, indent=1))
         if report.get("paused"):
             print(f"native_build: {report['paused']['message']}", file=sys.stderr)
             return host_memory.EXIT_PAUSED
         return 6 if report["readback_problems"] else 0
+    except production_storage.Unavailable as e:
+        print(f"native_build: paused (storage unavailable): {e}. Reconnect and verify the original volumes, then "
+              "inspect the open project's media and reconcile with --resume. Treat any pending request as unconfirmed.",
+              file=sys.stderr)
+        return host_memory.EXIT_PAUSED
+    except production_storage.RootsError as e:
+        print(f"native_build: {e}", file=sys.stderr)
+        return 1
     except (BuildError, prc.ClientError) as e:
         print(f"native_build: {e}", file=sys.stderr)
         return e.code

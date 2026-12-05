@@ -38,6 +38,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import sys
 import tempfile
 import time
@@ -177,7 +178,7 @@ class Probe:
         return os.access(path, os.W_OK | os.X_OK)
 
     def mount_point(self, path):
-        p = Path(os.path.abspath(path))
+        p = Path(path).resolve()
         while not os.path.ismount(p) and p != p.parent:
             p = p.parent
         return p
@@ -209,7 +210,7 @@ def twins(path, probe):
 
 # ---------------------------------------------------------------- availability
 
-def check(root, probe=None):
+def check(root, probe=None, *, require_writable=True):
     """Availability of one root: exists, mounted (external), UUID, writable, free space against its floor."""
     probe = probe or Probe()
     p = root["path"]
@@ -251,7 +252,7 @@ def check(root, probe=None):
             st["uuid_ok"] = False
             st["problems"].append(f"cannot establish the volume UUID ({e}); refusing")
     st["writable"] = probe.writable(p)
-    if not st["writable"]:
+    if require_writable and not st["writable"]:
         st["problems"].append(f"{p} is not writable")
     try:
         st["free_gib"] = round(probe.free_gib(p), 1)
@@ -367,6 +368,64 @@ def guard(path, probe=None):
         return []
     w = watch(path, rs, probe)
     return [] if w["root"] is None else w["problems"]
+
+
+class MountedStorage:
+    """Pin a production directory and known external mounts for one running operation.
+
+    Resolve configured UUIDs once at startup. Compare directory/device identities at each
+    boundary. A detected loss is sticky: only a fresh invocation can establish a remount.
+    """
+
+    def __init__(self, project, paths=(), *, rs=None, probe=None):
+        probe = probe or Probe()
+        self.failure = None
+        self.directories = {Path(project).expanduser().absolute(): False}
+        rs = configured() if rs is None else rs
+        checked = set()
+        for path in (project, *paths):
+            path = Path(path).expanduser().absolute()
+            root = root_of(path, rs)
+            if root and root["kind"] == "external" and root["path"] not in checked:
+                state = check(root, probe, require_writable=False)
+                if not state["available"]:
+                    raise Unavailable("; ".join(state["problems"]))
+                checked.add(root["path"])
+                self.directories.setdefault(Path(root["path"]), False)
+                if not state["mount_point"]:
+                    self.directories[Path(probe.mount_point(root["path"]))] = True
+            try:
+                resolved = path.resolve()
+            except (OSError, RuntimeError) as exc:
+                raise Unavailable(f"{path}: {exc}") from exc
+            for candidate in (path, resolved):
+                _, volume = volume_name(candidate)
+                if volume:
+                    self.directories[Path(volume)] = True
+        self.identities = {path: self._identity(path, mounted) for path, mounted in self.directories.items()}
+
+    @staticmethod
+    def _identity(path, mounted):
+        try:
+            if mounted and not os.path.ismount(path):
+                raise OSError("the external volume is not mounted here")
+            info = path.stat()
+            if not stat.S_ISDIR(info.st_mode):
+                raise OSError("not a directory")
+            return info.st_dev, info.st_ino
+        except OSError as exc:
+            raise Unavailable(f"{path}: {exc}") from exc
+
+    def check(self):
+        if self.failure is None:
+            try:
+                for path, mounted in self.directories.items():
+                    if self._identity(path, mounted) != self.identities[path]:
+                        raise Unavailable(f"{path}: filesystem or directory identity changed")
+            except Unavailable as exc:
+                self.failure = str(exc)
+        if self.failure is not None:
+            raise Unavailable(self.failure)
 
 
 # ---------------------------------------------------------------- performance (explicit only)
