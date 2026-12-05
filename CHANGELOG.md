@@ -6,7 +6,7 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 - **MINOR**: new backward-compatible capabilities and integrations.
 - **MAJOR**: breaking changes, with migration instructions.
 
-## Unreleased
+## 1.19.1 — 2026-12-05
 
 ### Changed (a fresh session finds the whole studio)
 
