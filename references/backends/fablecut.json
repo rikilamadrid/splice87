@@ -19,7 +19,8 @@
     "contains": "server.js"
    },
    "licence": "MIT (FableCut 1.23.1)",
-   "note": "no standard install path: point SPLICE87_FABLECUT_DIR at your checkout (waves used a copy, no npm install; package.json has zero dependencies)"
+   "note": "no standard install path: clone the source (1.23.1 is the tested version; package.json has zero dependencies, no npm install) and point SPLICE87_FABLECUT_DIR at the checkout",
+   "source": "https://github.com/ronak-create/FableCut (homepage https://fablecut.space)"
   },
   {
    "name": "node",

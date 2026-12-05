@@ -145,6 +145,20 @@ Which route for which job (the hybrid workflow validated on a 220 s real-media f
 | Edits made in FableCut | `independent_build.py import`, then rebuild the MLT master | one-way, mapped fields only; anything else refuses |
 | Sophisticated graphics, animation and sound | Creative Lab engines, brought in as rendered overlays with their `editable_source` | both backends composite them; never counted as native |
 
+Setting up: Kdenlive (free) provides `melt`; SPLICE 87 finds it in a standard Kdenlive installation. FableCut is a
+free MIT browser editor: clone https://github.com/ronak-create/FableCut (1.23.1 is the tested version; no `npm install`
+needed), set `SPLICE87_FABLECUT_DIR` to the checkout, and have `node` on the path. `backend_plan.py discover` says what
+is ready.
+
+Known limits of the independent route (as of 1.19):
+- Editor changes come back one way, by `import`; there is no live synchronisation, and unmapped edits refuse.
+- The final loudness step is Premiere's (`native_finish.py`). On this route `verify_export.py` measures the master and
+  warns, but nothing applies the gain: set clip, music and SFX `gain_db` in the production and rebuild.
+- Kdenlive is a render route: opening the generated `.kdenlive` in the Kdenlive GUI for hand editing is not verified,
+  and MLT skips markers (recorded as skipped).
+- FableCut exports from original camera media are slow (3.5 fps measured); use `--proxies` for drafts and MLT for the
+  master. A missing font is substituted (`check` warns).
+
 Commands:
 
     independent_build.py check --production P.json --sources DIR [--backend B] [--variant V]
