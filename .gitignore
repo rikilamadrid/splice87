@@ -25,3 +25,6 @@ exports/
 
 # optional procedural web backend: npm ci --prefix scripts/web (never committed)
 scripts/web/node_modules/
+
+# FableCut driver call logs (generated per run)
+*calls.jsonl

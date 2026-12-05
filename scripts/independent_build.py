@@ -262,6 +262,7 @@ def cmd_build(a):
     name = a.name or f"{production.get('name') or 'production'}-{a.variant}".replace("/", "-")
     folder = Path(a.artifacts).resolve() / f"{name}-{time.strftime('%Y%m%dT%H%M%S')}"
     folder.mkdir(parents=True)
+    os.environ["FC_CALLLOG"] = str(folder / "fablecut_calls.jsonl")   # call counts stay with the run, never in cwd
     stage_out = folder / "stage.json"
     cmd = [sys.executable, str(Path(__file__).resolve()), "_stage", "--backend", backend, "--production",
            str(Path(a.production).resolve()), "--sources", str(Path(a.sources).resolve()), "--project",
