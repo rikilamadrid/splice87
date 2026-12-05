@@ -8,6 +8,11 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 
 ## Unreleased
 
+### Added (Creative Lab on the independent route)
+
+- Rendered overlays (`editability: rendered-overlay` with `editable_source`) build on FableCut and on Kdenlive/MLT (own V3 track). They are counted as overlays, never as native. Render-validated: an alpha ProRes 4444 lower third composites only inside its box and its 2–5 s window (mean difference ≈143 inside, ≈1 outside).
+- MLT generator: overlapping entries in one lane are now refused. Before, they were silently shifted later; readback caught a 15-frame shift.
+
 - Private, usage-aware session checkpoints through `splice.py checkpoint` and `session.py checkpoint`, with read-only recovery of Git state, task evidence, observed subprocesses and leases.
 - Production orchestration continues ready inline work during independent delegated jobs. The existing session ledger records output reservations before launch, observed progress and explicit retry attempts. Studio Experience shows actionable inline work in status and resume.
 

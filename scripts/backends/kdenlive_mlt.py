@@ -17,7 +17,7 @@ import kdenlive_project as mapper  # noqa: E402
 from kdenlive_readback import readback as read_native  # noqa: E402
 
 BACKEND_ID = "kdenlive-mlt"
-VIDEO_TRACKS = ("V1", "V2")   # audio tracks map onto the generator layout: A1 music + effects, A2 clip sound
+VIDEO_TRACKS = ("V1", "V2", "V3")   # audio tracks map onto the generator layout: A1 music + effects, A2 clip sound
 FIELDS = {
     "clips": {"media", "in", "out", "audio", "fit", "keyframes"},
     "titles": {"text", "font", "size", "color", "pos", "entrance", "exit"},
@@ -26,7 +26,7 @@ FIELDS = {
     "sfx": {"media", "in", "gain_db", "cue", "anchor_t", "anchor_event", "relation", "offset_ms"},
 }
 SKIPPED = {"markers": "an editorial marker: the MLT route renders and keeps no editable timeline for it"}
-METADATA = {"id", "track", "provenance", "backend", "editability", "role"}
+METADATA = {"id", "track", "provenance", "backend", "editability", "role", "editable_source"}
 TIMING = {"start", "duration", "start_frame", "duration_frames", "in_frame", "out_frame", "fade_in_frames",
           "fade_out_frames"}
 
@@ -54,8 +54,9 @@ def plan(element):
         return {"metadata": True}
     if section in SKIPPED:
         return {"skipped": SKIPPED[section]}
-    if row.get("editability"):
-        return Unsupported("the MLT route has no verified editable workflow")
+    overlay = row.get("editability") == "rendered-overlay"
+    if row.get("editability") and not (overlay and section == "clips"):
+        return Unsupported("the MLT route has no verified editable workflow; it takes rendered overlay clips")
     if section not in FIELDS:
         return Unsupported(f"{section} requires another declared creative route")
     unmapped = row.keys() - FIELDS[section] - METADATA - TIMING
@@ -67,8 +68,8 @@ def plan(element):
                                 (row.get("entrance") and row["entrance"]["type"] != "slide_up") or
                                 (row.get("exit") and row["exit"]["type"] != "fade")):
         return Unsupported("the direct MLT title uses V2, slide-up entrance and fade exit")
-    if section == "clips" and row.get("track") != "V1":
-        return Unsupported("the direct MLT clip uses V1")
+    if section == "clips" and row.get("track") != ("V3" if overlay else "V1"):
+        return Unsupported("the direct MLT route puts picture clips on V1, titles on V2 and rendered overlays on V3")
     frames = element["frames"]
     required = ("duration_frames",) if section == "transitions" else ("start_frame", "duration_frames")
     if any(frames.get(key) is None for key in required):
@@ -144,8 +145,8 @@ def verify(production, actual):
         start, source, length = (round(value * fps) for value in (clip["start"], clip.get("in", 0), clip["duration"]))
         overlap = round(transitions.get(clip["id"], 0) * fps)
         if overlap:
-            wanted[("V1", resource, start, source, overlap)] += 1
-        wanted[("V1", resource, start + overlap, source + overlap, length - overlap)] += 1
+            wanted[(clip["track"], resource, start, source, overlap)] += 1
+        wanted[(clip["track"], resource, start + overlap, source + overlap, length - overlap)] += 1
     for row in ([compiled["music"]] if compiled.get("music") else []) + compiled["sfx"]:
         start, source, length = (round(value * fps) for value in (row["start"], row.get("in", 0), row["duration"]))
         wanted[("A1", sources[row["media"]][0], start, source, max(1, length))] += 1
@@ -154,7 +155,7 @@ def verify(production, actual):
     observed = Counter()
     native = actual["saved"]
     for track in native["tracks"]:
-        if track["name"] not in ("V1", "V2", "A1"):
+        if track["name"] not in ("V1", "V2", "V3", "A1"):
             continue
         for lane in track["lanes"]:
             for entry in lane["entries"]:
