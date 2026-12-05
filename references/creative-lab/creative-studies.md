@@ -24,8 +24,10 @@ opening. A straightforward edit can move from treatment to paper edit.
 5. In Director mode use the animated export for the creative-direction approval. In Expert mode also bring the concepts
    and frames to review. In Autopilot carry forward the result of internal QA. Keep the export version and decision in
    `editing/decisions.md` with the scope, such as an opening or a recurring graphics treatment. Study approval covers
-   the version reviewed and that scope. Rough cut and final film approval follow their own review points. Where exact
-   artifact approval tracking is available, use it for the study and its production dependencies.
+   the version reviewed and that scope. Rough cut and final film approval follow their own review points. When the director approves
+   it, record the exact bytes with `story_review.py approve-artifact` and each source as a `--dependency`
+   ([exact creative artifact approvals](../creative-review.md#exact-creative-artifact-approvals)), so cleanup, retention
+   and portability protect the study. In Autopilot there is no director decision to record.
 6. Carry the approved language into the paper edit and rough cut. Note the recurring elements and successful moments
    in `editing/creative-continuity.md`. Review again if a change affects a consequential approved choice. Use the
    original study sources for revisions, and keep the approved export available for comparison.

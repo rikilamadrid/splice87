@@ -6,6 +6,12 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 - **MINOR**: new backward-compatible capabilities and integrations.
 - **MAJOR**: breaking changes, with migration instructions.
 
+## Unreleased
+
+### Added (creative development)
+
+- Substantial creative productions use distinct treatments, representative style frames and a short animated study before the full cut (`references/creative-lab/creative-studies.md`). The production mode decides who reviews; a director's study approval is recorded on its exact bytes with `story_review.py approve-artifact`, scoped to the study (an opening is not the film).
+
 ## 1.19.0 — 2026-12-05
 
 ### Added (Creative Lab on the independent route)
@@ -66,8 +72,6 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 - Exact rational frame timing, stable scope and element IDs, asset digests, incremental differences and shared project readback in the existing production model. Both historical benchmark edit lists remain valid.
 - Backend execution protocol with explicit route and approval evidence. The first Premiere mapping keeps native PLAN execution and supports explicit track IDs. Its frame and track round trip is fake-connector-tested.
 - Shared version 2 build receipts include command status, CPU and RSS, host pressure and swap, disk and output measurements, and reported build evidence. The Premiere adapter writes receipts in its build workflow. It reports job-group survivors where process information is available.
-
-- Substantial creative productions now use distinct treatments, representative style frames and a short animated study before the full cut. The existing modes govern review, and the study's sources, timing QA and approval scope travel with the production.
 
 ### Added (Creative Lab)
 
