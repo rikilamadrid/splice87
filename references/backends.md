@@ -165,8 +165,20 @@ per-clip calls:
   editor read back identical after save, restart and reopen. The headless export took 182 s wall (36 frames/s,
   578 s CPU, 110 MB) and A/V sync held at 92.000 s. Original media on a 20 s range of the same plan ran at 3.5
   frames/s (171 s), so the 220 s original export is about 30 min. The export is a draft, not a master.
-- **Status uses fixed words.** A staged build is `synthetic-tested`, and an output that passes the check is
-  `render-validated`. Neither is native-tested, production-proven or director-approved. Keep keyframed video, other
+- **Editor changes come back through `independent_build.py import`** (`scripts/backends/fablecut_import.py`). It reads
+  the project FableCut saved (the live `project.json` of the active project; a missing project index refuses) against the
+  exact staged plan, and writes a canonical revision plus `<out>.import.json` (changes and `production_model.diff`).
+  Mapped: clip start, trim and duration (trims on the media's own frame grid, `out` kept equal to in + duration),
+  title text, position, size, colour and timing, and SFX start and gain. Everything else refuses the whole import with
+  the element named: an added or removed clip, a key the editor added (transition, keyframe, volume, effect), music,
+  media, markers, an off-grid time, or a `--production` other than the one the project was built from. The input is
+  never modified. This is a one-way import of editor edits, not live synchronisation. Status: synthetic-tested and
+  exercised on the 220 s fixture: a title edited and saved through FableCut, restarted and reopened, came back as
+  exactly the independently written canonical revision; the MLT master from the originals then differed from the
+  baseline master only inside that title's window (1–4 s), with identical audio.
+- **Status uses fixed words.** A staged build is `synthetic-tested`, an output that passes the check is
+  `render-validated`, and a proxy export that passes it is `draft-validated` (`"master": false` in the record and its
+  pointer). Neither is native-tested, production-proven or director-approved. Keep keyframed video, other
   transitions and other title moves on a creative route such as web_render or an overlay that keeps its
   `editable_source`.
 

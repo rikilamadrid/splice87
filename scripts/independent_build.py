@@ -26,6 +26,7 @@ never a master: the MLT path refuses --proxies, and final renders read the origi
 1 build or verification failed, 2 usage, 3 unsupported (with the reason)."""
 
 import argparse
+import hashlib
 import json
 import os
 import plistlib
@@ -329,7 +330,8 @@ def cmd_build(a):
     stage = json.loads(stage_out.read_text()) if stage_out.is_file() else {"ok": False, "reason": "stage wrote nothing"}
     record = {"schema": "splice87.independent-build/1", "backend": backend, "variant": a.variant, "name": name,
               "negotiation": report, "stage": stage, "receipts": receipts + [str(stage_receipt_path)],
-              "media": stage.get("media", "original"), "proxies": stage.get("proxies"),
+              "media": stage.get("media", "proxy" if a.proxies else "original"), "proxies": stage.get("proxies"),
+              "production_sha256": hashlib.sha256(Path(a.production).read_bytes()).hexdigest(),
               "status": "synthetic-tested" if stage.get("ok") else "failed", "render": None}
     if stage.get("ok") and a.render:
         output = folder / f"{name}.mp4"
@@ -348,13 +350,16 @@ def cmd_build(a):
         record["render"] = {"output": str(output), **check}
         if record["media"] == "proxy":
             record["render"]["master"] = False      # a draft from proxies; a master renders from the originals
-        record["status"] = "render-validated" if check["ok"] else "failed"
+        # a draft from proxies is validated as a draft, never with the word a master earns
+        record["status"] = ("draft-validated" if record["media"] == "proxy" else "render-validated") if check["ok"] \
+            else "failed"
+    record["master"] = record["media"] != "proxy" and bool(record["render"]) and record["status"] == "render-validated"
     record["ok"] = record["status"] != "failed"
     (folder / f"{name}.result.json").write_text(json.dumps(record, indent=2, default=str) + "\n")
     pointer = Path(a.project) / ".film-editor" / "independent" / f"{name}.json"
     pointer.parent.mkdir(parents=True, exist_ok=True)
     pointer.write_text(json.dumps({"result": str(folder / f"{name}.result.json"), "status": record["status"],
-                                   "backend": backend, "at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}, indent=2) + "\n")
+                                   "media": record["media"], "master": record["master"], "backend": backend, "at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}, indent=2) + "\n")
     summary = f"{backend} {name}: {record['status']}; project {', '.join(stage.get('artifacts') or [])}"
     if record["render"]:
         summary += f"; render {record['render']['output']} " + ("ok" if record["render"]["ok"] else str(record["render"]))
@@ -370,7 +375,7 @@ def saved_project_file(data, project_id):
     try:
         active = json.loads((data / "projects" / "index.json").read_text()).get("active")
     except (OSError, ValueError):
-        active = None
+        return None                     # cannot tell which file is current: refuse rather than read a stale one
     return data / "project.json" if active == project_id else data / "projects" / project_id / "project.json"
 
 
@@ -380,11 +385,20 @@ def cmd_import(a):
     production = json.loads(Path(a.production).read_text())
     record = json.loads(Path(a.result).read_text())
     stage = record.get("stage") or {}
-    if record.get("backend") != "fablecut" or not stage.get("project_id"):
-        print("the result is not a staged FableCut build", file=sys.stderr)
+    if record.get("backend") != "fablecut" or not stage.get("project_id") or not stage.get("ok"):
+        print("the result is not a successfully staged FableCut build", file=sys.stderr)
+        return 3
+    digest = hashlib.sha256(Path(a.production).read_bytes()).hexdigest()
+    if record.get("production_sha256") and record["production_sha256"] != digest:
+        print("refused: --production is not the production this FableCut project was built from (it changed since "
+              "the build); rebuild the editor project or pass the production it was built from", file=sys.stderr)
         return 3
     staged = json.loads(Path(stage["artifacts"][0]).read_text())
     saved_path = saved_project_file(Path(stage["editor_data"]), stage["project_id"])
+    if saved_path is None:
+        print("refused: FableCut's project index is missing or unreadable, so the current save cannot be told "
+              "from a stale copy", file=sys.stderr)
+        return 3
     saved = json.loads(saved_path.read_text())
     out = fi.import_changes(production, staged, saved, record.get("variant", "default"))
     if isinstance(out, fi.ImportRefused):

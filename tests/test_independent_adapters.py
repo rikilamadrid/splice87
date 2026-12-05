@@ -143,6 +143,21 @@ class IndependentBuildEntrypoint(unittest.TestCase):
         doc["clips"][1]["track"] = "V1"
         self.assertTrue(self.ib.negotiate(doc, "kdenlive-mlt")["refused"])   # overlays never share the picture track
 
+    def test_overlapping_overlays_on_the_mlt_lane_are_refused_up_front_by_name(self):
+        doc = deepcopy(self.doc)
+        doc["tracks"].append({"id": "V3", "kind": "video"})
+        for cid, start in (("card-a", 0), ("card-b", 10)):
+            doc["clips"].append({"id": cid, "track": "V3", "media": "camera", "start_frame": start,
+                                 "duration_frames": 20, "editability": "rendered-overlay",
+                                 "editable_source": {"path": f"graphics/{cid}.json"}})
+        (self.root / doc["media"][0]["file"]).touch()
+        with patch.object(kdenlive_mlt.mapper, "probe", return_value=(True, True, 9.0)):
+            report = self.ib.negotiate(doc, "kdenlive-mlt", sources=self.root)
+            self.assertFalse(report["ok"])
+            self.assertIn("card-b overlaps card-a", json.dumps(report))
+            doc["clips"][-1]["start_frame"] = 20                   # back to back is fine
+            self.assertTrue(self.ib.negotiate(doc, "kdenlive-mlt", sources=self.root)["ok"])
+
     def test_render_check_compares_size_and_duration(self):
         out = self.root / "film.mp4"
         out.touch()
@@ -216,6 +231,34 @@ class FableCutEditorImport(unittest.TestCase):
         self.assertIn("props.fit changed and has no mapping",
                       str(self.fi.import_changes(self.doc, self.staged, saved)))
 
+    def test_keys_the_editor_added_refuse_the_import(self):
+        saved = self.saved()
+        self.clip(saved, "first")["transitionIn"] = {"type": "fade", "duration": 0.5}
+        self.clip(saved, "first").setdefault("props", {})["volume"] = 0.5
+        result = self.fi.import_changes(self.doc, self.staged, saved)
+        self.assertIsInstance(result, self.fi.ImportRefused)
+        self.assertIn("transitionIn was added", str(result))
+
+    def test_a_trim_keeps_out_consistent_and_uses_the_media_grid(self):
+        doc = deepcopy(self.doc)
+        doc["media"][0]["rate"] = {"numerator": 24, "denominator": 1}
+        doc["clips"][0].update(in_frame=12, out_frame=60)       # 0.5 s .. 2.5 s at 24 fps; 60 frames at 30 = 2 s
+        with patch.object(fablecut.mapper, "probe", return_value={"duration": 9.0}):
+            staged = fablecut.compile_plan(doc, self.root)
+        self.assertNotIsInstance(staged, fablecut.Unsupported, staged)
+        saved = deepcopy(staged)
+        self.clip(saved, "first")["in"] = 1.0
+        revised, _ = self.fi.import_changes(doc, staged, saved)
+        clip = revised["clips"][0]
+        self.assertEqual((clip["in_frame"], clip["out_frame"]), (24, 72))   # source grid; out = in + 2 s
+        import production_model as pm
+        pm.elements(revised, "default")
+
+    def test_tracks_reordered_by_the_editor_are_not_a_change(self):
+        saved = self.saved()
+        saved["tracks"] = list(reversed(saved["tracks"]))
+        self.assertNotIsInstance(self.fi.import_changes(self.doc, self.staged, saved), self.fi.ImportRefused)
+
     def test_an_unchanged_project_imports_no_changes(self):
         revised, changes = self.fi.import_changes(self.doc, self.staged, self.saved())
         self.assertEqual((revised, changes), (self.doc, []))
@@ -226,6 +269,8 @@ class FableCutEditorImport(unittest.TestCase):
         (self.root / "projects" / "index.json").write_text('{"active": "p_1"}')
         self.assertEqual(ib.saved_project_file(self.root, "p_1"), self.root / "project.json")
         self.assertEqual(ib.saved_project_file(self.root, "p_2"), self.root / "projects" / "p_2" / "project.json")
+        (self.root / "projects" / "index.json").unlink()
+        self.assertIsNone(ib.saved_project_file(self.root, "p_1"))      # unknown active project: refuse, not stale
 
 
 

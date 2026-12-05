@@ -123,6 +123,16 @@ def compile_plan(production, sources, variant="default"):
             if row.get("out") is not None and abs(row["out"] - row.get("in", 0) - row["duration"]) > 1e-8:
                 return Unsupported(f"{element['key']}: source range differs from the timeline duration")
         compiled[section].append(row)
+    fps = compiled["fps"]
+    lanes = {"SFX on A1": compiled["sfx"], "rendered overlays on V3": [c for c in compiled["clips"] if c["track"] == "V3"]}
+    for lane, rows in lanes.items():        # one MLT lane holds one entry at a time: refuse here, by name, not at build
+        end, last = 0, None
+        for row in sorted(rows, key=lambda r: r["start"]):
+            start = round(row["start"] * fps)
+            if last is not None and start < end:
+                return Unsupported(f"{row['id']} overlaps {last} ({lane}); the direct MLT route plays one at a time",
+                                   ("shift one of them", "premix the SFX", "use the FableCut route"))
+            end, last = max(end, start + max(1, round(row["duration"] * fps))), row["id"]
     if compiled.get("music"):
         try:
             compiled["music"] = audio.music(compiled["music"], {clip["id"] for clip in compiled["clips"]})

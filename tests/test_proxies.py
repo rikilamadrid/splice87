@@ -155,5 +155,13 @@ class ProxiesReachOnlyTheFableCutEditor(unittest.TestCase):
         self.assertEqual(doc["media"][0]["file"], "source.mov")
 
 
+class SettingsKey(unittest.TestCase):
+    def test_every_encode_setting_changes_the_cache_name(self):
+        from fractions import Fraction
+        base = proxies.settings_key(Fraction(30), dict(proxies.DEFAULTS))
+        self.assertEqual(base, "1080p-30_1fps-g15")                     # defaults keep existing proxies reusable
+        self.assertNotEqual(proxies.settings_key(Fraction(30), {**proxies.DEFAULTS, "crf": 28}), base)
+
+
 if __name__ == "__main__":
     unittest.main()

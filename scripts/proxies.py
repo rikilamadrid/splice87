@@ -24,6 +24,7 @@ Images and audio files are passed through unchanged (small, no GOP cost); they a
 import argparse
 import hashlib
 import json
+import os
 import subprocess
 import sys
 import time
@@ -87,7 +88,11 @@ def target_size(width, height, max_height):
 
 
 def settings_key(rate, s):
-    return f"{s['height']}p-{rate.numerator}_{rate.denominator}fps-g{s['gop']}"
+    """Every encode setting is in the name, so a different --crf never reuses an old proxy. Defaults keep the
+    short name, which leaves proxies made with the defaults reusable."""
+    key = f"{s['height']}p-{rate.numerator}_{rate.denominator}fps-g{s['gop']}"
+    extra = [f"{k}{s[k]}" for k in ("crf", "preset", "audio_bitrate") if s[k] != DEFAULTS[k]]
+    return "-".join([key, *extra])
 
 
 def ffmpeg_command(source, dest, rate, size, has_audio, s):
@@ -134,7 +139,7 @@ def make_proxy(source, folder, sha, rate, settings):
     src = probe(source)
     size = target_size(src["width"], src["height"], s["height"])
     dest.parent.mkdir(parents=True, exist_ok=True)
-    part = dest.with_name(dest.stem + ".part.mp4")
+    part = dest.with_name(f"{dest.stem}.{os.getpid()}.part.mp4")     # concurrent builds never share a part file
     started = time.monotonic()
     try:
         _run(ffmpeg_command(source, part, rate, size, src["has_audio"], s))

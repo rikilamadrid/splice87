@@ -42,14 +42,40 @@ def _frame(seconds, rate):
     return nearest if abs(frames - nearest) <= Fraction(1, 1000) else None
 
 
+def _source_rate(media, timeline_rate):
+    """in/out live on the media's own rate when it declares one (as in production_model), else the timeline's."""
+    return pm.rate(media["rate"]) if media and "rate" in media else timeline_rate
+
+
 def _set_time(row, key, seconds, rate, problems, where):
+    """start/duration on the timeline grid; in on the media's own grid (source_grid). out follows in + duration."""
     frame = _frame(seconds, rate)
     if frame is None:
         problems.append(f"{where}.{key}: {seconds} s is not on the {rate} fps frame grid")
         return
     frame_key = {"start": "start_frame", "in": "in_frame", "duration": "duration_frames"}[key]
-    row[frame_key] = frame
-    row[key] = float(Fraction(frame) / rate)
+    uses_frames = frame_key in row or key not in row          # keep the form (frames or seconds) the row uses
+    if uses_frames:
+        row[frame_key] = frame
+    if key in row or not uses_frames:
+        row[key] = float(Fraction(frame) / rate)
+
+
+def _settle_out(row, source_rate, timeline_rate):
+    """A clip that carries out keeps out = in + duration after a trim or duration edit."""
+    if "out" not in row and "out_frame" not in row:
+        return
+    start = Fraction(row["in_frame"]) / source_rate if "in_frame" in row else Fraction(str(row.get("in", 0)))
+    length = Fraction(row["duration_frames"]) / timeline_rate if "duration_frames" in row \
+        else Fraction(str(row["duration"]))
+    out = start + length
+    if "out" in row:
+        row["out"] = float(out)
+    if "out_frame" in row:
+        frame = _frame(out, source_rate)
+        if frame is None:
+            raise ValueError(f"{row['id']}: the new source out {float(out)} s is off the source frame grid")
+        row["out_frame"] = frame
 
 
 def import_changes(production, staged, saved, variant="default"):
@@ -66,24 +92,31 @@ def import_changes(production, staged, saved, variant="default"):
         problems.append(f"{cid}: added in the editor; add it to the production instead")
     for cid in sorted(staged_clips.keys() - saved_clips.keys()):
         problems.append(f"{cid}: removed in the editor; remove it from the production instead")
-    for field in ("width", "height", "fps", "tracks", "media", "markers"):
+    for field in ("width", "height", "fps", "media", "markers"):
         if field in staged and _differs(staged[field], saved.get(field)):
             problems.append(f"{field}: changed in the editor and has no mapping back")
+    by_id = lambda tracks: sorted((t.get("id"), t.get("kind")) for t in tracks or [])   # FableCut sorts tracks on load
+    if by_id(staged.get("tracks")) != by_id(saved.get("tracks")):
+        problems.append("tracks: changed in the editor and has no mapping back")
     for cid in sorted(staged_clips.keys() & saved_clips.keys()):
         want, have = staged_clips[cid], saved_clips[cid]
         diffs = []
         _walk(want, have, "", diffs)
+        for path in _added(want, have, ""):
+            problems.append(f"{cid}: {path.lstrip('.')} was added in the editor and has no mapping back")
         if not diffs:
             continue
         if cid not in rows:
             problems.append(f"{cid}: changed, but it has no canonical element (music and transitions are not mapped)")
             continue
         section, row = rows[cid]
+        media = next((m for m in production.get("media", []) if m["id"] == row.get("media")), {})
+        source_rate = _source_rate(media, rate)
         for path, _, value in diffs:
             where = f"{section}.{cid}"
             key = path.lstrip(".")
             if key in TIMING and (section != "sfx" or key == "start"):
-                _set_time(row, key, value, rate, problems, where)
+                _set_time(row, key, value, source_rate if key == "in" else rate, problems, where)
             elif section == "titles" and key.startswith("props.") and key[6:] in TITLE_PROPS:
                 row[TITLE_PROPS[key[6:]]] = value
             elif section == "titles" and key in ("props.x", "props.y"):
@@ -95,6 +128,14 @@ def import_changes(production, staged, saved, variant="default"):
                 continue
             changes.append({"element": cid, "section": section, "field": key, "from": _get(want, key),
                             "to": value})
+    for change in changes:
+        section, row = rows[change["element"]]
+        if section == "clips" and change["field"] in ("in", "duration"):
+            media = next((m for m in production.get("media", []) if m["id"] == row.get("media")), {})
+            try:
+                _settle_out(row, _source_rate(media, rate), rate)
+            except ValueError as error:
+                problems.append(str(error))
     if problems:
         return ImportRefused(problems)
     try:
@@ -102,6 +143,16 @@ def import_changes(production, staged, saved, variant="default"):
     except pm.ProductionError as error:
         return ImportRefused([f"the imported revision is not valid: {error}"])
     return new, changes
+
+
+def _added(want, have, path):
+    """Keys the editor added that the staged plan never wrote (FableCut adds none on save; measured 2026-12-05)."""
+    if isinstance(want, dict) and isinstance(have, dict):
+        for key in have:
+            if key not in want:
+                yield f"{path}.{key}"
+            else:
+                yield from _added(want[key], have[key], f"{path}.{key}")
 
 
 def _get(obj, dotted):

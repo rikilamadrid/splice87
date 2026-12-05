@@ -16,6 +16,12 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 - Private, usage-aware session checkpoints through `splice.py checkpoint` and `session.py checkpoint`, with read-only recovery of Git state, task evidence, observed subprocesses and leases.
 - Production orchestration continues ready inline work during independent delegated jobs. The existing session ledger records output reservations before launch, observed progress and explicit retry attempts. Studio Experience shows actionable inline work in status and resume.
 
+### Added (editor changes back into the production)
+
+- `independent_build.py import --production P --result R --out REVISED` reads a saved FableCut project back into a canonical revision: clip timing and trims, title text/position/size/colour/timing and SFX timing/gain, on the frame grid. Any other change refuses the whole import by name. A one-way import, not live sync. Exercised on the 220 s fixture with a title edit through FableCut and an MLT master from the originals that differs only in that title's window.
+- Proxy exports are `draft-validated` (not `render-validated`), and the result and pointer carry `media` and `master`. The proxy cache name includes every encode setting.
+- The MLT route refuses overlapping SFX or V3 overlays at `check`, naming both elements, instead of failing during build.
+
 ### Added (FableCut editing proxies)
 
 - `scripts/proxies.py` and `independent_build.py build --backend fablecut --proxies DIR`: the FableCut editor is staged with constant-frame-rate H.264/AAC proxies (at most 1080p, GOP 15, audio kept) of the camera video, kept in `DIR/<source sha256>/` and reused. The canonical production is unchanged; the result record says `"media": "proxy"` and lists each source-to-proxy mapping (digests, rate, frame count, first/last-timestamp check, offset 0). Proxy generation and the draft export are separate measured steps. The Kdenlive/MLT path refuses `--proxies`: a master always renders from the original media. Status: implemented and synthetic-tested (`tests/test_proxies.py`); the measured export numbers are in `references/backends.md`.
