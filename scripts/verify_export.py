@@ -161,7 +161,10 @@ def main():
     ok_ranges = []
     for r in a.black_ok:
         s, _, e = r.partition("-")
-        ok_ranges.append((float(s), float(e)))
+        try:
+            ok_ranges.append((float(s), float(e)))
+        except ValueError:
+            ap.error(f"--black-ok takes a range START-END in seconds (for example 0-2.6), not {r!r}")
 
     res = []  # (level, check, detail)
     add = lambda lvl, chk, det: res.append({"level": lvl, "check": chk, "detail": det})

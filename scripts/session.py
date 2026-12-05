@@ -331,7 +331,8 @@ def authorisation(env):
 
 
 def project_dir(path, strict=True):
-    """A film project root: an existing folder holding a .prproj or a CLAUDE.md. Never a footage folder.
+    """A film project root: an existing folder holding a .prproj, a CLAUDE.md, or the editing/brief.json (or the
+    independent route's editing/production.json) that `splice.py start` writes. Never a footage folder.
 
     strict=False is for giving leases up (release, handoff): a cleanup may already have removed the project's
     markers or the folder itself, and the leases must still be releasable, so the resolved path is returned as is."""
@@ -342,8 +343,11 @@ def project_dir(path, strict=True):
         return p
     if not p.is_dir():
         sys.exit(f"not a folder: {p}")
-    if "footage" in p.name.lower() or not (list(p.glob("*.prproj")) or (p / "CLAUDE.md").exists()):
-        sys.exit(f"not a film project root (no .prproj or CLAUDE.md, or a footage folder): {p}")
+    markers = (list(p.glob("*.prproj")) or (p / "CLAUDE.md").exists()
+               or (p / "editing" / "brief.json").exists()         # a production made by `splice.py start`
+               or (p / "editing" / "production.json").exists())   # an independent-route production
+    if "footage" in p.name.lower() or not markers:
+        sys.exit(f"not a film project root (no .prproj, CLAUDE.md or editing/brief.json, or a footage folder): {p}")
     return p
 
 

@@ -365,6 +365,11 @@ def t16_project_dir_refuses_footage_and_plain_folders():
     plain.mkdir()
     rc, out = run(home, "claim", "--project", str(plain))
     assert rc == 1 and not (plain / ".film-editor").exists()
+    started = proj.parent / "started"                        # what `splice.py start` writes: no .prproj, no CLAUDE.md
+    (started / "editing").mkdir(parents=True)
+    (started / "editing" / "brief.json").write_text("{}")
+    rc, out = run(home, "status", "--project", str(started))
+    assert "not a film project root" not in out, out
 
 
 @case

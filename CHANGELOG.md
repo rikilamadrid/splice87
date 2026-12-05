@@ -14,6 +14,11 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 - SKILL.md routes offline media, renamed or remounted drives and moved productions to `portability.py audit|relink-plan`, and states its match rule: the manifest's size and SHA-256, a single candidate, never a filename alone.
 - Distributed examples and docs no longer name the private development sessions or a personal production.
 
+### Fixed (found by a fresh-session production on the independent route)
+
+- `session.py` accepts a production made by `splice.py start` (`editing/brief.json`, or the independent route's `editing/production.json`) as a project root; before, its status and startup checks refused it for lacking a `.prproj` or `CLAUDE.md`.
+- `verify_export.py --black-ok 2` now explains that it needs a range (`0-2.6`) instead of raising a traceback.
+
 ### Added (creative development)
 
 - Substantial creative productions use distinct treatments, representative style frames and a short animated study before the full cut (`references/creative-lab/creative-studies.md`). The production mode decides who reviews; a director's study approval is recorded on its exact bytes with `story_review.py approve-artifact`, scoped to the study (an opening is not the film).
