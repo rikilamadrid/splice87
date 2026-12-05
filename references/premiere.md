@@ -441,13 +441,30 @@ A large native assembly once drove Premiere's reported memory past what the Mac 
 
 - **Gate.** `host_memory.py` samples system memory pressure, swap use and its growth during the run, and the Premiere process's resident size (read only, never signals an app). Resident size is a lower bound of Activity Monitor's figure (compressed memory is not resident), so pressure and swap are what stop a run; the footprint ceiling (default 55 % of physical memory), `--growth-mb-per-op` and `--memory-stop-gb` add to them. An unreadable signal warns and is journaled; it never passes as healthy.
 - **Boundaries.** The gate runs between items and before each import batch, never inside a step, so a pause leaves no intent without a receipt. A stop is journaled (`pause`), nothing is retried, and the run exits 8 with a partial report. A resume on a host that is still unsafe pauses again before sending work.
-- **Bounded batches.** `--max-ops N` stops at the next boundary after a verified checkpoint; run again with `--resume` for the next batch. `--checkpoint-every N` (default 50) reads the timeline back, compares every placed item with the journal and records the clip IDs and a fingerprint; it saves the project only when `--save` was given.
+- **Bounded batches.** `--max-ops N` stops at the next boundary after a verified checkpoint; run again with `--resume` for the next batch. `--checkpoint-every N` reads back and saves a verified production checkpoint. During surgical removals it checks the full expected surviving inventory and records the removed clip IDs for recovery. Disposable runs save checkpoints with `--save`.
 - **Checkpoint mismatch.** A resume whose timeline lacks clips recorded at the last verified checkpoint (an older saved state was reopened) stops with exit 2 before anything is sent. Inspect the project; if the state was lost, build a new version.
 - **Recycling an application** belongs to the production harness. `host_memory.recycle_blockers` lists what must hold first: director authorization, the lease, the owned project, and a verified, saved checkpoint; after reopening, run `--resume`, which re-reads the real state.
-- **Lean reads and bounded verification.** Between full reads a placement is checked from the overwrite receipt and one `get_clip_info` per new clip, against a local model of the timeline; a full read compares the whole timeline with the model every `--checkpoint-every` operations (50 by default, at most 200 in production), at every checkpoint and at the final readback, and refuses on any difference (`drift` in the journal, exit 6, or 2 on a resume). The per-placement "an existing clip changed" guarantee therefore holds within that bound, not instantly. If the connector's clip record lacks a compared field, lean reads switch off and full reads resume. `--full-reads` restores per-placement full reads.
+- **Lean reads and bounded verification.** Between full reads a placement is checked from the overwrite receipt and one `get_clip_info` per new clip, against a local model of the timeline; a full read compares the whole timeline with the model every `--checkpoint-every` operations (using the production default and cap below), at every checkpoint and at the final readback, and refuses on any difference (`drift` in the journal, exit 6, or 2 on a resume). The per-placement "an existing clip changed" guarantee therefore holds within that bound, not instantly. If the connector's clip record lacks a compared field, lean reads switch off and full reads resume. `--full-reads` restores per-placement full reads.
 - **Production saves.** Without `--disposable`, every checkpoint (including one before the first placement and one before a pause when due) saves and verifies: same project, lease held, project file non-empty and rewritten, journal on disk matches. A failed verification stops with exit 2.
 - **Repair.** `--resume --repair` re-places only missing or wrong journaled items and refuses occupied slots. Residual risk: a clamped overwrite could trim a neighbour before the fingerprint check notices, so production saves first; reopening that save undoes the damage.
 - **Measured (synthetic fake connector, 40 % linked clips, 612 items):** original behavior 6,439 calls, 380,493 clip records, 277 MB of responses, 1,237 timeline reads, 3,219 active-sequence checks, 164 s; lean 3,762 calls, 10,518 clip records, 4.6 MB, 31 timeline reads, 30 strong checks, 47 s; both with zero readback problems. The fake's `get_active_sequence` returns per-track item lists (as modelled from the connector), so the routine check now uses `get_project_info`. **Not established:** whether this amplification, undo history, retained ExtendScript objects or media loading drives Premiere's memory. That needs a disposable project and the designated operator.
+
+### Production checkpoint intervals
+
+Take the lower of the memory and timeline caps below. The default is 50 or the cap, whichever is lower.
+An explicit production interval must fit the cap and be at least one operation. These conservative settings
+await the disposable Premiere timing and memory sweep. Disposable builds default to 50 and allow an explicit
+interval from 0 to 200 for that sweep.
+
+| Resource | Condition | Maximum operations between checks |
+| --- | --- | ---: |
+| Physical memory | Unknown or less than 16 GiB | 25 |
+| Physical memory | 16 GiB to under 32 GiB | 50 |
+| Physical memory | 32 GiB to under 64 GiB | 100 |
+| Physical memory | At least 64 GiB | 200 |
+| Planned timeline items | Up to 150 | 200 |
+| Planned timeline items | 151 to 400 | 50 |
+| Planned timeline items | More than 400 | 25 |
 
 ### Story, picture and review evidence (`scripts/story_review.py`)
 

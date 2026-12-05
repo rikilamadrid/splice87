@@ -518,6 +518,27 @@ class ImportBatching(Base):
         self.assertEqual(sorted(Path(p).name for p in every), ["g1.png", "g2.png", "g3.png"], "each file imported once")
 
 
+class CheckpointPolicy(unittest.TestCase):
+    def test_first_dispatched_removal_can_reconcile_after_a_saved_removal_checkpoint(self):
+        journal = nb.Journal(None)
+        journal.append(ev="checkpoint", verified=True, saved=True, removalPhase=True, removedIds=[],
+                       clipIds=["old", "kept"])
+        journal.intent("u:rm:video:old", clipId="old")
+        fake = mock.Mock(j=journal)
+        fake.actual.return_value = [{"clipId": "kept"}]
+        nb.Builder.check_resume_checkpoint(fake)
+        fake.actual.return_value = []
+        with self.assertRaisesRegex(nb.BuildError, "checkpoint mismatch"):
+            nb.Builder.check_resume_checkpoint(fake)
+
+    def test_caps_follow_host_memory_and_timeline_scale(self):
+        self.assertEqual(nb.checkpoint_limits(120, None), (25, 25))
+        self.assertEqual(nb.checkpoint_limits(120, 24 * 1024), (50, 50))
+        self.assertEqual(nb.checkpoint_limits(120, 64 * 1024), (50, 200))
+        self.assertEqual(nb.checkpoint_limits(300, 64 * 1024), (50, 50))
+        self.assertEqual(nb.checkpoint_limits(612, 64 * 1024), (25, 25))
+
+
 class SurgicalUpdate(Base):
     def setUp(self):
         super().setUp()
@@ -614,6 +635,23 @@ class SurgicalUpdate(Base):
         self.assertIn(("B002.mov", "video", 0, 4.5, 6.5), v02)
         self.assertNotIn(("g3.png", "video", 0, 4, 6), [(c[0], c[1], c[2], c[3], c[4]) for c in v02])
         self.assertEqual(len([c for c in v02 if c[0] == "g4.png"]), 1)
+
+    def test_removal_bound_saves_and_resumes_with_the_whole_inventory(self):
+        plan = json.loads(self.plan.read_text())
+        plan["video"] = [row for row in plan["video"] if row["id"] == "a"]
+        plan["audio"] = []
+        self.plan2.write_text(json.dumps(plan))
+        rc, out, err = self.update("--save", "--max-ops", "8", "--checkpoint-every", "6")
+        self.assertEqual(rc, 8, out + err)
+        checkpoints = [r for r in self.journal("Test v02") if r.get("ev") == "checkpoint"]
+        self.assertTrue(checkpoints[-1]["saved"])
+        self.assertTrue(checkpoints[-1]["verified"])
+        self.assertTrue(checkpoints[-1]["clipIds"])
+        self.assertTrue(checkpoints[-1]["removedIds"])
+        rc, out, err = self.update("--resume", "--save")
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(len(self.timeline("Test v02")), 1)
+        self.assertEqual(self.timeline("Test v01"), self.v01)
 
     def test_a_second_update_chains_from_the_first(self):
         self.assertEqual(self.update()[0], 0)
