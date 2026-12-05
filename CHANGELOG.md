@@ -11,6 +11,10 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 - Private, usage-aware session checkpoints through `splice.py checkpoint` and `session.py checkpoint`, with read-only recovery of Git state, task evidence, observed subprocesses and leases.
 - Production orchestration continues ready inline work during independent delegated jobs. The existing session ledger records output reservations before launch, observed progress and explicit retry attempts. Studio Experience shows actionable inline work in status and resume.
 
+### Added (FableCut editing proxies)
+
+- `scripts/proxies.py` and `independent_build.py build --backend fablecut --proxies DIR`: the FableCut editor is staged with constant-frame-rate H.264/AAC proxies (at most 1080p, GOP 15, audio kept) of the camera video, kept in `DIR/<source sha256>/` and reused. The canonical production is unchanged; the result record says `"media": "proxy"` and lists each source-to-proxy mapping (digests, rate, frame count, first/last-timestamp check, offset 0). Proxy generation and the draft export are separate measured steps. The Kdenlive/MLT path refuses `--proxies`: a master always renders from the original media. Status: implemented and synthetic-tested (`tests/test_proxies.py`); the measured export numbers are in `references/backends.md`.
+
 ### Added (orchestration)
 
 - `references/orchestration.md`: "Keep the orchestrator productive and checkpointed" ties the run loop (independent inline work while workers run, bounded waits, stall inspection from actual activity) to one checkpoint record, `splice.py checkpoint`, including the 20/10/5% account-allowance rules (only when the host shows them).
