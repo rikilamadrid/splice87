@@ -259,6 +259,56 @@ class Intent(unittest.TestCase):
         self.assertNotEqual(code, 0)
         self.assertIn("needs numeric t0 and t1", out)
 
+    # -- second review round
+    def test_a_package_substitution_cannot_hide_a_rejected_photo(self):
+        import argparse
+        import native_build
+        self.add("--kind", "exclusion", "--hard", "--text", "not the aunt", "--media", str(self.media / "aunt.jpg"))
+        plan = self.plan([self.clip(self.media / "aunt.jpg", 0, 3, kind="photo", id="v1")])
+        card = self.root / "editing" / "packages" / "card01" / "aunt_card.png"
+        card.parent.mkdir(parents=True)
+        card.write_bytes(b"card" * 90)
+        resolved = [dict(self.clip(card, 0, 3, kind="photo", id="v1"))]          # what load_plan placed instead
+        with self.assertRaises(native_build.BuildError):
+            native_build.director_intent_preflight(argparse.Namespace(project=str(self.root), plan=str(plan),
+                                                                      media_root=None), resolved, [])
+
+    def test_a_render_of_only_generated_assets_is_clean_lineage(self):
+        self.add("--kind", "exclusion", "--hard", "--text", "no beach", "--media", str(self.media / "beach.mov"))
+        g = self.root / "graphics" / "title_v01"
+        g.mkdir(parents=True)
+        (g / "title_v01.mov").write_bytes(b"title" * 70)
+        (g / "manifest.json").write_text(json.dumps({"assets": [{"role": "type", "source": "generated"}]}))
+        code, rep = self.check(self.plan([self.clip(g / "title_v01.mov", 0, 3)]))
+        self.assertEqual((code, rep["requirements"][0]["status"]), (0, "satisfied"))
+
+    def test_a_motion_kit_source_relative_to_the_production_root(self):
+        self.add("--kind", "exclusion", "--hard", "--text", "not the aunt", "--media", str(self.media / "aunt.jpg"))
+        g = self.root / "graphics" / "album"
+        g.mkdir(parents=True)
+        (g / "album.mov").write_bytes(b"album" * 80)
+        (g / "manifest.json").write_text(json.dumps({"assets": [{"role": "photo", "source": "media/aunt.jpg"}]}))
+        code, rep = self.check(self.plan([self.clip(g / "album.mov", 0, 3)]))
+        self.assertEqual((code, rep["requirements"][0]["status"]), (2, "violated"))
+
+    def test_hand_edited_ledgers_are_kept_and_never_crash_a_write(self):
+        doc = splice.load_brief(self.root)
+        doc["requirements"] = [{"id": "R1", "kind": "humour", "text": "dry", "status": "Active"},
+                               "never use the beach clip"]
+        (self.root / "editing" / "brief.json").write_text(json.dumps(doc))
+        rid = self.add("--kind", "tone", "--text", "warm")                       # used to crash in render_md
+        self.assertEqual(rid, "R2")
+        code, rep = self.check(self.plan([self.clip(self.media / "market.mov", 0, 4)]))
+        status = {r["id"]: (r["strength"], r["status"]) for r in rep["requirements"]}
+        self.assertEqual(status["R1"], ("hard", "advisory"))                      # "Active" still counts
+        self.assertEqual(status["R?2"], ("hard", "unverified"))                   # a bare sentence is kept
+        self.assertIn("never use the beach clip", (self.root / "editing" / "brief.md").read_text())
+
+    def test_a_wrong_declared_digest_does_not_hide_the_file(self):
+        self.add("--kind", "exclusion", "--hard", "--text", "no beach", "--media", str(self.media / "beach.mov"))
+        code, rep = self.check(self.plan([self.clip(self.media / "beach.mov", 0, 3, source_sha256="0" * 64)]))
+        self.assertEqual((code, rep["requirements"][0]["status"]), (2, "violated"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -449,9 +449,13 @@ def director_intent_preflight(a, vids=None, auds=None):
     items = intent.load_items(root)
     if not items:
         return
-    resolved = {"video": vids, "audio": auds} if vids is not None else json.loads(Path(a.plan).read_text())
-    try:                                    # what load_plan resolved: package graphics layers included
-        uses = intent.uses_from_plan(resolved, Path(a.plan).resolve().parent, a.media_root)
+    written = json.loads(Path(a.plan).read_text())
+    written = {"video": [v for v in written.get("video", []) if v.get("kind") != "mov"],   # placeholders: resolved below
+               "audio": written.get("audio", [])}
+    try:          # both what the plan names and what load_plan resolved (package layers and photo substitutions)
+        uses = intent.uses_from_plan(written, Path(a.plan).resolve().parent, a.media_root)
+        if vids is not None:
+            uses += intent.uses_from_plan({"video": vids, "audio": auds}, Path(a.plan).resolve().parent, a.media_root)
     except ValueError as e:
         raise BuildError(f"director intent: {e}", 1) from None
     participants = intent._jload(intent.meta_dir(root) / "participants.json", {"participants": {}})["participants"]

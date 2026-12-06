@@ -733,12 +733,13 @@ def render_md(doc):
              "## Constraints", "", f"- **Involvement:** {doc['mode']}: approves {', '.join(g['approvals'])}",
              "- **Always on, in every mode:** " + "; ".join(g["safety"]), "",
              f"**Approved:** {'yes' if doc.get('approved') else 'no'}", ""]
-    reqs = [r for r in (doc.get("requirements") or {}).get("items", []) if r.get("status") == "active"]
+    import intent
+    reqs = [r for r in (intent.normalise(x) for x in intent.ledger(dict(doc))["items"]) if r["status"] == "active"]
     if reqs:
         lines += ["## Director's requirements (managed by `scripts/intent.py`; hard ones block acceptance)", ""]
         for r in reqs:
             lines.append(f"- **{r['id']}** {'HARD' if r['strength'] == 'hard' else 'preference'} {r['kind']}: {r['text']}"
-                         f" ({r['provenance']['said_by']}, {r['provenance']['at'][:10]})")
+                         f" ({r['provenance']['said_by'] or '?'}, {(r['provenance']['at'] or '?')[:10]})")
         lines.append("")
     return "\n".join(lines)
 
@@ -1130,9 +1131,12 @@ def print_orchestration(rows):
 
 def requirements_of(doc):
     """The director's active requirements (intent.py ledger), so a resumed session starts from the director's word."""
-    items = ((doc or {}).get("requirements") or {}).get("items") or []
-    return [{"id": i.get("id"), "strength": i.get("strength"), "kind": i.get("kind"), "text": i.get("text")}
-            for i in items if isinstance(i, dict) and i.get("status") == "active"]
+    if not doc:
+        return []
+    import intent
+    items = [intent.normalise(x) for x in intent.ledger(dict(doc))["items"]]
+    return [{"id": i["id"], "strength": i["strength"], "kind": i["kind"], "text": i["text"]}
+            for i in items if i["status"] == "active"]
 
 
 def dashboard(root):

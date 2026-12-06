@@ -108,13 +108,24 @@ def _splice():
 
 
 def ledger(doc):
-    req = doc.setdefault("requirements", {})
-    req.setdefault("items", [])
+    """The ledger container, repaired in place when hand-edited: a bare list becomes {items}, and an entry that is
+    not an object is kept as a hard item to review (its words preserved), never dropped."""
+    req = doc.get("requirements")
+    if isinstance(req, list):
+        req = {"items": req}
+    if not isinstance(req, dict):
+        req = {}
+    doc["requirements"] = req
+    items = req.get("items") if isinstance(req.get("items"), list) else []
+    req["items"] = [i if isinstance(i, dict) else {"id": f"R?{n}", "kind": "other", "strength": "hard",
+                                                     "status": "active", "text": str(i), "malformed": True}
+                    for n, i in enumerate(items, 1)]
     return req
 
 
 def _next_id(items):
-    return f"R{max([int(i['id'][1:]) for i in items if i['id'][1:].isdigit()] or [0]) + 1}"
+    nums = [int(str(i.get("id", ""))[1:]) for i in items if str(i.get("id", ""))[1:].isdigit()]
+    return f"R{max(nums or [0]) + 1}"
 
 
 def _parse_range(text):
@@ -213,14 +224,16 @@ def cmd_withdraw(a):
 def load_items(root, include_all=False):
     sp = _splice()
     doc = sp.load_brief(root) or {}
-    items = [normalise(i) for i in (doc.get("requirements") or {}).get("items", []) if isinstance(i, dict)]
+    items = [normalise(i) for i in ledger(dict(doc))["items"]]
     return items if include_all else [i for i in items if i["status"] == "active"]
 
 
 def normalise(i):
     """A hand-edited or partial item is kept and checked conservatively, never dropped: no strength means hard."""
     i = dict(i)
-    i.setdefault("status", "active")
+    i["status"] = str(i.get("status") or "active").strip().lower()
+    if i["status"] not in ("active", "superseded", "withdrawn"):
+        i["status"], i["malformed"] = "active", True     # unknown status: kept in force and flagged
     if i.get("strength") not in ("hard", "preference"):
         i["strength"] = "hard"
     i.setdefault("id", "R?")
@@ -299,6 +312,17 @@ def cmd_lineage(a):
     return 0
 
 
+def _lineage_path(src, manifest_dir, root):
+    """A Motion Kit source as written: absolute, relative to its manifest, or relative to the production root."""
+    p = Path(src)
+    if p.is_absolute():
+        return p
+    for base in (manifest_dir, Path(root)):
+        if (base / p).exists():
+            return base / p
+    return manifest_dir / p
+
+
 def harvest_lineage(root, hashes):
     """derived sha256 -> [{sha256?, path, range?}] from every record SPLICE 87 already writes."""
     out = {}
@@ -306,12 +330,10 @@ def harvest_lineage(root, hashes):
         out.setdefault(sha, []).extend(rec["sources"])
     for man in Path(root).glob("graphics/**/manifest.json"):       # Motion Kit renders and their source assets
         m = _jload(man, {})
-        srcs = [{"path": str(Path(x["source"]) if Path(x["source"]).is_absolute() else man.parent / x["source"]),
+        srcs = [{"path": str(_lineage_path(x["source"], man.parent, root)),
                  **({"range": [float(x["in"]), float(x["out"]) if x.get("out") is not None else float(x["in"]) + 1e-3]}
                     if x.get("in") is not None else {})}
                 for x in m.get("assets", []) if isinstance(x, dict) and x.get("source") and x.get("source") != "generated"]
-        if not srcs:
-            continue
         for render in list(man.parent.glob("*.mov")) + list(man.parent.glob("*.mp4")) + list(man.parent.glob("*.png")):
             got = hashes.identity(render)
             if got:
@@ -398,9 +420,10 @@ def looks_derived(path):
 def check(root, uses, items, hashes, participants, level="planned"):
     lineage = harvest_lineage(root, hashes)
     for u in uses:
-        if not u.get("sha256"):
-            got = hashes.identity(u["path"])
-            u["sha256"] = got and got["sha256"]
+        declared = u.get("sha256")
+        got = hashes.identity(u["path"])           # the bytes win over a declared digest whenever they are readable
+        u["sha256"] = got["sha256"] if got else declared
+        u["declared"] = declared if got and declared and declared != got["sha256"] else None
         u["sources"] = lineage.get(u["sha256"] or "", [])
         for s in u["sources"]:
             if not s.get("sha256"):
@@ -420,8 +443,12 @@ def check(root, uses, items, hashes, participants, level="planned"):
     for it in items:
         r = {"id": it["id"], "kind": it["kind"], "strength": it["strength"], "text": it["text"], "level": level,
              "locations": [], "uncertain": []}
-        tgt = it.get("target") or {}
-        if it["kind"] in MEDIA_KINDS and "media" in tgt and not tgt["media"].get("sha256"):
+        tgt = it.get("target") if isinstance(it.get("target"), dict) else {}
+        if it.get("malformed"):
+            r["status"] = "unverified"
+            r["uncertain"].append("this ledger entry was hand-edited into a shape intent.py cannot check: "
+                                  "re-record it with intent.py add or supersede")
+        elif it["kind"] in MEDIA_KINDS and isinstance(tgt.get("media"), dict) and not tgt["media"].get("sha256"):
             r["status"] = "unverified" if it["kind"] == "exclusion" else "violated"
             r["uncertain"].append("the requirement's media has no recorded identity (size + SHA-256): re-record it "
                                   "with intent.py supersede --media FILE")
@@ -431,19 +458,21 @@ def check(root, uses, items, hashes, participants, level="planned"):
             rng = tgt.get("range")
             hits = []
             for u in uses:
-                if u["sha256"] == want and (rng is None or _overlap(u["range"], rng)):
+                if want in (u["sha256"], u.get("declared")) and (rng is None or _overlap(u["range"], rng)):
                     hits.append({**_loc(u), "via": u["how"]})
+                if u.get("declared"):
+                    r["uncertain"].append(f"{Path(u['path']).name}: the declared SHA-256 does not match the file")
                 for s in u["sources"]:
                     if s.get("sha256") == want and (rng is None or "range" not in s or _overlap(s["range"], rng)):
                         hits.append({**_loc(u), "via": f"derived asset {Path(u['path']).name}"})
                 if u["sha256"] is None:
                     if want_name and Path(u["path"]).name == want_name and (rng is None or _overlap(u["range"], rng)):
-                        hits.append({**_loc(u), "via": "the rejected file's name (its bytes are not readable here, "
-                                                       "so the match is by name only)"})
+                        hits.append({**_loc(u), "via": "the rejected file's name only: its bytes are not readable here, so "
+                                                       "it may be a different file with the same name"})
                     r["uncertain"].append(f"{Path(u['path']).name} is not readable here: its identity is unknown")
                 elif any(s.get("sha256") is None for s in u["sources"]):
                     r["uncertain"].append(f"{Path(u['path']).name}: a lineage source is not readable here")
-                elif not u["sources"] and looks_derived(u["path"]):
+                elif u["sha256"] not in lineage and looks_derived(u["path"]):
                     r["uncertain"].append(f"{Path(u['path']).name} looks derived but has no lineage record")
             r["locations"] = hits
             if it["kind"] == "exclusion":
