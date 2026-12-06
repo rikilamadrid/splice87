@@ -15,7 +15,7 @@ every session reads the same file. Writes go through splice.update_brief (sessio
     intent.py participant --project ROOT --id P2 --label "aunt" [--confirmed-by director] [--reference FILE@SECONDS]
     intent.py lineage --project ROOT --derived FILE --source FILE [--range A-B]    record what a derived asset contains
     intent.py check --project ROOT (--plan PLAN.json | --production production.json) [--readback TIMELINE.json]
-                    [--render RESULT.json] [--json] [--out REPORT.json]
+                    [--render RESULT.json] [--review REVIEW.json --export FILE] [--json] [--out REPORT.json]
 
 Kinds: objective, protagonist, participant, treatment, exclusion, inclusion, sound, tone, humour, pacing, geography,
 format, other. Strength: --hard (a requirement: violating it fails acceptance) or the default preference (guides
@@ -129,6 +129,12 @@ def _next_id(items):
     return f"R{max(nums or [0]) + 1}"
 
 
+def valid_source_range(value):
+    return (isinstance(value, (tuple, list)) and len(value) == 2
+            and all(isinstance(t, (int, float)) and not isinstance(t, bool) for t in value)
+            and 0 <= value[0] < value[1] < float("inf"))
+
+
 def _parse_range(text):
     if not text:
         return None
@@ -137,8 +143,8 @@ def _parse_range(text):
         lo, hi = float(a), float(b)
     except ValueError:
         raise SystemExit(f"--range takes START-END in source seconds (for example 12.0-31.5), not {text!r}")
-    if hi <= lo:
-        raise SystemExit(f"--range {text}: the end must be after the start")
+    if not valid_source_range([lo, hi]):
+        raise SystemExit(f"--range {text}: expected finite source seconds with 0 <= start < end")
     return [lo, hi]
 
 
@@ -227,6 +233,11 @@ def load_items(root, include_all=False):
     doc = sp.load_brief(root) or {}
     items = [normalise(i) for i in ledger(dict(doc))["items"]]
     return items if include_all else [i for i in items if i["status"] == "active"]
+
+
+def instruction_digest(item):
+    record = {key: item.get(key) for key in ("id", "kind", "text", "scope", "strength", "target", "provenance")}
+    return hashlib.sha256(json.dumps(record, sort_keys=True).encode()).hexdigest()
 
 
 def normalise(i):
@@ -461,6 +472,10 @@ def uses_from_production(doc, prod_dir):
     return out
 
 
+def valid_digest(value):
+    return isinstance(value, str) and len(value) == 64 and all(char in "0123456789abcdefABCDEF" for char in value)
+
+
 def looks_derived(path):
     p = Path(path)
     return any(part.lower() in DERIVED_DIRS for part in p.parts[-4:-1]) or "_f" in p.stem and p.suffix.lower() in IMAGE
@@ -470,7 +485,8 @@ def looks_derived(path):
 
 def blocks_build(requirement):
     return requirement["strength"] == "hard" and (requirement["status"] == "violated" or (
-        requirement["status"] == "unverified" and requirement["kind"] == "exclusion"))
+        requirement["status"] == "unverified" and requirement["kind"] == "exclusion"
+        and not requirement.get("requires_creative_review")))
 
 
 
@@ -495,11 +511,16 @@ def check(root, uses, items, hashes, participants, level="planned"):
         r = {"id": it["id"], "kind": it["kind"], "strength": it["strength"], "text": it["text"], "level": level,
              "locations": [], "uncertain": []}
         tgt = it.get("target") if isinstance(it.get("target"), dict) else {}
-        if it.get("malformed"):
+        malformed_target = (
+            ("target" in it and not isinstance(it["target"], dict))
+            or ("media" in tgt and not isinstance(tgt["media"], dict))
+            or ("range" in tgt and not valid_source_range(tgt["range"]))
+        )
+        if it.get("malformed") or malformed_target:
             r["status"] = "unverified"
             r["uncertain"].append("this ledger entry was hand-edited into a shape intent.py cannot check: "
                                   "re-record it with intent.py add or supersede")
-        elif it["kind"] in MEDIA_KINDS and isinstance(tgt.get("media"), dict) and not tgt["media"].get("sha256"):
+        elif it["kind"] in MEDIA_KINDS and "media" in tgt and not valid_digest(tgt["media"].get("sha256")):
             r["status"] = "unverified" if it["kind"] == "exclusion" else "violated"
             r["uncertain"].append("the requirement's media has no recorded identity (size + SHA-256): re-record it "
                                   "with intent.py supersede --media FILE")
@@ -559,6 +580,10 @@ def check(root, uses, items, hashes, participants, level="planned"):
                                       "no source_audio decision (included | ducked | suppressed | replaced | removed)")
             else:
                 r["status"] = "advisory"
+        elif it["strength"] == "hard":
+            r["status"] = "unverified"
+            r["requires_creative_review"] = True
+            r["uncertain"].append("requires a timecoded observation of this instruction in the exact export")
         else:
             r["status"] = "advisory"
             r["uncertain"].append("judged in creative review against the finished film, not checked mechanically")
@@ -567,6 +592,54 @@ def check(root, uses, items, hashes, participants, level="planned"):
         results.append(r)
     hashes.save()
     return results
+
+
+def apply_creative_review(root, results, items, record, basis, duration):
+    """Use observations for the active instruction, checked plan and exact export."""
+    import story_review
+
+    observations = record.get("director_requirements")
+    if observations is None or observations == {}:
+        return []
+    if not isinstance(observations, dict):
+        return ["Director requirement observations must be an object."]
+    identity = _splice().brief_production_id(root)
+    if not identity or record.get("production_id") != identity:
+        return ["Director requirement observations belong to a different or unidentified production."]
+    if record.get("plan_sha256") and hashlib.sha256(Path(basis).read_bytes()).hexdigest() != record["plan_sha256"]:
+        return ["Director requirement observations refer to a different reviewed plan."]
+    if not duration or not 0 < duration < float("inf"):
+        return ["Director requirement observations need the measured export duration."]
+    problems = []
+    directives = {item["id"]: item for item in items if item["strength"] == "hard"}
+    for result in results:
+        item = directives.get(result["id"])
+        observation = observations.get(result["id"])
+        if item is None or not isinstance(observation, dict):
+            continue
+        decision = observation.get("status")
+        if decision is None:
+            continue
+        if observation.get("instruction_sha256") != instruction_digest(item):
+            problems.append(f"Director requirement {result['id']} changed since the observation.")
+            continue
+        notes = observation.get("notes")
+        method = observation.get("basis")
+        raw_times = observation.get("at")
+        times = story_review.looked_at(raw_times, duration)
+        if (decision not in ("pass", "fail") or method not in ("creative-review", "render-measurement")
+                or not isinstance(notes, str) or not notes.strip() or not times or len(times) != len(raw_times)):
+            problems.append(f"Director requirement {result['id']} needs a verdict, evidence basis, notes and timecodes inside the export.")
+            continue
+        if decision == "pass" and not (result.get("requires_creative_review") or result["status"] == "satisfied"):
+            continue
+        level = "creatively-reviewed" if method == "creative-review" else "render-verified"
+        result.update(status="satisfied" if decision == "pass" else "violated", level=level,
+                      creative_review={"export_sha256": record["export_sha256"], "reviewer": record["reviewer"],
+                                       "basis": method, "notes": notes, "at": times})
+        if decision == "pass":
+            result["uncertain"] = []
+    return problems
 
 
 def _loc(u):
@@ -608,6 +681,22 @@ def _check_inputs(a, root, items, hashes, participants, level):
         level = "readback-verified"
     render_note = render_receipt_note(a.production if not a.plan else None, a.render) if a.render else None
     results = check(root, uses, items, hashes, participants, level)
+    if a.review or a.export:
+        if not (a.review and a.export):
+            raise ValueError("--review and --export must be supplied together")
+        import delivery
+        import story_review
+        review = json.loads(Path(a.review).read_text())
+        basis = a.plan or a.production
+        problems = story_review.review_check(review, a.export, basis)
+        if not problems and review.get("director_requirements"):
+            try:
+                duration = float(delivery.probe(a.export).get("format", {}).get("duration") or 0)
+            except delivery.DeliveryError as exc:
+                raise ValueError(f"cannot measure export duration ({exc})") from exc
+            problems = apply_creative_review(root, results, items, review, basis, duration)
+        if problems:
+            raise ValueError("creative review cannot be used (" + ", ".join(problems) + ")")
     hard = [r for r in results if r["strength"] == "hard" and r["status"] == "violated"]
     report = {"schema": "splice87.intent-check/1", "at": now(), "level": level, "requirements": results,
               "hard_violations": [r["id"] for r in hard],
@@ -623,6 +712,11 @@ def _check_inputs(a, root, items, hashes, participants, level):
         for r in results:
             where = "; ".join(f"{x['item']} at {x['timeline'][0]}-{x['timeline'][1]} s" + (f" via {x['via']}" if x.get("via") else "")
                               for x in r["locations"][:4]) + (" …" if len(r["locations"]) > 4 else "")
+            review = r.get("creative_review")
+            if review:
+                stamps = ", ".join(str(t) for t in review["at"])
+                where = f"{where}. " if where else ""
+                where += f"verified against the export at {stamps}: {review['notes']}"
             print(f"{r['status'].upper():<10} {r['id']} {r['strength']:<10} {r['kind']:<11} {r['text']}"
                   + (f"\n           at: {where}" if where else "")
                   + "".join(f"\n           uncertain: {u}" for u in dict.fromkeys(r["uncertain"])))
@@ -690,6 +784,8 @@ def main(argv=None):
     p.add_argument("--media-root", help="where relative plan sources live (default: the plan's folder)")
     p.add_argument("--readback", help="the editor's saved timeline in plan form (video[], audio[])")
     p.add_argument("--render", help="the build's <name>.result.json")
+    p.add_argument("--review", help="independent, exact-export story_review.py record")
+    p.add_argument("--export", help="export which the independent review examined")
     p.add_argument("--json", action="store_true")
     p.add_argument("--out")
     p.set_defaults(f=cmd_check)

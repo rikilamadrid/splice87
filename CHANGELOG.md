@@ -6,6 +6,12 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 - **MINOR**: new backward-compatible capabilities and integrations.
 - **MAJOR**: breaking changes, with migration instructions.
 
+## Unreleased
+
+### Added
+
+- Exact-export creative reviews can record a timecoded verdict against an active hard director requirement. Final delivery checks the specific instruction and artifact and preserves mechanical source safeguards.
+
 ## 1.22.0 — 2026-12-06
 
 ### Added

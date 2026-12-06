@@ -441,9 +441,10 @@ def check(root, package=None):
             problems.append(f"{what}: {rel} does not demux cleanly ({r.stderr.strip()[-160:]})")
             return None
         verified.append(f"{what}: {rel}")
-        return p
+        return info
 
-    video(pkg.get("master"), "final master")
+    master_info = video(pkg.get("master"), "final master")
+    master_duration = float((master_info or {}).get("format", {}).get("duration") or 0)
     exports = pkg.get("exports") or []
     for plat in sorted(platforms):
         ex = [e for e in exports if e.get("platform") == plat]
@@ -577,6 +578,7 @@ def check(root, package=None):
                             "(creative_review.record, from story_review.py review-init), or a documented exception "
                             "(creative_review.exception: reason, approved_by, at); missing creative evidence is "
                             "not an approved finished film")
+    verified_review = None
     if cr.get("record"):                       # a dated review record bound to the exact master (story_review.py)
         rec_path, master = path(cr["record"], "creative review record"), path(pkg.get("master"), "final master")
         if rec_path and master:
@@ -592,6 +594,7 @@ def check(root, package=None):
                 found = story_review.review_check(rec, master, plan_file)
                 problems += [f"creative review record: {x}" for x in found]
                 if not found:
+                    verified_review = rec
                     verified.append("creative review record bound to the final master (sha256)")
     # factual integrity: what the film claims must agree with its evidence (fact_check.py)
     fi = pkg.get("factual_integrity")
@@ -624,14 +627,16 @@ def check(root, package=None):
                              ("contradiction", "unresolved", "illustrative", "exception")}
                     verified.append("factual integrity checked: " + ", ".join(f"{n} {c}" for c, n in kinds.items()))
     # director intent: the director's hard requirements (intent.py ledger in editing/brief.json) hold in the cut
-    problems_di, verified_di = director_intent_gate(Path(root), pkg.get("director_intent"), stage, path)
+    problems_di, verified_di = director_intent_gate(
+        Path(root), pkg.get("director_intent"), stage, path, verified_review, master_duration
+    )
     problems += problems_di
     verified += verified_di
     return {"ok": not problems, "problems": problems, "verified": verified, "package": str(pkg_path),
             "stage": stage, "exceptions": exceptions}
 
 
-def director_intent_gate(root, di, stage, path):
+def director_intent_gate(root, di, stage, path, verified_review=None, export_duration=None):
     """Hard director requirements block delivery when violated, and at the definitive stage also when unverified."""
     import intent
     try:
@@ -668,22 +673,35 @@ def director_intent_gate(root, di, stage, path):
             files["production"] if not files["plan"] else None, files["render"]
         ) if files["render"] else None
         results = intent.check(root, uses, items, hashes, participants, level)
+        problems = intent.apply_creative_review(
+            root, results, items, verified_review, files["plan"] or files["production"], export_duration
+        ) if verified_review is not None else []
     except (OSError, ValueError, SystemExit) as e:
         return [f"director intent: the delivered cut cannot be checked ({e})"], []
-    problems, verified = [], []
+    verified = []
     for r in results:
         if r["strength"] == "hard" and r["status"] == "violated":
-            where = "; ".join(f"{x['item']} at {x['timeline'][0]}-{x['timeline'][1]} s" for x in r["locations"][:3])
+            review = r.get("creative_review")
+            if review:
+                times = ", ".join(str(t) for t in review["at"])
+                where = f"export review at {times}: {review['notes']}"
+            else:
+                where = "; ".join(f"{x['item']} at {x['timeline'][0]}-{x['timeline'][1]} s" for x in r["locations"][:3])
             problems.append(f"director requirement {r['id']} violated ({r['kind']}): {r['text']}" + (f" [{where}]" if where else ""))
         elif r["strength"] == "hard" and r["status"] == "unverified":
             why = "; ".join(dict.fromkeys(r["uncertain"]))
             if stage == "definitive":
-                problems.append(f"director requirement {r['id']} cannot be verified ({r['kind']}): {why} "
-                                "(make the sources readable, record lineage with intent.py lineage, or ask the director)")
+                fallback = "" if r.get("requires_creative_review") else (
+                    " (make the sources readable, record lineage with intent.py lineage, or ask the director)"
+                )
+                problems.append(f"director requirement {r['id']} cannot be verified ({r['kind']}): {why}{fallback}")
             else:
                 verified.append(f"WARNING: director requirement {r['id']} UNVERIFIED: {why}")
     if receipt_note:
         verified.append(receipt_note)
+    reviewed = [r["id"] for r in results if r.get("creative_review") and r["status"] == "satisfied"]
+    if reviewed:
+        verified.append("director requirements checked against the exact export: " + ", ".join(reviewed))
     ok_hard = sum(1 for r in results if r["strength"] == "hard" and r["status"] == "satisfied")
     verified.append(f"director intent checked at {level}: {ok_hard}/{len(hard)} hard requirement(s) satisfied; "
                     f"{len(items) - len(hard)} preference(s) left to creative review")

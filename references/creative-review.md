@@ -110,7 +110,9 @@ Before a revision is shown, report every active requirement in the ledger (`inte
 5. **creatively reviewed**: the independent reviewer saw it in the export and wrote so in `creative-review-vNN.md`.
 6. **director-approved**: only the director's word.
 
-A hard violation blocks the revision, the build and a definitive delivery. An **unverified** exclusion (a derived still, composition, freeze frame or cutout with no recorded lineage: `intent.py lineage`) is never reported as satisfied. Preferences (tone, humour, pacing) are judged in the review, not by the checker. Measurements are not listening: a sound requirement is satisfied by the camera sound being in the cut, never by a claim that it sounds right.
+Use `story_review.py review-init --project ROOT --export FILE --reviewer NAME --author NAME --out RECORD.json` to include the active hard requirements. The independent reviewer records `pass` or `fail`, the observed `at` timecodes, and notes for each evaluated requirement. Set `basis` to `creative-review` for a judgment or `render-measurement` for a measured property of the export. `intent.py check --review RECORD.json --export FILE` reports those observations, and definitive delivery reads the same record under `creative_review.record`. A changed instruction or export needs fresh evidence. An exact opening observation records compliance for its instruction and scope. Film approval remains the director’s decision.
+
+A hard violation blocks acceptance. Hard requirements needing creative judgment may be pending during a review draft. A definitive delivery requires a checked observation. Missing media identity or lineage still needs its own evidence, and a creative observation cannot clear a mechanical source violation. Judge preferences such as tone, humour and pacing in the review. Sound measurements support the review. Record listening findings only after someone has listened.
 
 
 ## Exact creative artifact approvals

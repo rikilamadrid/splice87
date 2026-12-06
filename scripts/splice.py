@@ -45,6 +45,7 @@ import sys
 import threading
 import unicodedata
 from pathlib import Path
+from uuid import uuid4
 
 HERE = Path(__file__).resolve().parent
 SKILL = HERE.parent
@@ -519,7 +520,8 @@ def brief_path(root):
 
 def new_brief(root, mode=None):
     return {"schema": SCHEMA, "kind": KIND, "production": Path(root).resolve().name, "created_at": now(),
-            "updated_at": now(), "mode": mode or "director", "answers": {}, "discovered": {}}
+            "production_id": uuid4().hex, "updated_at": now(), "mode": mode or "director", "answers": {},
+            "discovered": {}}
 
 
 class BriefUnreadable(Exception):
@@ -547,6 +549,19 @@ def load_brief(root):
     doc.setdefault("discovered", {})
     doc.setdefault("revision", 0)
     return doc
+
+
+def brief_production_id(root, ensure=False):
+    """Read the portable brief identity. Assign one to a legacy brief only when preparing evidence."""
+    doc = load_brief(root) or {}
+    if ensure and "production_id" not in doc:
+        doc = update_brief(root, lambda current: current.setdefault("production_id", uuid4().hex))
+    production_id = doc.get("production_id")
+    if isinstance(production_id, str) and re.fullmatch(r"[a-f0-9]{32}", production_id):
+        return production_id
+    if ensure:
+        raise ValueError("the brief's production_id is invalid")
+    return None
 
 
 def load_or_refuse(root):

@@ -10,6 +10,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import intent  # noqa: E402
@@ -79,6 +80,28 @@ class Intent(unittest.TestCase):
         self.assertEqual(code, 2)
         code, _ = self.check(self.plan([self.clip(self.media / "beach.mov", 0, 2, freeze_at=15.0)]))
         self.assertEqual(code, 2)                                         # a freeze frame is still the source
+
+    def test_invalid_source_ranges_cannot_disarm_a_hard_exclusion(self):
+        src = self.media / "beach.mov"
+        add = ("add", "--project", str(self.root), "--kind", "exclusion", "--hard", "--text", "no beach",
+               "--media", str(src), "--range")
+        for value in ("nan-1", "0-inf", "4-4"):
+            with self.subTest(value=value):
+                code, message = run(*add, value)
+                self.assertNotEqual(code, 0)
+                self.assertIn("expected finite source seconds", message)
+        self.assertEqual(intent.load_items(self.root), [])
+
+        self.assertEqual(run(*add, "0-1")[0], 0)
+        plan = self.plan([self.clip(src, 0, 1)])
+        for old in ([float("nan"), 1], [True, 2], [0, float("inf")]):
+            with self.subTest(old=old):
+                brief = splice.load_brief(self.root)
+                brief["requirements"]["items"][0]["target"]["range"] = old
+                splice.save_brief(self.root, brief)
+                _, report = self.check(plan)
+                self.assertEqual(report["hard_unverified"], ["R1"])
+                self.assertTrue(intent.blocks_build(report["requirements"][0]))
 
     def test_a_rendered_composition_carries_its_sources(self):
         rid = self.add("--kind", "exclusion", "--hard", "--text", "no beach", "--media", str(self.media / "beach.mov"))
@@ -212,6 +235,51 @@ class Intent(unittest.TestCase):
         self.add("--kind", "humour", "--text", "dry, never childish")
         code, rep = self.check(self.plan([self.clip(self.media / "market.mov", 0, 4)]))
         self.assertEqual((code, rep["requirements"][0]["status"]), (0, "advisory"))
+
+    def test_exact_export_review_can_report_a_hard_creative_requirement(self):
+        import story_review
+
+        self.add("--kind", "exclusion", "--hard", "--text", "avoid a rapid opening montage", "--scope", "opening")
+        artifact = self.root / "film.mp4"
+        artifact.write_bytes(b"synthetic film")
+        plan = self.plan([self.clip(self.media / "market.mov", 0, 4)])
+        code, report = self.check(plan)
+        row = report["requirements"][0]
+        self.assertEqual(code, 0)
+        self.assertEqual(report["hard_unverified"], ["R1"])
+        self.assertFalse(intent.blocks_build(row))
+
+        legacy = splice.load_brief(self.root)
+        legacy.pop("production_id")
+        splice.save_brief(self.root, legacy)
+        record = story_review.review_init(artifact, "Reviewer", "Editor", plan=plan, project=self.root)
+        persisted = splice.brief_production_id(self.root)
+        self.assertEqual(persisted, record["production_id"])
+        self.assertNotEqual(persisted, splice.new_brief(self.root)["production_id"])
+        relocated = self.root.parent / "restored"
+        shutil.copytree(self.root / "editing", relocated / "editing")
+        self.assertEqual(splice.brief_production_id(relocated), persisted)
+        directive = record["director_requirements"]["R1"]
+        self.assertEqual(directive["scope"], "opening")
+        for observation in record["observations"].values():
+            observation.update(status="pass", at=[0])
+        directive.update(status="pass", basis="creative-review", at=["00:02"], notes="Held on one moving shot through the opening.")
+        review_path = self.root / "review.json"
+        review_path.write_text(json.dumps(record))
+        with patch("delivery.probe", return_value={"format": {"duration": "4"}}):
+            code, report = self.check(plan, "--review", str(review_path), "--export", str(artifact))
+        self.assertEqual(code, 0)
+        row = report["requirements"][0]
+        self.assertEqual((row["status"], row["level"]), ("satisfied", "creatively-reviewed"))
+        self.assertEqual(row["creative_review"]["at"], ["00:02"])
+        self.assertEqual(row["creative_review"]["export_sha256"], record["export_sha256"])
+
+        changed = self.add("--kind", "exclusion", "--hard", "--text", "exclude even a two-shot montage",
+                           "--supersedes", "R1")
+        with patch("delivery.probe", return_value={"format": {"duration": "4"}}):
+            code, report = self.check(plan, "--review", str(review_path), "--export", str(artifact))
+        self.assertEqual(code, 0)
+        self.assertEqual(report["hard_unverified"], [changed])
 
     def test_both_builders_refuse_before_touching_an_editor(self):
         import native_build
@@ -369,7 +437,7 @@ class Intent(unittest.TestCase):
         self.assertEqual(rid, "R2")
         code, rep = self.check(self.plan([self.clip(self.media / "market.mov", 0, 4)]))
         status = {r["id"]: (r["strength"], r["status"]) for r in rep["requirements"]}
-        self.assertEqual(status["R1"], ("hard", "advisory"))                      # "Active" still counts
+        self.assertEqual(status["R1"], ("hard", "unverified"))                    # "Active" still counts
         self.assertEqual(status["R?2"], ("hard", "unverified"))                   # a bare sentence is kept
         self.assertIn("never use the beach clip", (self.root / "editing" / "brief.md").read_text())
 

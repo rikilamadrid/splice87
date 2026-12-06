@@ -267,6 +267,104 @@ class PackageCheck(Base):
         self.assertTrue(any("director intent checked at planned: 1/1" in note for note in report["verified"]))
         self.assertFalse(any("render-verified" in note for note in report["verified"]))
 
+    def test_definitive_delivery_requires_exact_export_evidence_for_hard_creative_requirements(self):
+        import intent
+        import splice
+        import story_review
+
+        splice.save_brief(self.root, splice.new_brief(self.root, "director"))
+        self.assertEqual(intent.main(["add", "--project", str(self.root), "--kind", "pacing", "--hard",
+                                      "--text", "hold the quiet opening", "--scope", "opening"]), 0)
+        plan = self.root / "editing" / "final-plan.json"
+        plan.write_text(json.dumps({"video": []}))
+        package = self.pkg()
+        package["director_intent"] = {"plan": "editing/final-plan.json"}
+        self.write(package)
+        self.assertIn("requires a timecoded observation", self.problems()[0])
+
+        package["stage"] = "review"
+        self.write(package)
+        self.assertTrue(self.problems()[1]["ok"])
+        package["stage"] = "definitive"
+        self.write(package)
+
+        master = self.root / package["master"]
+        review_path = self.root / package["creative_review"]["record"]
+        review = story_review.review_init(master, "Independent", "Editor", project=self.root)
+        for observation in review["observations"].values():
+            observation.update(status="pass", at=[0])
+        directive = review["director_requirements"]["R1"]
+        directive.update(status="pass", basis="creative-review", at=[0], notes="The opening holds for the whole first shot.")
+        review_path.write_text(json.dumps(review))
+        problems, report = self.problems()
+        self.assertTrue(report["ok"], problems)
+        self.assertIn("director requirements checked against the exact export: R1", report["verified"])
+
+        directive.update(status="fail", notes="The opening cuts before the action resolves.", at=[0.6])
+        review_path.write_text(json.dumps(review))
+        self.assertIn("export review at 0.6", self.problems()[0])
+
+        directive.update(status="pass", notes="The opening holds.")
+        for invalid in ("0:99:99", 1e90, "00:02.5"):
+            with self.subTest(invalid=invalid):
+                directive["at"] = [0, invalid]
+                review_path.write_text(json.dumps(review))
+                self.assertIn("timecodes inside the export", self.problems()[0])
+
+        directive["at"] = [0]
+        real_production_id = review["production_id"]
+        review["production_id"] = splice.new_brief(self.root)["production_id"]
+        review_path.write_text(json.dumps(review))
+        self.assertIn("different or unidentified production", self.problems()[0])
+
+        review["production_id"] = real_production_id
+        stale_plan = plan.with_name("old-plan.json")
+        stale_plan.write_text(json.dumps({"video": [], "revision": 1}))
+        review["plan_sha256"] = story_review.sha256_file(stale_plan)
+        review_path.write_text(json.dumps(review))
+        self.assertIn("different reviewed plan", self.problems()[0])
+
+        review["plan_sha256"] = None
+        directive["instruction_sha256"] = "b" * 64
+        review_path.write_text(json.dumps(review))
+        self.assertIn("R1 cannot be verified", self.problems()[0])
+
+    def test_exact_export_review_cannot_clear_a_mechanical_exclusion(self):
+        import intent
+        import splice
+        import story_review
+
+        splice.save_brief(self.root, splice.new_brief(self.root, "director"))
+        source = self.root / "excluded.mov"
+        source.write_bytes(b"source")
+        self.assertEqual(intent.main(["add", "--project", str(self.root), "--kind", "exclusion", "--hard",
+                                      "--text", "exclude this source", "--media", str(source)]), 0)
+        plan = self.root / "editing" / "final-plan.json"
+        plan.write_text(json.dumps({"video": [{"kind": "video", "src": str(source), "t0": 0, "t1": 1}]}))
+        package = self.pkg()
+        package["director_intent"] = {"plan": "editing/final-plan.json"}
+        self.write(package)
+
+        master = self.root / package["master"]
+        review_path = self.root / package["creative_review"]["record"]
+        review = story_review.review_init(master, "Independent", "Editor", project=self.root)
+        for observation in review["observations"].values():
+            observation.update(status="pass", at=[0])
+        review["director_requirements"]["R1"].update(status="pass", basis="creative-review", at=[0],
+                                                      notes="Did not recognize the source.")
+        review_path.write_text(json.dumps(review))
+        self.assertIn("director requirement R1 violated", self.problems()[0])
+
+        for target in ("wrong", {"media": "invalid media identity"}):
+            with self.subTest(target=target):
+                brief = splice.load_brief(self.root)
+                brief["requirements"]["items"][0]["target"] = target
+                splice.save_brief(self.root, brief)
+                current = intent.load_items(self.root)[0]
+                review["director_requirements"]["R1"]["instruction_sha256"] = intent.instruction_digest(current)
+                review_path.write_text(json.dumps(review))
+                self.assertIn("R1 cannot be verified", self.problems()[0])
+
     def test_factual_integrity_contradictions_unresolved_evidence_and_exceptions(self):
         plan = {"video": [{"kind": "clip", "id": "a", "src": "a.mp4", "t0": 0, "t1": 2,
                            "claims": [{"kind": "date", "value": "2025-08-01"}]}]}

@@ -9,7 +9,7 @@ Standard library only (ffmpeg only for `extracts`). Two halves:
       graphics that outlive or never had a picture, pacing extremes and monotony, narrative beats missing or out of
       order. Exit 0 clean, 2 findings with severity `fail`. Warnings never fail.
 
-  story_review.py review-init  --export FILE --reviewer R --author A [--plan PLAN] [--out FILE]
+  story_review.py review-init  --export FILE --reviewer R --author A [--plan PLAN] [--project ROOT] [--out FILE]
   story_review.py review-check REVIEW --export FILE [--plan PLAN]
   story_review.py review-carry OLD NEW --plan PLAN
   story_review.py extracts --export FILE --ranges 12-20,40-48 [--out DIR]
@@ -438,12 +438,43 @@ def span_hash(plan, t0, t1):
     return hashlib.sha256(json.dumps([context, rows], sort_keys=True, default=str).encode()).hexdigest()[:16]
 
 
-def review_init(export, reviewer, author, plan=None):
+def timecode_seconds(value):
+    if isinstance(value, str) and TIMECODE.fullmatch(value):
+        parts = [float(part) for part in value.split(":")]
+        if any(part >= 60 for part in parts[1:]):
+            return None
+        value = sum(part * 60 ** i for i, part in enumerate(reversed(parts)))
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value < math.inf:
+        return value
+    return None
+
+
+def looked_at(values, duration=None):
+    """Return observation timecodes that resolve to real positions in the export."""
+    times = []
+    for value in values if isinstance(values, list) else ():
+        seconds = timecode_seconds(value)
+        if seconds is not None and (duration is None or seconds < duration):
+            times.append(value)
+    return times
+
+
+def review_init(export, reviewer, author, plan=None, project=None):
     export = Path(export)
     rec = dict(export=export.name, export_sha256=sha256_file(export), export_bytes=export.stat().st_size,
                reviewed_on=datetime.date.today().isoformat(), reviewer=reviewer, author=author,
                plan_sha256=hashlib.sha256(Path(plan).read_bytes()).hexdigest() if plan else None,
                observations={c: dict(status=None, notes="", at=[], span=None, evidence=None) for c in CATEGORIES})
+    if project is not None:
+        import intent
+        import splice
+        rec["production_id"] = splice.brief_production_id(project, ensure=True)
+        rec["director_requirements"] = {
+            item["id"]: {"instruction_sha256": intent.instruction_digest(item), "text": item["text"],
+                         "kind": item["kind"], "scope": item.get("scope"), "status": None, "basis": None,
+                         "notes": "", "at": []}
+            for item in intent.load_items(Path(project).resolve()) if item["strength"] == "hard"
+        }
     return rec
 
 
@@ -482,9 +513,7 @@ def _review_check(rec, export, plan=None):
             problems.append(f"{c}: not reviewed (status must be one of {', '.join(STATUSES)})")
         elif o["status"] == "fail":
             problems.append(f"{c}: the reviewer failed it: {o.get('notes') or 'no note'}")
-        elif o["status"] == "pass" and not any(
-                (isinstance(t, str) and TIMECODE.match(t)) or (isinstance(t, (int, float)) and not isinstance(t, bool) and t >= 0)
-                for t in (o.get("at") if isinstance(o.get("at"), list) else [])):
+        elif o["status"] == "pass" and not looked_at(o.get("at")):
             problems.append(f"{c}: a pass needs at least one timecode (h:mm:ss or seconds) that was looked at")
         elif o["status"] == "note" and not (o.get("notes") or "").strip():
             problems.append(f"{c}: a note needs text")
@@ -553,6 +582,7 @@ def main(argv=None):
     i.add_argument("--reviewer", required=True)
     i.add_argument("--author", required=True)
     i.add_argument("--plan")
+    i.add_argument("--project", help="include the active hard director requirements from this production")
     i.add_argument("--out", required=True)
     c = sub.add_parser("review-check")
     c.add_argument("review")
@@ -603,7 +633,7 @@ def main(argv=None):
                 print(f"story qa: {'BLOCKED' if fails else 'clean'} ({len(fails)} failures, {len(found) - len(fails)} warnings)")
             return 2 if fails else 0
         if a.cmd == "review-init":
-            rec = review_init(a.export, a.reviewer, a.author, a.plan)
+            rec = review_init(a.export, a.reviewer, a.author, a.plan, a.project)
             Path(a.out).write_text(json.dumps(rec, indent=1) + "\n")
             print(f"review record {a.out} bound to sha256 {rec['export_sha256'][:12]}")
             return 0
