@@ -32,6 +32,20 @@ VERSION = 1
 SCHEMA = "splice87.production/1"
 
 # One vocabulary, shared with references/production.schema.json and references/backends/*.json.
+SOURCE_AUDIO_USES = ("included", "ducked", "suppressed", "replaced", "removed")   # what happened to camera sound
+
+
+def clip_sound(el, media_kind="video"):
+    """Does this clip play its own camera sound? One rule for every backend: an explicit `audio` flag wins, then the
+    recorded source_audio decision, and otherwise the camera sound is kept (silence is a decision, never a default)."""
+    if media_kind != "video":
+        return False
+    if isinstance(el.get("audio"), bool):
+        return el["audio"]
+    sa = el.get("source_audio")
+    if isinstance(sa, dict) and sa.get("use") in SOURCE_AUDIO_USES:
+        return sa["use"] in ("included", "ducked")
+    return True
 EDITABILITY = ("native", "native-parametric", "rendered-overlay", "baked")
 EDITABILITY_RANK = {v: i for i, v in enumerate(EDITABILITY)}          # lower is more editable
 PROVENANCE_CLASSES = ("adapted", "original", "learned-idea")           # LICENSES/THIRD-PARTY.md conventions
@@ -293,6 +307,19 @@ def _realisation(el, where, probs):
         probs.append(f"{where}: a rendered-overlay needs its editable_source (the retained JSON/source)")
     if el.get("backend") is not None and not (isinstance(el["backend"], str) and el["backend"]):
         probs.append(f"{where}: backend must be a backend id")
+    sa = el.get("source_audio")
+    if sa is not None:
+        if not (isinstance(sa, dict) and sa.get("use") in SOURCE_AUDIO_USES):
+            probs.append(f"{where}: source_audio.use must be one of {', '.join(SOURCE_AUDIO_USES)}")
+        else:
+            if sa["use"] in ("suppressed", "replaced", "removed") and not (isinstance(sa.get("reason"), str) and sa["reason"].strip()):
+                probs.append(f"{where}: source_audio {sa['use']} needs a reason (quality, privacy, story)")
+            if sa["use"] in ("included", "ducked") and el.get("audio") is False:
+                probs.append(f"{where}: source_audio {sa['use']} contradicts audio: false")
+            if sa["use"] in ("suppressed", "replaced", "removed") and el.get("audio") is True:
+                probs.append(f"{where}: source_audio {sa['use']} contradicts audio: true")
+    if el.get("people") is not None and not (isinstance(el["people"], list) and all(isinstance(x, str) for x in el["people"])):
+        probs.append(f"{where}: people is a list of participant ids")
     pv = el.get("provenance")
     if pv is not None:
         if not (isinstance(pv, dict) and pv.get("class") in PROVENANCE_CLASSES):

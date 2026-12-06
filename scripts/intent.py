@@ -305,6 +305,11 @@ def harvest_lineage(root, hashes):
 
 # ---------------------------------------------------------------- usage extraction
 
+def _audio_use(v):
+    """source_audio as written in a plan ("included") or a production ({"use": "included", "reason": ...})."""
+    return v.get("use") if isinstance(v, dict) else v
+
+
 def _overlap(a, b):
     return a[0] < b[1] and b[0] < a[1]
 
@@ -327,7 +332,7 @@ def uses_from_plan(plan, plan_dir, media_root=None):
                 rng, how = [s_in, s_in + (t1 - t0) * float(it.get("speed") or 1)], lane
             out.append({"path": str(p), "item": it.get("id") or it.get("src"), "lane": lane, "timeline": [t0, t1],
                         "range": rng, "how": how, "people": it.get("people") or [], "role": it.get("role"),
-                        "kind": it.get("kind"), "source_audio": it.get("source_audio")})
+                        "kind": it.get("kind"), "source_audio": _audio_use(it.get("source_audio"))})
     return out
 
 
@@ -355,7 +360,8 @@ def uses_from_production(doc, prod_dir):
                         "sha256": m.get("sha256"), "item": el.get("id"), "lane": row["section"],
                         "timeline": [float(start), float(start + dur)], "range": [float(s_in), float(s_in + dur)],
                         "how": row["section"], "people": el.get("people") or [], "role": el.get("role"),
-                        "kind": m.get("kind"), "source_audio": el.get("source_audio"), "variant": variant})
+                        "kind": m.get("kind"), "source_audio": _audio_use(el.get("source_audio")),
+                        "variant": variant})
     return out
 
 

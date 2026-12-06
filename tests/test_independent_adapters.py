@@ -56,6 +56,19 @@ class IndependentAdapters(unittest.TestCase):
             self.assertEqual(fablecut.mapper.probe(self.root / "source.mov")["fps"], 30)
 
     @patch.object(kdenlive_mlt.mapper, "probe", return_value=(True, True, 3.0))
+    @patch.object(fablecut.mapper, "probe", return_value={"duration": 3.0})
+    def test_both_backends_keep_camera_sound_unless_a_decision_says_otherwise(self, *_):
+        mlt, _ = kdenlive_mlt.compile_plan(self.doc, self.root)
+        self.assertIs(mlt["clips"][0]["audio"], True)                       # MLT used to drop it silently
+        fable = fablecut.compile_plan(self.doc, self.root)
+        self.assertNotEqual(fable["clips"][0]["props"].get("volume"), 0)
+        doc = deepcopy(self.doc)
+        doc["clips"][0]["source_audio"] = {"use": "suppressed", "reason": "wind"}
+        mlt, _ = kdenlive_mlt.compile_plan(doc, self.root)
+        self.assertIs(mlt["clips"][0]["audio"], False)
+        self.assertEqual(fablecut.compile_plan(doc, self.root)["clips"][0]["props"].get("volume"), 0)
+
+    @patch.object(kdenlive_mlt.mapper, "probe", return_value=(True, True, 3.0))
     def test_mlt_checks_persisted_source_and_timeline_frames(self, probe):
         result = kdenlive_mlt.build(self.doc, sources=self.root, project=self.root, artifacts=self.root,
                                    kdenlive_version="26.08.3", mlt_version="7.43.0")

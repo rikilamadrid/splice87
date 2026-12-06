@@ -116,11 +116,20 @@ class Problems(unittest.TestCase):
             "variant": lambda d: d.update(deliveries=[{"id": "x", "variant": "v1"}]),
             "duck": lambda d: d["music"].update(duck=[{"db": "loud"}]),
             "size": lambda d: d.update(width=0),
+            "source audio use": lambda d: d["clips"][0].update(source_audio={"use": "maybe"}),
+            "source audio reason": lambda d: d["clips"][0].update(source_audio={"use": "suppressed"}),
+            "source audio contradiction": lambda d: d["clips"][0].update(audio=False, source_audio={"use": "included"}),
+            "people": lambda d: d["clips"][0].update(people="aunt"),
         }
         for name, mutate in cases.items():
             d = copy.deepcopy(tiny())
             mutate(d)
             self.assertTrue(self.errs(d), name)
+
+    def test_source_audio_decisions_with_reasons_are_valid(self):
+        d = copy.deepcopy(tiny())
+        d["clips"][0].update(source_audio={"use": "suppressed", "reason": "wind noise"}, people=["P1"])
+        self.assertEqual(self.errs(d), [])
 
     def test_rendered_overlay_with_source_is_valid(self):
         d = tiny()

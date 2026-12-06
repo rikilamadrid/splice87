@@ -28,7 +28,8 @@ FIELDS = {
     "sfx": {"media", "in", "gain_db", "cue", "anchor_t", "anchor_event", "relation", "offset_ms"},
     "markers": {"t", "label", "color"},
 }
-METADATA = {"id", "track", "provenance", "backend", "editability", "role", "editable_source"}
+METADATA = {"id", "track", "provenance", "backend", "editability", "role", "editable_source", "source_audio",
+            "people"}
 TIMING = {"start", "duration", "start_frame", "duration_frames", "in_frame", "out_frame", "fade_in_frames",
           "fade_out_frames", "time_frame"}
 SUPPORTED_OPS = {"clip", "clip.move", "title", "transition.crossfade", "audio.music", "audio.fade", "audio.duck",
@@ -119,6 +120,9 @@ def compile_plan(production, sources, variant="default", proxies=None):
         elif section == "markers":
             markers.append(row)
         else:
+            if section == "clips":
+                kind = next((m.get("kind") for m in production.get("media", []) if m["id"] == row.get("media")), "video")
+                row = dict(row, audio=pm.clip_sound(row, kind))    # the shared camera-sound rule
             output[section].append(row)
     try:
         if output.get("music"):

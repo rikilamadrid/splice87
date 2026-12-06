@@ -17,7 +17,7 @@ BACKEND_ID = "premiere-native"
 PLACEMENT = {"id", "track", "media", "start", "duration", "in", "out", "start_frame", "duration_frames",
              "in_frame", "out_frame"}
 METADATA = {"provenance", "editability", "backend", "anchor_event", "anchor_t", "cue", "relation", "offset_ms",
-            "role", "beat"}
+            "role", "beat", "source_audio", "people"}
 AUDIO = {"gain_db", "fade_in", "fade_out", "fade_in_frames", "fade_out_frames"}
 
 

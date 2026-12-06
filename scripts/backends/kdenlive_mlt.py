@@ -26,7 +26,8 @@ FIELDS = {
     "sfx": {"media", "in", "gain_db", "cue", "anchor_t", "anchor_event", "relation", "offset_ms"},
 }
 SKIPPED = {"markers": "an editorial marker: the MLT route renders and keeps no editable timeline for it"}
-METADATA = {"id", "track", "provenance", "backend", "editability", "role", "editable_source"}
+METADATA = {"id", "track", "provenance", "backend", "editability", "role", "editable_source", "source_audio",
+            "people"}
 TIMING = {"start", "duration", "start_frame", "duration_frames", "in_frame", "out_frame", "fade_in_frames",
           "fade_out_frames"}
 
@@ -122,6 +123,7 @@ def compile_plan(production, sources, variant="default"):
                 return Unsupported(f"{element['key']}: source in is off the renderer frame grid")
             if row.get("out") is not None and abs(row["out"] - row.get("in", 0) - row["duration"]) > 1e-8:
                 return Unsupported(f"{element['key']}: source range differs from the timeline duration")
+            row = dict(row, audio=pm.clip_sound(row, kind))     # the shared camera-sound rule
         compiled[section].append(row)
     fps = compiled["fps"]
     lanes = {"SFX on A1": compiled["sfx"], "rendered overlays on V3": [c for c in compiled["clips"] if c["track"] == "V3"]}
