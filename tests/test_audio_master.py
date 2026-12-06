@@ -125,6 +125,28 @@ class AudioMaster(unittest.TestCase):
         self.assertGreaterEqual(after["integrated_lufs"], -17.05)
         self.assertEqual(video_framemd5(out), video_framemd5(self.hot))
 
+    def test_reported_codec_overshoot_retries_and_verifies_the_encoded_master(self):
+        out = self.out("hot.codec-overshoot.mp4")
+        measure = am.measure
+        encoded = []
+
+        def observe(path, *args, **kwargs):
+            result = measure(path, *args, **kwargs)
+            if Path(path).stem.endswith(".part"):
+                encoded.append(path)
+                if len(encoded) <= 2:           # persistent overshoot, as in the Linux hosted fixture
+                    result["loudness"]["true_peak_dbtp"] = -1.9
+            return result
+
+        with patch.object(am, "measure", side_effect=observe):
+            code, rec = am.master(self.hot, out, destination="youtube", limiter=True, with_advice=False)
+        self.assertEqual(code, 0, rec["problems"])
+        self.assertGreaterEqual(len(rec["rounds"]), 3)
+        self.assertLess(rec["limiter"]["limit_dbtp"], rec["rounds"][0]["limiter_at_dbtp"])
+        self.assertEqual(rec["limiter"]["limit_dbtp"], rec["rounds"][-1]["limiter_at_dbtp"])
+        self.assertLessEqual(measure(out)["loudness"]["true_peak_dbtp"], -2.0)
+        self.assertTrue(rec["checks"]["video_bit_exact"])
+
     def test_a_limiter_that_moves_the_loudness_range_is_rejected(self):
         out = self.out("hot.rejected-limit.mp4")
         code, rec = am.master(self.hot, out, destination="youtube", limiter=True, lra_tol=0.05, with_advice=False)

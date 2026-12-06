@@ -6,7 +6,7 @@
       layout, and the audio/video durations and start offset. Measured only.
   audio_master.py master IN --out OUT [--destination youtube|reel|square|none] [--target LUFS] [--tp dBTP]
                          [--tol 0.5] [--bitrate 192k] [--limiter [--lra-tol 1.0]] [--require-stereo]
-                         [--tp-margin 0.2] [--rounds 3] [--record PATH] [--no-advice]
+                         [--tp-margin 0.2] [--rounds 5] [--record PATH] [--no-advice]
       one static gain to the target (the mix's dynamics and balance are untouched), video stream copied bit-exact,
       audio encoded once from IN (AAC, 48 kHz, stereo). If the gain would push true peak above the ceiling, the
       gain is reduced and the shortfall reported: there is no hidden limiting. --limiter opts in to a 4x-oversampled
@@ -259,7 +259,7 @@ def advice(path, target, tp, lo, hi, wanted_gain):
 
 
 def master(src, out, destination=None, target=None, tp=None, tol=0.5, bitrate="192k", limiter=False, lra_tol=1.0,
-           require_stereo=False, tp_margin=0.2, rounds=3, record=None, with_advice=True):
+           require_stereo=False, tp_margin=0.2, rounds=5, record=None, with_advice=True):
     """Master SRC into OUT. Returns (exit code, record). The record is written beside OUT in every case."""
     src, out = Path(src).resolve(), Path(out).resolve()
     record_path = Path(record) if record else out.with_suffix(".master.json")
@@ -341,12 +341,17 @@ def master(src, out, destination=None, target=None, tp=None, tol=0.5, bitrate="1
                                   "command": cmd, "measured": {k: la[k] for k in
                                                                ("integrated_lufs", "lra_lu", "true_peak_dbtp")}})
             over = la["true_peak_dbtp"] - ceiling
-            if over > 0:                     # the codec overshot: lower the gain (or the limiter) and encode again
+            if over > 0:                     # the codec overshot: reduce level and encode again from the input
                 if lim_at is not None:
-                    lim_at = round(lim_at - over - 0.1, 2)
+                    lim_at = round(lim_at - over - max(tp_margin, 0.1), 2)
+                    if la["integrated_lufs"] < lo + 0.3:
+                        gain = round(gain + min(0.7, t - la["integrated_lufs"]), 2)
                 else:
                     gain = round(gain - over - 0.1, 2)
                     limited_by = "true peak"
+                continue
+            if lim_at is not None and la["integrated_lufs"] < lo and n < rounds:
+                gain = round(gain + min(0.7, t - la["integrated_lufs"]), 2)
                 continue
             spare = round((ceiling - tp_margin) - la["true_peak_dbtp"], 2)
             if limited_by and lim_at is None and spare > 0.1 and n < rounds:
@@ -362,6 +367,7 @@ def master(src, out, destination=None, target=None, tp=None, tol=0.5, bitrate="1
             break
         la = after["loudness"]
         rec["parameters"]["gain_db"] = rec["rounds"][-1]["gain_db"]
+        lim_at = rec["rounds"][-1]["limiter_at_dbtp"]
         rec["parameters"]["limited_by"] = limited_by if lim_at is None else None
         # checks on the delivered candidate: video bit-exact, duration, layout, dynamics
         checks = {}
@@ -462,7 +468,7 @@ def main(argv=None):
     ma.add_argument("--lra-tol", type=float, default=1.0, help="LU the limiter may move the loudness range")
     ma.add_argument("--require-stereo", action="store_true")
     ma.add_argument("--tp-margin", type=float, default=0.2, help="dB kept under the ceiling for the codec")
-    ma.add_argument("--rounds", type=int, default=3)
+    ma.add_argument("--rounds", type=int, default=5)
     ma.add_argument("--record", help="record path (default OUT with .master.json)")
     ma.add_argument("--no-advice", action="store_true", help="skip the audio_qa balance analysis of the input")
     a = ap.parse_args(argv)
