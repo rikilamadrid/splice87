@@ -450,8 +450,11 @@ def main(argv=None):
                     if is_storage_sensitive(tool):
                         info = c.call_json("get_project_info")
                         path = info.get("path") if isinstance(info, dict) else None
-                        if not path or not Path(path).resolve().is_relative_to(Path(a.project).resolve()):
+                        active = Path(path).resolve() if path else None
+                        if not active or not active.is_relative_to(Path(a.project).resolve()):
                             raise ClientError(f"{tool} refused: the open Premiere project is outside --project.", 2)
+                        for directory in active.parents:
+                            require_storage_ready(directory, tool)
                     r = c.call(tool, args)
                     out.append(r)
                     if not a.json:

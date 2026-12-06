@@ -554,7 +554,7 @@ class Build(unittest.TestCase):
         subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=64x64:rate=30:duration=1",
                         str(media)], check=True)
         item = {"src": media.name, "path": str(media), "still": True, "freeze_at": 0.5}
-        png = Path(nb.extract_stills([item], self.plan)[0]["path"])
+        png = Path(nb.extract_stills([item], self.plan, hashes=intent.Hashes(self.project))[0]["path"])
         first = png.read_bytes()
         png.write_bytes(b"untrusted pixels")
         got = nb.extract_stills([item], self.plan, hashes=intent.Hashes(self.project))

@@ -340,8 +340,11 @@ def harvest_lineage(root, hashes):
         if not got:
             continue
         sources = out.setdefault(got["sha256"], [])
-        if m.get("movie_sha256") != got["sha256"]:
+        bound = m.get("movie_sha256") == got["sha256"]
+        if not bound:
             sources.append({})                        # legacy or replaced render: no verified binding
+            if m.get("movie_sha256"):
+                continue
         footage = m.get("footage") or []
         ranged = {row["frames_dir"] for row in footage if isinstance(row, dict) and row.get("frames_dir")}
         for row in [*assets, *footage]:
@@ -351,9 +354,9 @@ def harvest_lineage(root, hashes):
             if source == "generated":
                 continue
             path = _lineage_path(source, man.parent, root) if isinstance(source, str) and source else None
-            entry = {"path": str(path)} if path else {}
+            entry = {"verified": False, **({"path": str(path)} if path else {})}
             if isinstance(row, dict) and isinstance(row.get("source_sha256"), str):
-                entry["sha256"] = row["source_sha256"]
+                entry.update(sha256=row["source_sha256"], verified=bound)
             if isinstance(row, dict) and row.get("in") is not None:
                 start = float(row["in"])
                 entry["range"] = [start, float(row["out"]) if row.get("out") is not None else start + 1e-3]
@@ -361,12 +364,12 @@ def harvest_lineage(root, hashes):
     return out
 
 
-def ancestors(digest, lineage, hashes, parents=()):
+def ancestors(digest, lineage, hashes, parents=(), verified=True):
     if digest in parents:
         return [{}]                             # a cycle cannot verify source lineage
     found = []
     for row in lineage.get(digest, []):
-        src = dict(row)
+        src = dict(row, verified=verified and row.get("verified", True))
         path = src.get("path")
         actual = hashes.identity(path) if path else None
         recorded = src.get("sha256")
@@ -380,7 +383,7 @@ def ancestors(digest, lineage, hashes, parents=()):
         if sha:
             if path and looks_derived(path) and sha.lower() not in lineage:
                 found.append({})
-            found.extend(ancestors(sha.lower(), lineage, hashes, (*parents, digest)))
+            found.extend(ancestors(sha.lower(), lineage, hashes, (*parents, digest), src["verified"]))
     return found
 
 
@@ -506,14 +509,15 @@ def check(root, uses, items, hashes, participants, level="planned"):
                 if u.get("declared"):
                     r["uncertain"].append(f"{Path(u['path']).name}: the declared SHA-256 does not match the file")
                 for s in u["sources"]:
-                    if s.get("sha256") == want and (rng is None or "range" not in s or _overlap(s["range"], rng)):
+                    if (s.get("sha256") == want and (s.get("verified") or it["kind"] == "exclusion")
+                            and (rng is None or "range" not in s or _overlap(s["range"], rng))):
                         hits.append({**_loc(u), "via": f"derived asset {Path(u['path']).name}"})
                 if u["sha256"] is None:
                     if want_name and Path(u["path"]).name == want_name and (rng is None or _overlap(u["range"], rng)):
                         hits.append({**_loc(u), "via": "the rejected file's name only: its bytes are not readable here, so "
                                                        "it may be a different file with the same name"})
                     r["uncertain"].append(f"{Path(u['path']).name} is not readable here: its identity is unknown")
-                elif any(s.get("sha256") is None for s in u["sources"]):
+                elif any(s.get("sha256") is None or not s.get("verified") for s in u["sources"]):
                     r["uncertain"].append(f"{Path(u['path']).name}: source lineage could not be verified")
                 elif u["sha256"] not in lineage and looks_derived(u["path"]):
                     r["uncertain"].append(f"{Path(u['path']).name} looks derived but has no lineage record")

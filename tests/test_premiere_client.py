@@ -167,6 +167,16 @@ class Client(Base):
             self.assertIn("outside --project", err)
             self.assertNotIn(tool, self.sent_tools())
 
+    def test_parent_root_cannot_bypass_actual_projects_storage_pause(self):
+        marker = self.project / ".film-editor" / "storage-pause.json"
+        marker.parent.mkdir()
+        marker.write_text("{}")
+        rc, out, err = self.client("call", "save_project", "--project", str(self.project.parent),
+                                   FAKE_PROJECT_PATH=str(self.project / "Sandbox.prproj"))
+        self.assertEqual(rc, 2, out + err)
+        self.assertIn("recorded storage pause", out + err)
+        self.assertNotIn("save_project", self.sent_tools())
+
     def test_not_configured(self):
         (self.home / "connector.json").unlink()
         rc, out, err = self.client("probe")

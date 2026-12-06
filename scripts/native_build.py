@@ -499,15 +499,20 @@ def extract_stills(vids, plan_path, media_root=None, stills_bin="02 Photos/Still
         if not src.is_file():
             raise BuildError(f"{v['src']}: freeze_at needs the source file (plan `path` or --media-root); {src} not found")
         at = float(v["freeze_at"])
-        tag = hashlib.sha1(str(src.resolve()).encode()).hexdigest()[:8]   # same stem, other folder: another still
-        png = out_dir / f"{src.stem}_{tag}_f{at:.3f}.png"
         source_identity = hashes.identity(src) if hashes is not None else None
         if hashes is not None and not source_identity:
             raise BuildError(f"{v['src']}: could not verify the freeze frame source", 2)
+        seek = f"{at:.12f}"
+        identity = str(src.resolve())
+        if source_identity:
+            identity += f":{source_identity['sha256']}:{seek}"
+        tag = hashlib.sha256(identity.encode()).hexdigest()[:16] if source_identity else (
+            hashlib.sha1(identity.encode()).hexdigest()[:8])
+        png = out_dir / f"{src.stem}_{tag}_f{at:.3f}.png"
         if hashes is not None or not png.is_file() or png.stat().st_size == 0:
             out_dir.mkdir(exist_ok=True)
             tmp = png.with_name(png.stem + ".part.png")
-            r = subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", f"{at:.12f}", "-i", str(src), "-frames:v", "1",
+            r = subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", seek, "-i", str(src), "-frames:v", "1",
                                 str(tmp)], capture_output=True, text=True)
             if storage_check:
                 storage_check()

@@ -349,6 +349,18 @@ class Intent(unittest.TestCase):
         code, report = self.check(self.plan([self.clip(b, 0, 3)]))
         self.assertEqual((code, report["requirements"][0]["status"]), (2, "violated"))
 
+    def test_replaced_movie_cannot_satisfy_an_inclusion(self):
+        source = self.media / "beach.mov"
+        self.add("--kind", "inclusion", "--hard", "--text", "include the beach", "--media", str(source))
+        g = self.root / "graphics" / "replacement"
+        g.mkdir(parents=True)
+        movie = g / "shot.mov"
+        movie.write_bytes(b"replacement")
+        (g / "manifest.json").write_text(json.dumps({"movie": movie.name, "movie_sha256": "0" * 64,
+            "assets": [{"source": str(source), "source_sha256": hashlib.sha256(source.read_bytes()).hexdigest()}]}))
+        code, report = self.check(self.plan([self.clip(movie, 0, 3)]))
+        self.assertEqual((code, report["requirements"][0]["status"]), (2, "violated"))
+
     def test_a_wrong_declared_digest_does_not_hide_the_file(self):
         self.add("--kind", "exclusion", "--hard", "--text", "no beach", "--media", str(self.media / "beach.mov"))
         code, rep = self.check(self.plan([self.clip(self.media / "beach.mov", 0, 3, source_sha256="0" * 64)]))
