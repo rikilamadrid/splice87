@@ -623,8 +623,61 @@ def check(root, package=None):
                     kinds = {c: sum(1 for x in rep["findings"] if x["class"] == c) for c in
                              ("contradiction", "unresolved", "illustrative", "exception")}
                     verified.append("factual integrity checked: " + ", ".join(f"{n} {c}" for c, n in kinds.items()))
+    # director intent: the director's hard requirements (intent.py ledger in editing/brief.json) hold in the cut
+    problems_di, verified_di = director_intent_gate(Path(root), pkg.get("director_intent"), stage, path)
+    problems += problems_di
+    verified += verified_di
     return {"ok": not problems, "problems": problems, "verified": verified, "package": str(pkg_path),
             "stage": stage, "exceptions": exceptions}
+
+
+def director_intent_gate(root, di, stage, path):
+    """Hard director requirements block delivery when violated; unverified ones are reported, never passed."""
+    import intent
+    try:
+        items = intent.load_items(root)
+    except Exception as e:  # noqa: BLE001 - an unreadable brief is a problem to report, not to skip
+        return [f"director intent: the brief cannot be read ({e})"], []
+    hard = [i for i in items if i["strength"] == "hard"]
+    if not items:
+        return [], []
+    if not isinstance(di, dict):
+        if stage == "definitive" and hard:
+            return [f"the brief holds {len(hard)} hard director requirement(s): a definitive delivery needs "
+                    "director_intent: {plan | production [, sources, readback, render]} (checked by intent.py)"], []
+        return [], [f"WARNING: {len(items)} director requirement(s) recorded but not checked (no director_intent block)"]
+    files = {k: path(di.get(k), f"director intent {k}") if di.get(k) else None
+             for k in ("plan", "production", "readback", "render")}
+    sources = (root / di["sources"]) if di.get("sources") else None
+    if not (files["plan"] or files["production"]):
+        return ["director_intent: name the plan or the production that was delivered"], []
+    hashes = intent.Hashes(root)
+    participants = intent._jload(intent.meta_dir(root) / "participants.json", {"participants": {}})["participants"]
+    media_root = (root / di["media_root"]) if di.get("media_root") else root     # relative plan sources
+    if files["readback"]:
+        uses, level = intent.uses_from_plan(json.loads(files["readback"].read_text()), root, media_root), "readback-verified"
+    elif files["plan"]:
+        uses, level = intent.uses_from_plan(json.loads(files["plan"].read_text()), root, media_root), "planned"
+    else:
+        uses, level = intent.uses_from_production(json.loads(files["production"].read_text()),
+                                                  (sources or files["production"].parent).resolve()), "planned"
+    if files["render"] and files["production"]:
+        rec = json.loads(files["render"].read_text())
+        if rec.get("production_sha256") == hashlib.sha256(files["production"].read_bytes()).hexdigest() \
+                and (rec.get("render") or {}).get("ok"):
+            level = "render-verified"
+    results = intent.check(root, uses, items, hashes, participants, level)
+    problems, verified = [], []
+    for r in results:
+        if r["strength"] == "hard" and r["status"] == "violated":
+            where = "; ".join(f"{x['item']} at {x['timeline'][0]}-{x['timeline'][1]} s" for x in r["locations"][:3])
+            problems.append(f"director requirement {r['id']} violated ({r['kind']}): {r['text']}" + (f" [{where}]" if where else ""))
+        elif r["strength"] == "hard" and r["status"] == "unverified":
+            verified.append(f"WARNING: director requirement {r['id']} UNVERIFIED: " + "; ".join(dict.fromkeys(r["uncertain"])))
+    ok_hard = sum(1 for r in results if r["strength"] == "hard" and r["status"] == "satisfied")
+    verified.append(f"director intent checked at {level}: {ok_hard}/{len(hard)} hard requirement(s) satisfied; "
+                    f"{len(items) - len(hard)} preference(s) left to creative review")
+    return problems, verified
 
 
 # ---------------------------------------------------------------- CLI

@@ -197,6 +197,31 @@ class PackageCheck(Base):
         self.write(p)
         self.assertIn("give a reason, approved_by and at", self.problems()[0])
 
+    def test_a_rejected_source_blocks_definitive_delivery(self):
+        import intent
+        import splice
+        (self.root / "editing").mkdir(exist_ok=True)
+        splice.save_brief(self.root, splice.new_brief(self.root, "director"))
+        src = self.root / "footage" / "beach.mov"
+        src.parent.mkdir(exist_ok=True)
+        src.write_bytes(b"beach" * 400)
+        self.assertEqual(intent.main(["add", "--project", str(self.root), "--kind", "exclusion", "--hard",
+                                      "--text", "no beach", "--media", str(src)]), 0)
+        self.assertIn("needs director_intent", self.problems()[0])          # recorded, so it must be checked
+        plan = self.root / "editing" / "final-plan.json"
+        plan.write_text(json.dumps({"size": [1920, 1080], "video": [
+            {"kind": "video", "src": "footage/beach.mov", "t0": 2, "t1": 5, "sourceIn": 0}]}))
+        p = self.pkg()
+        p["director_intent"] = {"plan": "editing/final-plan.json"}
+        self.write(p)
+        text, r = self.problems()
+        self.assertFalse(r["ok"])
+        self.assertIn("director requirement R1 violated", text)
+        plan.write_text(json.dumps({"size": [1920, 1080], "video": []}))
+        text, r = self.problems()
+        self.assertTrue(r["ok"], text)
+        self.assertTrue(any("director intent checked at planned: 1/1" in v for v in r["verified"]))
+
     def test_factual_integrity_contradictions_unresolved_evidence_and_exceptions(self):
         plan = {"video": [{"kind": "clip", "id": "a", "src": "a.mp4", "t0": 0, "t1": 2,
                            "claims": [{"kind": "date", "value": "2025-08-01"}]}]}

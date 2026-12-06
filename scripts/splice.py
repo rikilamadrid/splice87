@@ -733,6 +733,13 @@ def render_md(doc):
              "## Constraints", "", f"- **Involvement:** {doc['mode']}: approves {', '.join(g['approvals'])}",
              "- **Always on, in every mode:** " + "; ".join(g["safety"]), "",
              f"**Approved:** {'yes' if doc.get('approved') else 'no'}", ""]
+    reqs = [r for r in (doc.get("requirements") or {}).get("items", []) if r.get("status") == "active"]
+    if reqs:
+        lines += ["## Director's requirements (managed by `scripts/intent.py`; hard ones block acceptance)", ""]
+        for r in reqs:
+            lines.append(f"- **{r['id']}** {'HARD' if r['strength'] == 'hard' else 'preference'} {r['kind']}: {r['text']}"
+                         f" ({r['provenance']['said_by']}, {r['provenance']['at'][:10]})")
+        lines.append("")
     return "\n".join(lines)
 
 

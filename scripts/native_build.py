@@ -432,6 +432,33 @@ def load_plan(plan_path, pkgs, fps=None, project=None, gfx_bin="03 Graphics"):
     return plan, fps, vids, auds
 
 
+def director_intent_preflight(a):
+    """The director's hard requirements (intent.py ledger in editing/brief.json) refuse the build before Premiere
+    is touched: a rejected source or range (also through a freeze frame or a rendered composition), a missing
+    required inclusion, an unconfirmed person as a named introduction, or unexplained silence of requested camera
+    sound. Unverified exclusions (a derived file without lineage) are reported, not passed."""
+    if not a.project or not (Path(a.project) / "editing" / "brief.json").is_file():
+        return
+    import intent
+    root = Path(a.project).resolve()
+    items = intent.load_items(root)
+    if not items:
+        return
+    uses = intent.uses_from_plan(json.loads(Path(a.plan).read_text()), Path(a.plan).resolve().parent, a.media_root)
+    participants = intent._jload(intent.meta_dir(root) / "participants.json", {"participants": {}})["participants"]
+    results = intent.check(root, uses, items, intent.Hashes(root), participants)
+    for r in results:
+        if r["strength"] == "hard" and r["status"] == "unverified":
+            print(f"native_build: director requirement {r['id']} unverified: " + "; ".join(dict.fromkeys(r["uncertain"])),
+                  file=sys.stderr)
+    bad = [r for r in results if r["strength"] == "hard" and r["status"] == "violated"]
+    if bad:
+        raise BuildError("director requirements violated, nothing was built: " + "; ".join(
+            f"{r['id']} {r['kind']} '{r['text']}'" + "".join(f" [{x['item']} at {x['timeline'][0]}-{x['timeline'][1]} s]"
+                                                          for x in r["locations"][:2]) for r in bad)
+            + " (change the plan, or record newer director feedback with intent.py supersede)", 2)
+
+
 def extract_stills(vids, plan_path, media_root=None, stills_bin="02 Photos/Stills"):
     """Before any Premiere call: every freeze_at clip becomes a PNG of that exact source frame (the connector has
     no frame hold), kept in `stills/` next to the plan. A missing source, a failed extraction or a frame past the
@@ -2533,6 +2560,7 @@ def main(argv=None):
         if a.pkg or any(v.get("still") for v in vids):     # imports graphics packages and writes stills
             storage.gate_or_exit(a.project, "import", override=a.storage_override)
         vids = extract_stills(vids, a.plan, a.media_root, a.stills_bin)
+        director_intent_preflight(a)        # before any connector call: rejected material never reaches Premiere
         log = Path(a.plan).resolve().parent / f"build_{target.replace(' ', '_')}.calls.jsonl"
         journal = Journal(journal_path(a.project, target))
         with prc.open_client(a.project, a.timeout, log=log) as client:

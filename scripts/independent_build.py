@@ -250,6 +250,28 @@ def step_fablecut_render(a):
 
 # ------------------------------------------------------------------ commands
 
+def intent_refusals(production_path, project, sources):
+    """The director's hard requirements (intent.py ledger in PROJ/editing/brief.json) refuse the build by name."""
+    if not project or not (Path(project) / "editing" / "brief.json").is_file():
+        return [], []
+    import intent
+    root = Path(project).resolve()
+    items = intent.load_items(root)
+    if not items:
+        return [], []
+    uses = intent.uses_from_production(json.loads(Path(production_path).read_text()),
+                                       Path(sources or Path(production_path).parent).resolve())
+    participants = intent._jload(intent.meta_dir(root) / "participants.json", {"participants": {}})["participants"]
+    results = intent.check(root, uses, items, intent.Hashes(root), participants)
+    refused = [{"key": f"intent:{r['id']}", "reason": f"director requirement violated ({r['kind']}): {r['text']}"
+                + "".join(f"; {x['item']} at {x['timeline'][0]}-{x['timeline'][1]} s" for x in r["locations"][:3]),
+                "alternatives": ["change the production", "or record newer director feedback with intent.py supersede"]}
+               for r in results if r["strength"] == "hard" and r["status"] == "violated"]
+    warnings = [f"director requirement {r['id']} unverified: " + "; ".join(dict.fromkeys(r["uncertain"]))
+                for r in results if r["strength"] == "hard" and r["status"] == "unverified"]
+    return refused, warnings
+
+
 def cmd_check(a):
     production = json.loads(Path(a.production).read_text())
     backend, why = resolve_backend(a.backend, a.project)
@@ -258,6 +280,10 @@ def cmd_check(a):
         return 3
     try:
         report = negotiate(production, backend, a.variant, a.sources)
+        refused, cautions = intent_refusals(a.production, a.project, a.sources)
+        report["refused"] += refused
+        report["warnings"] += cautions
+        report["ok"] = report["ok"] and not refused
     except pm.ProductionError as e:
         print(f"the production is not valid: {e}", file=sys.stderr)
         return 3
@@ -276,6 +302,10 @@ def cmd_build(a):
         return 3
     try:
         report = negotiate(production, backend, a.variant, a.sources)
+        refused, cautions = intent_refusals(a.production, a.project, a.sources)
+        report["refused"] += refused
+        report["warnings"] += cautions
+        report["ok"] = report["ok"] and not refused
     except pm.ProductionError as e:
         print(f"the production is not valid: {e}", file=sys.stderr)
         return 3

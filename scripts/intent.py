@@ -1,0 +1,556 @@
+"""Director intent that survives revisions: a requirements ledger in the production brief, enforced on real plans.
+
+The director's instructions (objectives, who the film is about, what must never return, what must be in it, sound,
+tone, humour, pacing, geography, formats, approved treatments) live in <root>/editing/brief.json under
+`requirements`, beside the answers `splice.py start` collected. The brief is the production's source of truth, so the
+ledger survives compaction, context resets, harness transfers, delegation, restarts, backend changes and reopening:
+every session reads the same file. Writes go through splice.update_brief (session lock plus revision check).
+
+    intent.py add --project ROOT --kind exclusion --hard --text "no more of the beach clip"
+                  [--media FILE] [--range 12.0-31.5] [--said-by director] [--source "review of v03"]
+                  [--scope film|opening|edition:portrait] [--supersedes R3] [--person P2]
+    intent.py supersede --project ROOT ID --text "..." [...]   newer explicit feedback replaces ID (kept in history)
+    intent.py withdraw --project ROOT ID --reason "..."          the director lifted it (kept in history)
+    intent.py list --project ROOT [--all] [--json]
+    intent.py participant --project ROOT --id P2 --label "aunt" [--confirmed-by director] [--reference FILE@SECONDS]
+    intent.py lineage --project ROOT --derived FILE --source FILE [--range A-B]    record what a derived asset contains
+    intent.py check --project ROOT (--plan PLAN.json | --production production.json) [--readback TIMELINE.json]
+                    [--render RESULT.json] [--json] [--out REPORT.json]
+
+Kinds: objective, protagonist, participant, treatment, exclusion, inclusion, sound, tone, humour, pacing, geography,
+format, other. Strength: --hard (a requirement: violating it fails acceptance) or the default preference (guides
+judgement and is reviewed, never mechanically enforced). A requirement is never deleted: supersede and withdraw keep
+it, with who said what and when, in its history.
+
+Media identity is size plus SHA-256 (cached per path, size and mtime), so a renamed or copied file is still the same
+source. A derived asset (a freeze frame, a rendered composition, a Motion Kit render, a proxy) carries its sources
+through lineage: Motion Kit manifests, native freeze frames, proxy maps and `intent.py lineage` records. A used
+file that looks derived but has no lineage is reported as UNVERIFIED, never as clean.
+
+`check` reports each active requirement as violated, satisfied, unverified or advisory, with the timeline location,
+the evidence level (planned: the plan; readback-verified: the editor's saved timeline; render-verified: the
+rendered master was built from the checked production) and what remains uncertain. Hard violations exit 2.
+Private participant data stays in the production (.film-editor/participants.json), never in the skill repository.
+Original media is never deleted or moved because it was excluded.
+"""
+import argparse
+import datetime as dt
+import hashlib
+import json
+import os
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+
+KINDS = ("objective", "protagonist", "participant", "treatment", "exclusion", "inclusion", "sound", "tone",
+         "humour", "pacing", "geography", "format", "other")
+MEDIA_KINDS = ("exclusion", "inclusion")
+DERIVED_DIRS = ("stills", "graphics", "renders", "proxies", "proxy", "composites", "freeze", "exports")
+IMAGE = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".heic", ".webp", ".psd"}
+LEVELS = ("planned", "readback-verified", "render-verified")
+
+
+def now():
+    return dt.datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def meta_dir(root):
+    d = Path(root) / ".film-editor"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+# ---------------------------------------------------------------- media identity
+
+class Hashes:
+    """size + SHA-256 per file, cached by (path, size, mtime) in the production's .film-editor."""
+
+    def __init__(self, root):
+        self.path = meta_dir(root) / "media-identity.json"
+        try:
+            self.cache = json.loads(self.path.read_text())
+        except (OSError, ValueError):
+            self.cache = {}
+        self.dirty = False
+
+    def identity(self, file):
+        p = Path(file)
+        try:
+            st = p.stat()
+        except OSError:
+            return None
+        key = str(p.resolve())
+        hit = self.cache.get(key)
+        if hit and hit["size"] == st.st_size and hit["mtime"] == st.st_mtime:
+            return {"sha256": hit["sha256"], "size": st.st_size}
+        h = hashlib.sha256()
+        with open(p, "rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                h.update(chunk)
+        self.cache[key] = {"sha256": h.hexdigest(), "size": st.st_size, "mtime": st.st_mtime}
+        self.dirty = True
+        return {"sha256": h.hexdigest(), "size": st.st_size}
+
+    def save(self):
+        if self.dirty:
+            tmp = self.path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self.cache, indent=0))
+            os.replace(tmp, self.path)
+
+
+# ---------------------------------------------------------------- ledger
+
+def _splice():
+    import splice
+    return splice
+
+
+def ledger(doc):
+    req = doc.setdefault("requirements", {})
+    req.setdefault("items", [])
+    return req
+
+
+def _next_id(items):
+    return f"R{max([int(i['id'][1:]) for i in items if i['id'][1:].isdigit()] or [0]) + 1}"
+
+
+def _parse_range(text):
+    if not text:
+        return None
+    a, _, b = text.partition("-")
+    try:
+        lo, hi = float(a), float(b)
+    except ValueError:
+        raise SystemExit(f"--range takes START-END in source seconds (for example 12.0-31.5), not {text!r}")
+    if hi <= lo:
+        raise SystemExit(f"--range {text}: the end must be after the start")
+    return [lo, hi]
+
+
+def _target(a, root):
+    t = {}
+    if getattr(a, "media", None):
+        p = Path(a.media).expanduser()
+        ident = Hashes(root)
+        got = ident.identity(p)
+        ident.save()
+        if got is None:
+            raise SystemExit(f"--media {p}: not readable here; give a file this machine can read, so its identity "
+                             "(size + SHA-256) is recorded and survives renames")
+        t["media"] = {"path": str(p.resolve()), "name": p.name, **got}
+    if getattr(a, "range", None):
+        if "media" not in t:
+            raise SystemExit("--range needs --media (a range of which source?)")
+        t["range"] = _parse_range(a.range)
+    if getattr(a, "person", None):
+        t["person"] = a.person
+    return t or None
+
+
+def _item(a, root, items):
+    if a.kind not in KINDS:
+        raise SystemExit(f"--kind must be one of {', '.join(KINDS)}")
+    it = {"id": _next_id(items), "kind": a.kind, "strength": "hard" if a.hard else "preference", "text": a.text,
+          "scope": a.scope or "film", "status": "active",
+          "provenance": {"said_by": a.said_by, "at": now(), "source": a.source or ""}, "history": []}
+    tgt = _target(a, root)
+    if tgt:
+        it["target"] = tgt
+    if a.kind in MEDIA_KINDS and it["strength"] == "hard" and not tgt:
+        it["note"] = "no media target: enforced only by review, not by identity (add --media to enforce)"
+    return it
+
+
+def cmd_add(a, supersedes=None):
+    sp = _splice()
+    root = Path(a.project).resolve()
+    out = {}
+
+    def change(doc):
+        items = ledger(doc)["items"]
+        it = _item(a, root, items)
+        old_id = supersedes or a.supersedes
+        if old_id:
+            old = next((x for x in items if x["id"] == old_id), None)
+            if old is None:
+                raise SystemExit(f"{old_id}: no such requirement")
+            if old["status"] != "active":
+                raise SystemExit(f"{old_id} is already {old['status']}")
+            old["status"] = "superseded"
+            old["superseded_by"] = it["id"]
+            old["history"].append({"at": now(), "event": "superseded", "by": it["id"], "said_by": a.said_by})
+            it["supersedes"] = old_id
+            if "target" not in it and "target" in old:
+                it["target"] = old["target"]
+        items.append(it)
+        out.update(it)
+
+    sp.update_brief(root, change)
+    print(f"{out['id']} ({out['strength']} {out['kind']}): {out['text']}"
+          + (f"  [supersedes {out['supersedes']}]" if out.get("supersedes") else "")
+          + (f"\n  note: {out['note']}" if out.get("note") else ""))
+    return 0
+
+
+def cmd_withdraw(a):
+    sp = _splice()
+
+    def change(doc):
+        it = next((x for x in ledger(doc)["items"] if x["id"] == a.id), None)
+        if it is None:
+            raise SystemExit(f"{a.id}: no such requirement")
+        it["status"] = "withdrawn"
+        it["history"].append({"at": now(), "event": "withdrawn", "reason": a.reason, "said_by": a.said_by})
+
+    sp.update_brief(Path(a.project).resolve(), change)
+    print(f"{a.id} withdrawn (kept in history)")
+    return 0
+
+
+def load_items(root, include_all=False):
+    sp = _splice()
+    doc = sp.load_brief(root) or {}
+    items = (doc.get("requirements") or {}).get("items", [])
+    return items if include_all else [i for i in items if i["status"] == "active"]
+
+
+def cmd_list(a):
+    items = load_items(Path(a.project).resolve(), a.all)
+    if a.json:
+        print(json.dumps(items, indent=1))
+        return 0
+    if not items:
+        print("no director requirements recorded")
+    for i in items:
+        tgt = i.get("target") or {}
+        where = ""
+        if "media" in tgt:
+            where = f" [{tgt['media']['name']}" + (f" {tgt['range'][0]}-{tgt['range'][1]} s" if "range" in tgt else "") + "]"
+        if "person" in tgt:
+            where += f" [person {tgt['person']}]"
+        print(f"{i['id']} {i['status']:<10} {i['strength']:<10} {i['kind']:<11} {i['text']}{where}"
+              f"  ({i['provenance']['said_by']}, {i['provenance']['at'][:10]}{', ' + i['provenance']['source'] if i['provenance']['source'] else ''})")
+    return 0
+
+
+# ---------------------------------------------------------------- participants and lineage (private, per production)
+
+def _jload(p, default):
+    try:
+        return json.loads(Path(p).read_text())
+    except (OSError, ValueError):
+        return default
+
+
+def _jsave(p, data):
+    tmp = Path(p).with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=1, ensure_ascii=False) + "\n")
+    os.replace(tmp, p)
+
+
+def cmd_participant(a):
+    root = Path(a.project).resolve()
+    path = meta_dir(root) / "participants.json"
+    data = _jload(path, {"participants": {}})
+    rec = data["participants"].get(a.id, {"history": []})
+    rec.update({"label": a.label or rec.get("label", ""), "confirmed_by": a.confirmed_by or rec.get("confirmed_by", "")})
+    if a.reference:
+        rec.setdefault("references", []).append(a.reference)
+    rec["history"].append({"at": now(), "label": rec["label"], "confirmed_by": rec["confirmed_by"]})
+    data["participants"][a.id] = rec
+    _jsave(path, data)
+    state = f"confirmed by {rec['confirmed_by']}" if rec["confirmed_by"] else "UNCONFIRMED (a proposal: never a named introduction or hero shot)"
+    print(f"{a.id} ({rec['label']}): {state}")
+    return 0
+
+
+def cmd_lineage(a):
+    root = Path(a.project).resolve()
+    hashes = Hashes(root)
+    d, s = hashes.identity(a.derived), hashes.identity(a.source)
+    hashes.save()
+    if d is None or s is None:
+        raise SystemExit("both --derived and --source must be readable files")
+    path = meta_dir(root) / "lineage.json"
+    data = _jload(path, {"derived": {}})
+    entry = {"sha256": s["sha256"], "size": s["size"], "path": str(Path(a.source).resolve())}
+    if a.range:
+        entry["range"] = _parse_range(a.range)
+    data["derived"].setdefault(d["sha256"], {"path": str(Path(a.derived).resolve()), "sources": []})["sources"].append(entry)
+    _jsave(path, data)
+    print(f"{Path(a.derived).name} contains {Path(a.source).name}" + (f" {a.range} s" if a.range else ""))
+    return 0
+
+
+def harvest_lineage(root, hashes):
+    """derived sha256 -> [{sha256?, path, range?}] from every record SPLICE 87 already writes."""
+    out = {}
+    for sha, rec in _jload(meta_dir(root) / "lineage.json", {"derived": {}})["derived"].items():
+        out.setdefault(sha, []).extend(rec["sources"])
+    for man in Path(root).glob("graphics/**/manifest.json"):       # Motion Kit renders and their source assets
+        m = _jload(man, {})
+        srcs = [{"path": x["source"], **({"range": [x["in"], x.get("out", x["in"])]} if "in" in x else {})}
+                for x in m.get("assets", []) if x.get("source") and x.get("source") != "generated"]
+        if not srcs:
+            continue
+        for render in list(man.parent.glob("*.mov")) + list(man.parent.glob("*.mp4")) + list(man.parent.glob("*.png")):
+            got = hashes.identity(render)
+            if got:
+                out.setdefault(got["sha256"], []).extend(srcs)
+    return out
+
+
+# ---------------------------------------------------------------- usage extraction
+
+def _overlap(a, b):
+    return a[0] < b[1] and b[0] < a[1]
+
+
+def uses_from_plan(plan, plan_dir, media_root=None):
+    """native-builder plan (video[], audio[]): every placed source with its timeline span and source range."""
+    out = []
+    base = Path(media_root) if media_root else plan_dir
+    for lane in ("video", "audio"):
+        for it in plan.get(lane, []):
+            src = it.get("path") or it.get("src")
+            if not src:
+                continue
+            p = Path(src) if Path(src).is_absolute() else base / src
+            t0, t1 = float(it["t0"]), float(it["t1"])
+            if it.get("freeze_at") is not None:
+                rng, how = [float(it["freeze_at"]), float(it["freeze_at"]) + 1e-3], "freeze frame"
+            else:
+                s_in = float(it.get("sourceIn") or 0)
+                rng, how = [s_in, s_in + (t1 - t0) * float(it.get("speed") or 1)], lane
+            out.append({"path": str(p), "item": it.get("id") or it.get("src"), "lane": lane, "timeline": [t0, t1],
+                        "range": rng, "how": how, "people": it.get("people") or [], "role": it.get("role"),
+                        "kind": it.get("kind"), "source_audio": it.get("source_audio")})
+    return out
+
+
+def uses_from_production(doc, prod_dir):
+    import production_model as pm
+    media = {m["id"]: m for m in doc.get("media", [])}
+    out = []
+    for variant in ["default", *sorted((doc.get("variants") or {}).keys())]:
+        try:
+            rows = pm.elements(doc, variant)
+        except Exception as e:  # noqa: BLE001 - a broken production is reported, not hidden
+            raise SystemExit(f"the production does not validate ({e}); fix it before checking intent")
+        rate = pm.scope_rate(doc if variant == "default" else doc["variants"][variant], doc)
+        for row in rows:
+            el = row["element"]
+            if el.get("media") not in media:
+                continue
+            m = media[el["media"]]
+            fr = row.get("frames") or {}
+            start = fr["start_frame"] / rate if "start_frame" in fr else el.get("start", 0)
+            dur = fr["duration_frames"] / rate if "duration_frames" in fr else el.get("duration", 0)
+            src_rate = pm.rate(m["rate"]) if "rate" in m else rate
+            s_in = fr["in_frame"] / src_rate if "in_frame" in fr else el.get("in", 0)
+            out.append({"path": str((prod_dir / m["file"]) if not Path(m["file"]).is_absolute() else m["file"]),
+                        "sha256": m.get("sha256"), "item": el.get("id"), "lane": row["section"],
+                        "timeline": [float(start), float(start + dur)], "range": [float(s_in), float(s_in + dur)],
+                        "how": row["section"], "people": el.get("people") or [], "role": el.get("role"),
+                        "kind": m.get("kind"), "source_audio": el.get("source_audio"), "variant": variant})
+    return out
+
+
+def looks_derived(path):
+    p = Path(path)
+    return any(part.lower() in DERIVED_DIRS for part in p.parts[-4:-1]) or "_f" in p.stem and p.suffix.lower() in IMAGE
+
+
+# ---------------------------------------------------------------- check
+
+def check(root, uses, items, hashes, participants, level="planned"):
+    lineage = harvest_lineage(root, hashes)
+    for u in uses:
+        if not u.get("sha256"):
+            got = hashes.identity(u["path"])
+            u["sha256"] = got and got["sha256"]
+        u["sources"] = lineage.get(u["sha256"] or "", [])
+        for s in u["sources"]:
+            if not s.get("sha256"):
+                got = hashes.identity(s["path"])
+                s["sha256"] = got and got["sha256"]
+    results = []
+    for it in items:
+        r = {"id": it["id"], "kind": it["kind"], "strength": it["strength"], "text": it["text"], "level": level,
+             "locations": [], "uncertain": []}
+        tgt = it.get("target") or {}
+        if it["kind"] in MEDIA_KINDS and "media" in tgt:
+            want = tgt["media"]["sha256"]
+            rng = tgt.get("range")
+            hits = []
+            for u in uses:
+                if u["sha256"] == want and (rng is None or _overlap(u["range"], rng)):
+                    hits.append({**_loc(u), "via": u["how"]})
+                for s in u["sources"]:
+                    if s.get("sha256") == want and (rng is None or "range" not in s or _overlap(s["range"], rng)):
+                        hits.append({**_loc(u), "via": f"derived asset {Path(u['path']).name}"})
+                if u["sha256"] is None:
+                    r["uncertain"].append(f"{Path(u['path']).name} is not readable here: its identity is unknown")
+                elif not u["sources"] and looks_derived(u["path"]):
+                    r["uncertain"].append(f"{Path(u['path']).name} looks derived but has no lineage record")
+            r["locations"] = hits
+            if it["kind"] == "exclusion":
+                r["status"] = "violated" if hits else ("unverified" if r["uncertain"] else "satisfied")
+            else:
+                r["status"] = "satisfied" if hits else "violated"
+        elif it["kind"] in ("protagonist", "participant") and "person" in tgt:
+            pid = tgt["person"]
+            seen = [u for u in uses if pid in u["people"]]
+            rec = participants.get(pid, {})
+            r["locations"] = [_loc(u) for u in seen]
+            if not rec.get("confirmed_by"):
+                featured = [u for u in seen if u.get("role") in ("introduction", "hero", "title")]
+                r["status"] = "violated" if featured else "unverified"
+                r["uncertain"].append(f"{pid} is not confirmed by anyone: never a named introduction or hero shot")
+            else:
+                r["status"] = "satisfied" if seen else ("violated" if it["strength"] == "hard" else "advisory")
+        elif it["kind"] == "sound" and (tgt.get("audio") == "source" or "source" in it["text"].lower()
+                                        or "camera" in it["text"].lower()):
+            vids = [u for u in uses if u["lane"] in ("video", "clips") and (u.get("kind") in (None, "video", "mov"))]
+            accounted = [u for u in vids if u.get("source_audio")]
+            heard = [u for u in vids if u.get("source_audio") in ("included", "ducked")] + \
+                    [u for u in uses if u["lane"] == "audio"]
+            unexplained = [u for u in vids if not u.get("source_audio")]
+            r["locations"] = [_loc(u) for u in heard]
+            r["detail"] = {"video_items": len(vids), "with_source_audio_decision": len(accounted),
+                           "source_audio_heard": len(heard)}
+            if heard:
+                r["status"] = "satisfied"
+            elif it["strength"] == "hard":
+                r["status"] = "violated"
+                r["uncertain"].append(f"no original camera sound is used, and {len(unexplained)} video item(s) carry "
+                                      "no source_audio decision (included | ducked | suppressed | replaced | removed)")
+            else:
+                r["status"] = "advisory"
+        else:
+            r["status"] = "advisory"
+            r["uncertain"].append("judged in creative review against the finished film, not checked mechanically")
+        if level == "planned" and r["status"] == "satisfied":
+            r["uncertain"].append("planned only: confirm against the editor's readback or the render")
+        results.append(r)
+    hashes.save()
+    return results
+
+
+def _loc(u):
+    return {"item": u.get("item"), "timeline": [round(x, 3) for x in u["timeline"]], "source": Path(u["path"]).name,
+            "range": [round(x, 3) for x in u["range"]], **({"variant": u["variant"]} if u.get("variant") else {})}
+
+
+def cmd_check(a):
+    root = Path(a.project).resolve()
+    items = load_items(root)
+    hashes = Hashes(root)
+    participants = _jload(meta_dir(root) / "participants.json", {"participants": {}})["participants"]
+    level = "planned"
+    if a.plan:
+        uses = uses_from_plan(json.loads(Path(a.plan).read_text()), Path(a.plan).resolve().parent, a.media_root)
+    elif a.production:
+        uses = uses_from_production(json.loads(Path(a.production).read_text()), Path(a.sources or Path(a.production).parent).resolve())
+    else:
+        raise SystemExit("give --plan or --production")
+    if a.readback:
+        uses = uses_from_plan(json.loads(Path(a.readback).read_text()), Path(a.readback).resolve().parent, a.media_root)
+        level = "readback-verified"
+    if a.render:
+        rec = json.loads(Path(a.render).read_text())
+        if a.production and rec.get("production_sha256") == hashlib.sha256(Path(a.production).read_bytes()).hexdigest() \
+                and (rec.get("render") or {}).get("ok"):
+            level = "render-verified"
+        else:
+            print("note: the render record is not of this exact production (or did not pass its check); "
+                  "the result stays at the plan level", file=sys.stderr)
+    results = check(root, uses, items, hashes, participants, level)
+    hard = [r for r in results if r["strength"] == "hard" and r["status"] == "violated"]
+    report = {"schema": "splice87.intent-check/1", "at": now(), "level": level, "requirements": results,
+              "hard_violations": [r["id"] for r in hard], "ok": not hard}
+    if a.out:
+        Path(a.out).write_text(json.dumps(report, indent=1) + "\n")
+    if a.json:
+        print(json.dumps(report, indent=1))
+    else:
+        for r in results:
+            where = "; ".join(f"{x['item']} at {x['timeline'][0]}-{x['timeline'][1]} s" + (f" via {x['via']}" if x.get("via") else "")
+                              for x in r["locations"][:4]) + (" …" if len(r["locations"]) > 4 else "")
+            print(f"{r['status'].upper():<10} {r['id']} {r['strength']:<10} {r['kind']:<11} {r['text']}"
+                  + (f"\n           at: {where}" if where else "")
+                  + "".join(f"\n           uncertain: {u}" for u in dict.fromkeys(r["uncertain"])))
+        print(f"evidence level: {level}; " + (f"HARD VIOLATIONS: {', '.join(report['hard_violations'])}" if hard
+                                              else "no hard requirement is violated"))
+    return 2 if hard else 0
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    def common(p, with_text=True):
+        p.add_argument("--project", required=True)
+        if with_text:
+            p.add_argument("--text", required=True)
+            p.add_argument("--kind", default="other")
+            p.add_argument("--hard", action="store_true", help="a requirement; default is a preference")
+            p.add_argument("--media")
+            p.add_argument("--range")
+            p.add_argument("--person")
+            p.add_argument("--scope")
+            p.add_argument("--said-by", default="director")
+            p.add_argument("--source", help="where it was said (a review of v03, a message)")
+
+    p = sub.add_parser("add")
+    common(p)
+    p.add_argument("--supersedes")
+    p.set_defaults(f=cmd_add)
+    p = sub.add_parser("supersede")
+    common(p)
+    p.add_argument("id")
+    p.set_defaults(f=lambda a: cmd_add(a, supersedes=a.id), supersedes=None)
+    p = sub.add_parser("withdraw")
+    p.add_argument("--project", required=True)
+    p.add_argument("id")
+    p.add_argument("--reason", required=True)
+    p.add_argument("--said-by", default="director")
+    p.set_defaults(f=cmd_withdraw)
+    p = sub.add_parser("list")
+    p.add_argument("--project", required=True)
+    p.add_argument("--all", action="store_true")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(f=cmd_list)
+    p = sub.add_parser("participant")
+    p.add_argument("--project", required=True)
+    p.add_argument("--id", required=True)
+    p.add_argument("--label")
+    p.add_argument("--confirmed-by")
+    p.add_argument("--reference")
+    p.set_defaults(f=cmd_participant)
+    p = sub.add_parser("lineage")
+    p.add_argument("--project", required=True)
+    p.add_argument("--derived", required=True)
+    p.add_argument("--source", required=True)
+    p.add_argument("--range")
+    p.set_defaults(f=cmd_lineage)
+    p = sub.add_parser("check")
+    p.add_argument("--project", required=True)
+    p.add_argument("--plan")
+    p.add_argument("--production")
+    p.add_argument("--sources", help="media root of --production (default: its folder)")
+    p.add_argument("--media-root", help="where relative plan sources live (default: the plan's folder)")
+    p.add_argument("--readback", help="the editor's saved timeline in plan form (video[], audio[])")
+    p.add_argument("--render", help="the build's <name>.result.json")
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--out")
+    p.set_defaults(f=cmd_check)
+    a = ap.parse_args(argv)
+    return a.f(a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

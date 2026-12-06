@@ -1,0 +1,194 @@
+"""Director intent: the requirements ledger survives revisions and is enforced on real plans by media identity."""
+
+import io
+import json
+from contextlib import redirect_stdout, redirect_stderr
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import intent  # noqa: E402
+import splice  # noqa: E402
+
+
+def run(*argv):
+    out, err = io.StringIO(), io.StringIO()
+    with redirect_stdout(out), redirect_stderr(err):
+        try:
+            code = intent.main(list(argv))
+        except SystemExit as e:
+            code = e.code if isinstance(e.code, int) else 1
+            err.write(str(e.code))
+    return code, out.getvalue() + err.getvalue()
+
+
+class Intent(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name) / "film"
+        (self.root / "editing").mkdir(parents=True)
+        splice.save_brief(self.root, splice.new_brief(self.root, "director"))
+        self.media = self.root / "media"
+        self.media.mkdir()
+        for name, data in (("beach.mov", b"beach" * 1000), ("market.mov", b"market" * 1000),
+                           ("aunt.jpg", b"jpeg" * 500)):
+            (self.media / name).write_bytes(data)
+
+    def plan(self, video=(), audio=()):
+        p = self.root / "editing" / "plan.json"
+        p.write_text(json.dumps({"size": [1920, 1080], "fps": 30, "video": list(video), "audio": list(audio)}))
+        return p
+
+    def clip(self, src, t0, t1, s_in=0.0, **kw):
+        return {"kind": "video", "src": str(src), "t0": t0, "t1": t1, "sourceIn": s_in, **kw}
+
+    def add(self, *argv):
+        code, out = run("add", "--project", str(self.root), *argv)
+        self.assertEqual(code, 0, out)
+        return out.split()[0]
+
+    def check(self, plan, *extra):
+        code, out = run("check", "--project", str(self.root), "--plan", str(plan), "--json", *extra)
+        return code, json.loads(out[out.index("{"):]) if "{" in out else out
+
+    def test_a_rejected_source_cannot_return_under_another_name(self):
+        rid = self.add("--kind", "exclusion", "--hard", "--text", "no beach clip", "--media", str(self.media / "beach.mov"),
+                       "--source", "review of v03")
+        copy = self.root / "renamed" / "B0001.mov"
+        copy.parent.mkdir()
+        shutil.copy(self.media / "beach.mov", copy)
+        code, rep = self.check(self.plan([self.clip(self.media / "market.mov", 0, 4), self.clip(copy, 4, 8, id="v2")]))
+        self.assertEqual(code, 2)
+        r = next(x for x in rep["requirements"] if x["id"] == rid)
+        self.assertEqual(r["status"], "violated")
+        self.assertEqual(r["locations"][0]["timeline"], [4.0, 8.0])
+        self.assertEqual(rep["hard_violations"], [rid])
+
+    def test_a_range_exclusion_only_blocks_that_range(self):
+        self.add("--kind", "exclusion", "--hard", "--text", "not the fall", "--media", str(self.media / "beach.mov"),
+                 "--range", "10-20")
+        code, _ = self.check(self.plan([self.clip(self.media / "beach.mov", 0, 4, s_in=2)]))
+        self.assertEqual(code, 0)
+        code, _ = self.check(self.plan([self.clip(self.media / "beach.mov", 0, 4, s_in=18)]))
+        self.assertEqual(code, 2)
+        code, _ = self.check(self.plan([self.clip(self.media / "beach.mov", 0, 2, freeze_at=15.0)]))
+        self.assertEqual(code, 2)                                         # a freeze frame is still the source
+
+    def test_a_rendered_composition_carries_its_sources(self):
+        rid = self.add("--kind", "exclusion", "--hard", "--text", "no beach", "--media", str(self.media / "beach.mov"))
+        g = self.root / "graphics" / "collage_v01"
+        g.mkdir(parents=True)
+        (g / "collage_v01.mov").write_bytes(b"render" * 100)
+        (g / "manifest.json").write_text(json.dumps({"assets": [
+            {"role": "clip", "source": str(self.media / "beach.mov"), "in": 3.0, "out": 5.0, "copy": "x"}]}))
+        code, rep = self.check(self.plan([self.clip(g / "collage_v01.mov", 0, 3)]))
+        self.assertEqual(code, 2)
+        r = next(x for x in rep["requirements"] if x["id"] == rid)
+        self.assertIn("derived asset collage_v01.mov", r["locations"][0]["via"])
+
+    def test_a_derived_asset_without_lineage_is_unverified_not_clean(self):
+        self.add("--kind", "exclusion", "--hard", "--text", "no beach", "--media", str(self.media / "beach.mov"))
+        still = self.root / "editing" / "stills" / "beach_ab12_f3.000.png"
+        still.parent.mkdir(parents=True)
+        still.write_bytes(b"png" * 50)
+        code, rep = self.check(self.plan([self.clip(still, 0, 2, kind="photo")]))
+        self.assertEqual(code, 0)
+        self.assertEqual(rep["requirements"][0]["status"], "unverified")
+        code, _ = run("lineage", "--project", str(self.root), "--derived", str(still),
+                      "--source", str(self.media / "beach.mov"), "--range", "3-3.04")
+        self.assertEqual(code, 0)
+        code, rep = self.check(self.plan([self.clip(still, 0, 2, kind="photo")]))
+        self.assertEqual(code, 2)
+
+    def test_newer_feedback_supersedes_and_history_is_kept(self):
+        rid = self.add("--kind", "exclusion", "--hard", "--text", "no beach", "--media", str(self.media / "beach.mov"))
+        code, out = run("supersede", "--project", str(self.root), rid, "--kind", "exclusion", "--hard",
+                        "--text", "only not the fall", "--media", str(self.media / "beach.mov"), "--range", "10-20")
+        self.assertEqual(code, 0, out)
+        doc = splice.load_brief(self.root)
+        old, new = doc["requirements"]["items"]
+        self.assertEqual((old["status"], old["superseded_by"], new["supersedes"]), ("superseded", new["id"], rid))
+        code, _ = self.check(self.plan([self.clip(self.media / "beach.mov", 0, 4, s_in=2)]))
+        self.assertEqual(code, 0)                                         # the old blanket rule no longer applies
+        code, out = run("withdraw", "--project", str(self.root), new["id"], "--reason", "director changed mind")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(len(splice.load_brief(self.root)["requirements"]["items"]), 2)   # nothing is deleted
+        self.assertIn("superseded", run("list", "--project", str(self.root), "--all")[1])
+
+    def test_required_inclusions_must_reach_the_cut(self):
+        self.add("--kind", "inclusion", "--hard", "--text", "the market", "--media", str(self.media / "market.mov"))
+        code, _ = self.check(self.plan([self.clip(self.media / "beach.mov", 0, 4)]))
+        self.assertEqual(code, 2)
+        code, _ = self.check(self.plan([self.clip(self.media / "market.mov", 0, 4)]))
+        self.assertEqual(code, 0)
+
+    def test_an_unconfirmed_participant_is_never_a_hero_shot(self):
+        run("participant", "--project", str(self.root), "--id", "P2", "--label", "possibly the aunt")
+        self.add("--kind", "participant", "--text", "aunt appears", "--person", "P2")
+        code, rep = self.check(self.plan([self.clip(self.media / "market.mov", 0, 4, people=["P2"], role="introduction")]))
+        r = rep["requirements"][0]
+        self.assertEqual(r["status"], "violated")
+        run("participant", "--project", str(self.root), "--id", "P2", "--confirmed-by", "director")
+        code, rep = self.check(self.plan([self.clip(self.media / "market.mov", 0, 4, people=["P2"], role="introduction")]))
+        self.assertEqual(rep["requirements"][0]["status"], "satisfied")
+        self.assertTrue((self.root / ".film-editor" / "participants.json").is_file())
+
+    def test_requested_camera_sound_must_be_used_or_explained(self):
+        self.add("--kind", "sound", "--hard", "--text", "let me hear the real camera sound")
+        code, rep = self.check(self.plan([self.clip(self.media / "market.mov", 0, 4)]))
+        self.assertEqual(code, 2)
+        self.assertIn("no source_audio decision", " ".join(rep["requirements"][0]["uncertain"]))
+        code, _ = self.check(self.plan([self.clip(self.media / "market.mov", 0, 4, source_audio="included")]))
+        self.assertEqual(code, 0)
+
+    def test_a_canonical_production_is_checked_by_digest(self):
+        from hashlib import sha256
+        self.add("--kind", "exclusion", "--hard", "--text", "no beach", "--media", str(self.media / "beach.mov"))
+        digest = sha256((self.media / "beach.mov").read_bytes()).hexdigest()
+        prod = {"width": 640, "height": 360, "rate": {"numerator": 30, "denominator": 1},
+                "tracks": [{"id": "V1", "kind": "video"}],
+                "media": [{"id": "b", "file": "media/beach.mov", "kind": "video", "sha256": digest}],
+                "clips": [{"id": "c1", "track": "V1", "media": "b", "start_frame": 30, "duration_frames": 60,
+                           "in_frame": 0}]}
+        p = self.root / "editing" / "production.json"
+        p.write_text(json.dumps(prod))
+        code, out = run("check", "--project", str(self.root), "--production", str(p), "--sources", str(self.root), "--json")
+        self.assertEqual(code, 2, out)
+        rep = json.loads(out[out.index("{"):])
+        self.assertEqual(rep["requirements"][0]["locations"][0]["timeline"], [1.0, 3.0])
+
+    def test_preferences_are_reviewed_not_enforced(self):
+        self.add("--kind", "humour", "--text", "dry, never childish")
+        code, rep = self.check(self.plan([self.clip(self.media / "market.mov", 0, 4)]))
+        self.assertEqual((code, rep["requirements"][0]["status"]), (0, "advisory"))
+
+    def test_both_builders_refuse_before_touching_an_editor(self):
+        import argparse
+        import native_build
+        import independent_build
+        from hashlib import sha256
+        self.add("--kind", "exclusion", "--hard", "--text", "no beach", "--media", str(self.media / "beach.mov"))
+        plan = self.plan([self.clip(self.media / "beach.mov", 0, 4, id="v1")])
+        args = argparse.Namespace(project=str(self.root), plan=str(plan), media_root=None)
+        with self.assertRaises(native_build.BuildError) as e:
+            native_build.director_intent_preflight(args)
+        self.assertIn("R1", str(e.exception))
+        self.assertIn("nothing was built", str(e.exception))
+        digest = sha256((self.media / "beach.mov").read_bytes()).hexdigest()
+        prod = self.root / "editing" / "production.json"
+        prod.write_text(json.dumps({"width": 640, "height": 360, "rate": {"numerator": 30, "denominator": 1},
+                                    "tracks": [{"id": "V1", "kind": "video"}],
+                                    "media": [{"id": "b", "file": "media/beach.mov", "kind": "video", "sha256": digest}],
+                                    "clips": [{"id": "c1", "track": "V1", "media": "b", "start_frame": 0,
+                                               "duration_frames": 30, "in_frame": 0}]}))
+        refused, _ = independent_build.intent_refusals(str(prod), str(self.root), str(self.root))
+        self.assertEqual([r["key"] for r in refused], ["intent:R1"])
+        self.assertEqual(independent_build.intent_refusals(str(prod), str(self.media), str(self.root)), ([], []))
+
+
+if __name__ == "__main__":
+    unittest.main()
