@@ -120,15 +120,21 @@ class Client:
         self.log = Path(log) if log else None          # optional JSONL audit of every tool call
         self.denied = set(denied)
         self.timeout = timeout
+        # storage_check(level): raises when production storage went away (production_roots.MountedStorage.check).
+        # Called with "send" before every tool call, "save" before save_project, and plainly while a reply is awaited.
         self.storage_check = storage_check
+        self.sent_calls = 0                            # tool calls written to the server (any = Premiere was in use)
         self.proc = None
         self.lines = queue.Queue()
         self.stderr = []
         self.next_id = 0
 
-    def __enter__(self):
+    def _storage(self, level=None):
         if self.storage_check:
-            self.storage_check()
+            self.storage_check(level) if level else self.storage_check()
+
+    def __enter__(self):
+        self._storage()
         try:
             self.proc = subprocess.Popen(self.cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                          stderr=subprocess.PIPE, text=True, bufsize=1)
@@ -178,8 +184,7 @@ class Client:
         self.proc = None
 
     def _send(self, msg):
-        if self.storage_check:
-            self.storage_check()
+        self._storage()
         try:
             self.proc.stdin.write(json.dumps(msg) + "\n")
             self.proc.stdin.flush()
@@ -196,12 +201,15 @@ class Client:
     def request(self, method, params=None, timeout=None, label=None):
         self.next_id += 1
         rid = self.next_id
+        if method == "tools/call":
+            self._storage("save" if (params or {}).get("name") == "save_project" else "send")
         self._send({"jsonrpc": "2.0", "id": rid, "method": method, **({"params": params} if params is not None else {})})
+        if method == "tools/call":
+            self.sent_calls += 1
         secs = self.timeout if timeout is None else timeout
         end = time.monotonic() + secs
         while True:
-            if self.storage_check:
-                self.storage_check()
+            self._storage()
             left = end - time.monotonic()
             if left <= 0:
                 raise ClientError(TIMEOUT_DIAGNOSIS.format(tool=label or method, secs=secs), 4)
@@ -209,8 +217,7 @@ class Client:
                 line = self.lines.get(timeout=min(left, 1.0))
             except queue.Empty:
                 continue
-            if self.storage_check:
-                self.storage_check()
+            self._storage()
             if line is None:
                 raise ClientError("the connector server exited" + self._tail(), 5)
             try:
@@ -230,8 +237,7 @@ class Client:
     def _audit(self, tool, arguments, text, is_error):
         if not self.log:
             return
-        if self.storage_check:
-            self.storage_check()
+        self._storage()
         try:
             with self.log.open("a") as f:
                 f.write(json.dumps({"t": time.strftime("%Y-%m-%dT%H:%M:%S"), "tool": tool, "args": arguments,

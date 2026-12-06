@@ -28,6 +28,11 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 
 - The Kdenlive/MLT master dropped a clip's camera sound unless `audio` was set, while FableCut kept it: one production played differently on the two backends. `production_model.clip_sound` is now the one rule: camera sound is kept unless a decision says otherwise.
 - Premiere native builds pause when known production storage disappears or changes identity. Resume uses the existing journal after the operator verifies the remounted volumes and Premiere’s media state.
+- The storage pinning classifies volumes by filesystem identity, not by a `/Volumes` path: the internal disk's alias in `/Volumes` no longer stops a build (it did, with exit 8, even without registered roots). A plain folder in `/Volumes` that is not a mount point is refused as a stray.
+- Pinned removable volumes have their UUID re-read before connector requests (at most every 5 s) and always before `save_project`, so a different drive mounted at the same path stops the build.
+- A mid-run storage stop is recorded (`.film-editor/storage-pause.json`, a `storage-pause` journal record and progress phase `paused-storage`; under the data home when the production directory itself is not the one pinned at start). `--resume` is refused until `--resume --storage-verified` re-checks volume identity, every original media path and the portable manifest's sizes and hashes. The refusal lists the operator's checks, including Cancel (never Locate) in Premiere's Link Media dialog after a remount.
+- A storage refusal before any Premiere request was sent exits 2 with its own message (nothing to reconcile); a mid-run pause stays exit 8. A malformed `storage-roots.json` still fails (exit 1) and now says how to fix it.
+- No automatic save after a storage stop, even when the production directory is intact: the last verified save stays the recovery point (`references/storage.md`), which also gains the drive-disconnect recovery workflow.
 
 ## 1.19.1 — 2026-12-05
 

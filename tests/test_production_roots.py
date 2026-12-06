@@ -73,6 +73,9 @@ class Base(unittest.TestCase):
             def volumes(self):
                 return []
 
+            def volume_info(self, path):
+                return {}                                  # never ask diskutil about the test's folders
+
         self.probe = Probe()
 
     def tearDown(self):
@@ -198,6 +201,107 @@ class ActiveStorage(Base):
             with self.assertRaises(self.PR.Unavailable):
                 storage.check()
             self.PR.MountedStorage(project, [source], probe=self.probe).check()
+
+
+class VolumeClassification(Base):
+    """MountedStorage decides what a drive is from the filesystem, not from a /Volumes path prefix. A fake volumes
+    folder (SPLICE87_VOLUMES_DIR) and a simulated mount table stand in for the machine's."""
+
+    def setUp(self):
+        super().setUp()
+        self.vols = self.tmp / "Volumes"
+        self.vols.mkdir()
+        self.project = self.film(self.internal)
+        env = patch.dict(os.environ, {"SPLICE87_VOLUMES_DIR": str(self.vols)})
+        env.start()
+        self.addCleanup(env.stop)
+        self.mounts = set()
+        ismount = os.path.ismount
+        mounted = patch.object(self.PR.os.path, "ismount",
+                               side_effect=lambda p: Path(p) in self.mounts or ismount(p))
+        mounted.start()
+        self.addCleanup(mounted.stop)
+
+    def drive(self, name, uuid="uuid-1"):
+        vol = self.vols / name
+        (vol / "media").mkdir(parents=True)
+        (vol / "media" / "a.mov").write_bytes(b"x")
+        self.mounts.add(vol)
+        self.probe.uuids[str(vol)] = uuid
+        return vol
+
+    def test_an_alias_of_the_internal_disk_in_volumes_is_followed_not_pinned_as_a_drive(self):
+        disk = self.tmp / "internal-disk"
+        (disk / "Users").mkdir(parents=True)
+        (self.vols / "Macintosh HD").symlink_to(disk)
+        storage = self.PR.MountedStorage(self.project, [self.vols / "Macintosh HD" / "Users"], rs=[], probe=self.probe)
+        storage.check("save")
+        self.assertEqual(list(storage.directories), [self.project])
+        self.assertEqual(storage.uuids, {})
+
+    def test_the_real_alias_layout_no_longer_stops_a_build_without_registered_roots(self):
+        # regression: /Volumes/<internal disk> is a symlink to /, never a mount; it was pinned as a drive (exit 8)
+        (self.vols / "Startup").symlink_to("/")
+        self.PR.MountedStorage(self.project, [self.vols / "Startup" / "tmp"], rs=[], probe=self.probe).check("save")
+
+    def test_a_plain_folder_in_volumes_is_a_stray_folder_and_refused(self):
+        (self.vols / "Gone SSD" / "media").mkdir(parents=True)
+        with self.assertRaisesRegex(self.PR.Unavailable, "not a mount point"):
+            self.PR.MountedStorage(self.project, [self.vols / "Gone SSD" / "media" / "a.mov"], rs=[], probe=self.probe)
+        with self.assertRaisesRegex(self.PR.Unavailable, "not mounted"):
+            self.PR.MountedStorage(self.project, [self.vols / "Absent" / "a.mov"], rs=[], probe=self.probe)
+
+    def test_an_internal_volume_mounted_in_volumes_is_not_treated_as_removable(self):
+        vol = self.drive("Second Internal")
+        self.probe.volume_info = lambda path: {"internal": True, "removable": False, "ejectable": False}
+        storage = self.PR.MountedStorage(self.project, [vol / "media" / "a.mov"], rs=[], probe=self.probe)
+        self.assertNotIn(vol, storage.directories)
+
+    def test_a_removable_drive_is_pinned_with_its_uuid_and_a_swap_at_the_same_path_stops(self):
+        vol = self.drive("Source SSD")
+        now = [0.0]
+        storage = self.PR.MountedStorage(self.project, [vol / "media" / "a.mov"], rs=[], probe=self.probe,
+                                         clock=lambda: now[0], uuid_every=5)
+        self.assertTrue(storage.directories[vol])
+        self.assertEqual(storage.uuids, {vol: "uuid-1"})
+        self.probe.uuids[str(vol)] = "uuid-2"          # another drive at the same path, same root inode
+        now[0] = 1.0
+        storage.check("send")                         # within the throttle: stat only
+        storage.check()
+        now[0] = 6.0
+        with self.assertRaisesRegex(self.PR.Unavailable, "UUID is now uuid-2, not uuid-1"):
+            storage.check("send")
+        with self.assertRaises(self.PR.Unavailable):  # sticky
+            storage.check()
+        self.assertTrue(storage.project_intact(), "a lost source volume leaves the production directory intact")
+
+    def test_a_save_always_rereads_the_uuid(self):
+        vol = self.drive("Source SSD")
+        storage = self.PR.MountedStorage(self.project, [vol / "media" / "a.mov"], rs=[], probe=self.probe,
+                                         clock=lambda: 0.0, uuid_every=3600)
+        storage.check("save")
+        del self.probe.uuids[str(vol)]                 # the volume no longer answers
+        with self.assertRaisesRegex(self.PR.Unavailable, "cannot re-read the volume UUID"):
+            storage.check("save")
+
+    def test_a_replaced_production_directory_is_not_intact(self):
+        vol = self.drive("Source SSD")
+        storage = self.PR.MountedStorage(self.project, [vol / "media" / "a.mov"], rs=[], probe=self.probe)
+        self.project.rename(self.project.with_name("moved"))
+        self.project.mkdir()
+        with self.assertRaisesRegex(self.PR.Unavailable, "identity changed"):
+            storage.check()
+        self.assertFalse(storage.project_intact())
+
+    def test_a_production_on_the_lost_volume_is_not_intact(self):
+        vol = self.drive("Source SSD")
+        project = vol / "Film"
+        project.mkdir()
+        storage = self.PR.MountedStorage(project, [], rs=[], probe=self.probe, clock=lambda: 0.0)
+        self.probe.uuids[str(vol)] = "uuid-9"
+        with self.assertRaises(self.PR.Unavailable):
+            storage.check("save")
+        self.assertFalse(storage.project_intact())
 
 
 class Resolution(Base):

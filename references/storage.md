@@ -68,27 +68,62 @@ same-name twin mounted (`/Volumes/X 1`, created by macOS when a stale folder sit
 
 ### Resume after an unexpected disconnect
 
-`native_build.py` checks the project and known external mounts before connector requests and while waiting for
-replies. On a detected change it exits 8, preserves the existing journal and leaves the application open. A
-request already sent can still take effect. Keep its unresolved journal intent and the last verified project save.
+**What `native_build.py` does.** At startup it pins the production directory and every removable volume the build
+reads or writes. Paths are resolved first and each volume is classified by what the system says about it (device,
+mount point, and `diskutil info` Internal/Removable/Ejectable where available), not by a `/Volumes/...` prefix: an
+alias of the internal disk in `/Volumes` is followed, never treated as a drive; a plain folder in `/Volumes` that is
+not a mount point is a stray left by a disconnected drive and refused. Registered roots must carry their registered
+UUID.
 
-1. Stop affected work. Leave the open project and unsaved edits alone until the operator has identified any modal
-   dialog and checked the state. Record whether the operation was pending, what blocked it, and the last verified
-   save. If Accessibility is unavailable or the connector cannot relink selected media, record that and use the
-   operator's supported Premiere controls.
-2. Reconnect the original drives. Run `python3 scripts/production_roots.py list` to verify configured volume UUIDs
-   and mount paths. Treat a matching folder or volume name alone as insufficient. Check original media against
-   inventory hashes if a path has changed. Use the existing portability relink plan and an offline project copy
-   when paths really need to change, and verify that the copy opens.
-3. Check Premiere's application and project identity, timeline, and actual online-media readback. A file can be
-   readable on disk while Premiere still flags it offline. Investigate this state before any bulk relink, save or
-   restart. Preserve unsaved edits and an independently verified saved project before any action that could change
-   either. Use `--resume` only after the media state is verified. If the journal cannot establish whether a pending
-   mutation applied, keep the partial sequence and recover from a verified checkpoint or build a new version.
+- **Startup refusal (exit 2).** A registered root unavailable or with another UUID, a stray folder, a malformed
+  `storage-roots.json` (exit 1): nothing was sent to Premiere and there is nothing to reconcile. Fix the cause and run
+  the same command again. Productions without a `storage-roots.json` are unaffected.
+- **Mid-run pause (exit 8).** The pinned identities are compared before every connector request and about once a
+  second while a reply is awaited; the volume UUIDs are re-read before requests (at most every 5 s) and always before
+  `save_project`, so a different drive mounted at the same path is caught. Detection is not instantaneous: a change
+  is seen at the next check (up to about a second while waiting), and **a request already sent can still take
+  effect**. On a stop nothing more is sent, the application is left open, the journal and the last verified save
+  are kept, and the pause is recorded: `.film-editor/storage-pause.json`, a `storage-pause` journal record and
+  progress phase `paused-storage` when the production directory is still the one pinned at start; otherwise nothing
+  is written into it and the marker goes to the data home (`storage-pauses/`), and stderr says so.
+- **No automatic save after a stop**, even when only a source volume went away and the production directory is
+  intact. The last verified save is the recovery point; a save at that moment could replace it with a state that
+  has an unconfirmed request in it, or be sent while Premiere shows a Link Media dialog. The unsaved edits stay in
+  the open project for the operator, and every journaled step is replayed or reconciled by `--resume`.
+- **Resume is gated.** While a pause is recorded, `native_build.py` refuses (exit 2, nothing sent) and lists the
+  checks below. `--resume --storage-verified` re-verifies the volumes, checks that every original media path exists
+  and, where `.film-editor/portable-manifest.json` exists, every listed file's size and the SHA-256 of this build's
+  media; it keeps the pause on any difference and otherwise sets the marker aside (`storage-pause.<time>.verified.json`).
+
+**Recovery workflow (the skill runs it; the director makes one click).**
+
+1. **Diagnose, read-only.** System uptime, the application's process ID and start time, the drive's mount time,
+   the pause marker and the journal's last records. Establish whether the application restarted, whether the drive
+   remounted, and which request (if any) was pending.
+2. **Verify volume identity.** `python3 scripts/production_roots.py list`: every registered volume available at its
+   original path with its registered UUID. A matching folder or volume name proves nothing.
+3. **Verify the media.** Every media path referenced by the last saved project exists at its original path
+   (`python3 scripts/portability.py audit --project ROOT`); where a portable manifest exists, sizes and SHA-256
+   match. A missing or different file stops the recovery: never relink by file name alone.
+4. **Back up the last save before anything else.** Copy the last verified project save and record its SHA-256 next
+   to the copy; verify the copy's checksum.
+5. **The director's one click.** After a remount Premiere can mark items offline although the files exist and show a
+   Link Media dialog. The director presses **Cancel** in it. Never **Locate**; never save while that dialog is open.
+6. **Reopen through the supported path.** `app_lifecycle.py quit --project ROOT`, then `app_lifecycle.py ensure` (or
+   `session.py startup`). Never send keystrokes, never force-quit or signal a protected application, never bypass
+   a macOS permission prompt. If Accessibility or Automation permission is missing, report that plainly and stop.
+7. **Read back.** The project's online and offline media counts from the connector: every expected item online.
+8. **Reconcile.** Compare the project's snapshot (sequence, timeline) with the journal's applied ledger: a step
+   with a receipt is verified, a pending one without a receipt stays unconfirmed (`--resume` reconciles or refuses
+   it; if it cannot, keep the partial sequence and recover from the verified checkpoint or build a new version).
+   Then `native_build.py ... --resume --storage-verified`.
+9. **Gate specialist work on completeness.** No render, export, conform or specialist pass until the readback shows
+   every item online and the reconciliation is clean.
 
 For bounded read-only diagnostics on macOS and Linux, use
-`python3 scripts/run_status.py run --timeout SECONDS -- COMMAND ...`. The wrapper stops its own command group. A
-timeout around a connector mutation leaves the application-side outcome unknown and requires readback.
+`python3 scripts/run_status.py run --timeout SECONDS -- COMMAND ...` (macOS has no `timeout` command; scripts use
+Python-level timeouts). The wrapper stops its own command group. A timeout around a connector mutation leaves the
+application-side outcome unknown and requires readback.
 
 ## Moving a production to another root
 

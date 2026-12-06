@@ -450,7 +450,9 @@ A large native assembly once drove Premiere's reported memory past what the Mac 
 - **Repair.** `--resume --repair` re-places only missing or wrong journaled items and refuses occupied slots. Residual risk: a clamped overwrite could trim a neighbour before the fingerprint check notices, so production saves first; reopening that save undoes the damage.
 - **Measured (synthetic fake connector, 40 % linked clips, 612 items):** original behavior 6,439 calls, 380,493 clip records, 277 MB of responses, 1,237 timeline reads, 3,219 active-sequence checks, 164 s; lean 3,762 calls, 10,518 clip records, 4.6 MB, 31 timeline reads, 30 strong checks, 47 s; both with zero readback problems. The fake's `get_active_sequence` returns per-track item lists (as modelled from the connector), so the routine check now uses `get_project_info`. **Not established:** whether this amplification, undo history, retained ExtendScript objects or media loading drives Premiere's memory. That needs a disposable project and the designated operator.
 
-A detected storage disconnect also exits 8 and can leave an outstanding request without a receipt. Follow
+A storage loss detected mid-run also exits 8 and can leave an outstanding request without a receipt; it records a
+pause (`.film-editor/storage-pause.json`), and `--resume` is refused until `--resume --storage-verified` re-checks the
+volumes and media. A storage refusal before any request was sent exits 2 and needs no reconciliation. Follow
 [Resume after an unexpected disconnect](storage.md#resume-after-an-unexpected-disconnect) before restarting the build.
 
 ### Production checkpoint intervals

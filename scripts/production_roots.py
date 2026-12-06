@@ -36,9 +36,11 @@ import argparse
 import datetime as dt
 import json
 import os
+import plistlib
 import re
 import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 import time
@@ -177,7 +179,26 @@ class Probe:
     def writable(self, path):
         return os.access(path, os.W_OK | os.X_OK)
 
+    def volume_info(self, path):
+        """Read-only facts about the volume holding PATH from `diskutil info -plist` (macOS; bounded at 10 s):
+        {'internal', 'removable', 'ejectable', 'volume_uuid', 'mount_point'}. {} elsewhere or when it cannot say."""
+        if sys.platform != "darwin":
+            return {}
+        try:
+            p = subprocess.run(["diskutil", "info", "-plist", str(path)], capture_output=True, timeout=10)
+            if p.returncode:
+                return {}
+            d = plistlib.loads(p.stdout)
+        except (OSError, ValueError, subprocess.TimeoutExpired, plistlib.InvalidFileException):
+            return {}
+        return {"internal": d.get("Internal"), "removable": bool(d.get("Removable") or d.get("RemovableMedia")),
+                "ejectable": bool(d.get("Ejectable")), "volume_uuid": (d.get("VolumeUUID") or "").lower() or None,
+                "mount_point": d.get("MountPoint")}
+
     def mount_point(self, path):
+        """The mount point of the filesystem that really holds PATH. The path is resolved first (symlinks and
+        `..` followed, as the kernel would), so an alias such as /Volumes/<internal disk> -> / answers /, not the
+        alias; a path that does not exist yet resolves as far as it can and its nearest existing parent decides."""
         p = Path(path).resolve()
         while not os.path.ismount(p) and p != p.parent:
             p = p.parent
@@ -370,39 +391,110 @@ def guard(path, probe=None):
     return [] if w["root"] is None else w["problems"]
 
 
-class MountedStorage:
-    """Pin a production directory and known external mounts for one running operation.
+def volumes_dir():
+    """The folder where macOS mounts volumes. SPLICE87_VOLUMES_DIR replaces it (tests build a fake one)."""
+    return Path(os.environ.get("SPLICE87_VOLUMES_DIR") or "/Volumes")
 
-    Resolve configured UUIDs once at startup. Compare directory/device identities at each
-    boundary. A detected loss is sticky: only a fresh invocation can establish a remount.
+
+def _volume_entry(path, vols):
+    """VOLS/<name> when PATH lies lexically under VOLS, else None."""
+    try:
+        rel = Path(path).relative_to(vols)
+    except ValueError:
+        return None
+    return vols / rel.parts[0] if rel.parts else None
+
+
+class MountedStorage:
+    """Pin a production directory and the removable volumes a running operation reads or writes.
+
+    At startup: every registered external root the operation touches must pass `check` (mounted, its registered
+    UUID, not a stray folder). Every path is resolved first, then the real mount point holding it is classified by
+    filesystem identity, not by its path: diskutil's Internal/Removable/Ejectable where available, else whether the
+    mount sits under the volumes folder on another device than the home folder. A removable mount is pinned (it must
+    stay a mount, with the same device and root inode) and its volume UUID is recorded. An entry under the volumes
+    folder that is a symlink to the internal disk (macOS's "Macintosh HD" alias of /) is followed, never pinned as a
+    drive; an entry that is a plain folder and not a mount is a stray folder left by a disconnected drive and refused.
+
+    `check(level)` compares the pinned identities (stat only, cheap: called every second while a reply is awaited).
+    With level "send" (before a connector request) it also re-reads the pinned volume UUIDs, at most every
+    `uuid_every` seconds; with level "save" (before save_project) it always re-reads them. So a different drive
+    mounted at the same path (an APFS volume root is always inode 2) is detected at the next request. Detection is
+    not instantaneous: a change is seen at the next check, up to about a second while a reply is awaited, and a
+    request already sent can still take effect. A detected loss is sticky: only a fresh invocation, which verifies
+    everything again, can accept a remount.
     """
 
-    def __init__(self, project, paths=(), *, rs=None, probe=None):
-        probe = probe or Probe()
-        self.failure = None
-        self.directories = {Path(project).expanduser().absolute(): False}
+    UUID_EVERY = 5.0
+
+    def __init__(self, project, paths=(), *, rs=None, probe=None, clock=time.monotonic, uuid_every=None):
+        self.probe = probe or Probe()
+        self.clock = clock
+        self.uuid_every = self.UUID_EVERY if uuid_every is None else uuid_every
+        self.failure = self.failed_path = None
+        self.project = Path(project).expanduser().absolute()
+        self.directories = {self.project: False}      # path -> must be a mount point
+        self.uuids = {}                                # path to ask -> the UUID verified at startup
         rs = configured() if rs is None else rs
+        vols = volumes_dir()
+        try:
+            vols_real = vols.resolve()
+        except (OSError, RuntimeError):
+            vols_real = vols
         checked = set()
-        for path in (project, *paths):
-            path = Path(path).expanduser().absolute()
+        for raw in (project, *paths):
+            path = Path(raw).expanduser().absolute()
             root = root_of(path, rs)
             if root and root["kind"] == "external" and root["path"] not in checked:
-                state = check(root, probe, require_writable=False)
+                state = check(root, self.probe, require_writable=False)
                 if not state["available"]:
                     raise Unavailable("; ".join(state["problems"]))
                 checked.add(root["path"])
                 self.directories.setdefault(Path(root["path"]), False)
-                if not state["mount_point"]:
-                    self.directories[Path(probe.mount_point(root["path"]))] = True
-            try:
-                resolved = path.resolve()
-            except (OSError, RuntimeError) as exc:
-                raise Unavailable(f"{path}: {exc}") from exc
-            for candidate in (path, resolved):
-                _, volume = volume_name(candidate)
-                if volume:
-                    self.directories[Path(volume)] = True
+                mount = Path(self.probe.mount_point(root["path"]))
+                if mount != Path(mount.anchor):
+                    self.directories[mount] = True
+                if root.get("volume_uuid"):
+                    self.uuids[Path(root["path"])] = root["volume_uuid"]
+            self._pin_volume_of(path, vols, vols_real)
         self.identities = {path: self._identity(path, mounted) for path, mounted in self.directories.items()}
+        self.last_uuid = self.clock()
+
+    def _pin_volume_of(self, path, vols, vols_real):
+        entry = _volume_entry(path, vols)
+        if entry is not None and not entry.is_symlink():
+            if not os.path.lexists(entry):
+                raise Unavailable(f"{entry}: the volume is not mounted (drive disconnected?)")
+            if not os.path.ismount(entry):
+                raise Unavailable(f"{entry} is a folder in {vols} but not a mount point: the drive it stood for is "
+                                  "not mounted and this is a stray folder on the internal disk; never use it")
+        try:
+            resolved = path.resolve()
+        except (OSError, RuntimeError) as exc:
+            raise Unavailable(f"{path}: {exc}") from exc
+        mount = Path(self.probe.mount_point(resolved))
+        if mount in self.directories or not self._removable(mount, vols_real):
+            return
+        self.directories[mount] = True
+        try:
+            uuid = (self.probe.identity(mount).get("volume_uuid") or "").lower() or None
+        except Exception:                               # noqa: BLE001 - an unregistered volume without a UUID
+            uuid = None
+        if uuid:
+            self.uuids.setdefault(mount, uuid)
+
+    def _removable(self, mount, vols_real):
+        """Is the volume mounted at MOUNT a drive that can go away? Decided by what the system says about it."""
+        if mount == Path(mount.anchor):
+            return False                                # the root filesystem
+        info = self.probe.volume_info(mount)
+        if info:
+            if info.get("internal") and not info.get("removable") and not info.get("ejectable"):
+                return False
+            if info.get("internal") is False or info.get("removable") or info.get("ejectable"):
+                return True
+        under = mount != vols_real and mount.is_relative_to(vols_real)
+        return under and not self.probe.is_internal(mount)
 
     @staticmethod
     def _identity(path, mounted):
@@ -416,16 +508,47 @@ class MountedStorage:
         except OSError as exc:
             raise Unavailable(f"{path}: {exc}") from exc
 
-    def check(self):
+    def _verify_uuid(self, path, want):
+        try:
+            got = (self.probe.identity(path).get("volume_uuid") or "").lower()
+        except Exception as exc:                        # noqa: BLE001 - no identity: the volume is not there
+            raise Unavailable(f"{path}: cannot re-read the volume UUID ({exc})") from exc
+        if got != want:
+            raise Unavailable(f"{path}: the volume UUID is now {got or 'unknown'}, not {want} verified at start "
+                              "(another drive at the same path?)")
+
+    def check(self, level=None):
+        """Raise Unavailable when a pinned directory or volume changed. level None: identities only; "send": also
+        the volume UUIDs when `uuid_every` seconds have passed since the last read; "save": the UUIDs always."""
         if self.failure is None:
+            path = None
             try:
                 for path, mounted in self.directories.items():
                     if self._identity(path, mounted) != self.identities[path]:
                         raise Unavailable(f"{path}: filesystem or directory identity changed")
+                path = None
+                if self.uuids and level in ("send", "save"):
+                    now = self.clock()
+                    if level == "save" or now - self.last_uuid >= self.uuid_every:
+                        for path, want in self.uuids.items():
+                            self._verify_uuid(path, want)
+                        path = None
+                        self.last_uuid = now
             except Unavailable as exc:
-                self.failure = str(exc)
+                self.failure, self.failed_path = str(exc), path
         if self.failure is not None:
             raise Unavailable(self.failure)
+
+    def project_intact(self):
+        """After a stop: is the production directory itself still the one pinned at start (same device and inode,
+        and not on the volume that failed)? Only then may a pause record be written into it."""
+        failed = self.failed_path
+        if failed is not None and (failed == self.project or failed in self.project.parents):
+            return False
+        try:
+            return self._identity(self.project, False) == self.identities[self.project]
+        except Unavailable:
+            return False
 
 
 # ---------------------------------------------------------------- performance (explicit only)

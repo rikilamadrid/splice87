@@ -37,6 +37,8 @@ Behaviour from the environment:
   FAKE_KEY_BOUNDARY  'yes': a Volume key within 0.2 ms of a clip's start or end is rejected as "at the clip boundary"
   FAKE_OFFLINE    an item name that find_project_items reports offline
   FAKE_DETACH_PROJECT_ON  tool: move the fake project directory aside after this call and withhold the reply
+  FAKE_DETACH_PATH  with FAKE_DETACH_PROJECT_ON: the directory moved aside instead (a simulated source volume)
+  FAKE_DETACH_REPLY  'yes': answer the detaching call normally (the loss is found at the next request)
   FAKE_HANG_AT    N: the Nth mutating call is applied (and saved), then never answered (a timeout that may have applied)
   FAKE_IMPORT_HANG_AT  N: the Nth import_media imports its files, then answers only after FAKE_HANG_SECS (default 3)
   FAKE_LEASE_FILE / FAKE_LEASE_LOSE_AFTER  N: after the Nth mutating call the fake writes "lost" into that file
@@ -469,11 +471,13 @@ for line in sys.stdin:
                                               "audioTracks": 1, "clips": [], "fps": 30})
             state["active"] = "Other (switched to)"
         save_state()
-        if name == os.environ.get("FAKE_DETACH_PROJECT_ON"):
-            root = Path(os.environ["FAKE_PROJECT_PATH"]).parent
+        if name == os.environ.get("FAKE_DETACH_PROJECT_ON") and not os.environ.get("FAKE_DETACHED"):
+            os.environ["FAKE_DETACHED"] = "1"
+            root = Path(os.environ.get("FAKE_DETACH_PATH") or Path(os.environ["FAKE_PROJECT_PATH"]).parent)
             root.rename(root.with_name(root.name + ".detached"))
             root.mkdir()
-            hang()
+            if os.environ.get("FAKE_DETACH_REPLY") != "yes":
+                hang()
         if mutating and state["mutations"] == int(os.environ.get("FAKE_HANG_AT", "0")):
             hang()                          # applied and saved, never answered: the director sees a timeout
         reply(rid, answer)

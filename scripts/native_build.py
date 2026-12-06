@@ -40,8 +40,10 @@ turns it off). It is a ceiling, not the loudness step: loudness is native_finish
 Track names lose the characters Premiere refuses (\\ / : * ? " < > |), which it answers with a modal dialog.
 
 Exit codes: 0 built and read back clean, 1 usage or plan error, 2 refused or a tool failed (or a started step cannot be
-reconciled), 3 connector not configured, 4 Premiere timeout (re-run with --resume), 5 server/panel failure, 6 built but the readback found problems, 7 lease or
-project check failed.
+reconciled, or production storage refused before any Premiere request was sent, or a recorded storage pause not yet
+verified), 3 connector not configured, 4 Premiere timeout (re-run with --resume), 5 server/panel failure, 6 built but the readback found problems, 7 lease or
+project check failed, 8 paused at a safe boundary (host memory, the --max-ops bound, or production storage lost or
+changed mid-run: the pause is recorded in .film-editor/storage-pause.json and --resume needs --storage-verified).
 """
 import argparse
 import hashlib
@@ -62,6 +64,7 @@ import fact_check  # noqa: E402
 import media_presence  # noqa: E402
 import premiere_client as prc  # noqa: E402
 import premiere_levels as levels  # noqa: E402
+from splice_home import data_home  # noqa: E402
 import production_roots as production_storage  # noqa: E402
 import storage  # noqa: E402
 
@@ -714,6 +717,11 @@ class Journal:
     def append(self, **rec):
         if self.storage_check:
             self.storage_check()
+        self.append_unchecked(**rec)
+
+    def append_unchecked(self, **rec):
+        """Append without the storage check: only for the storage-pause record itself, written after the caller
+        established that the production directory is still the one pinned at start."""
         rec = dict(rec, t=time.strftime("%Y-%m-%dT%H:%M:%S"))
         self._add(rec)
         if self.path:
@@ -830,7 +838,8 @@ class Progress:
         self.window = []                          # (clock, items done): recent throughput
         self.started = clock()
 
-    def update(self, phase=None, done=None, ops=0, last_save=None, host=None, blocker=None, force=False):
+    def update(self, phase=None, done=None, ops=0, last_save=None, host=None, blocker=None, force=False,
+               unchecked=False):
         now = self.clock()
         changed = (phase is not None and phase != self.phase) or (blocker != self.blocker)
         if phase is not None:
@@ -854,7 +863,7 @@ class Progress:
                    swap_growth_gb=(host or {}).get("swap_growth_gb"), blocker=self.blocker,
                    elapsed_s=round(now - self.started))
         if self.path:
-            if self.storage_check:
+            if self.storage_check and not unchecked:
                 self.storage_check()
             try:
                 tmp = Path(str(self.path) + ".tmp")
@@ -2445,6 +2454,137 @@ def require_ids(vids, auds):
             raise BuildError(f"--update needs unique plan ids; duplicated {kind} ids: {dup}", 1)
 
 
+STORAGE_PAUSE = "storage-pause.json"
+STORAGE_CHECKS = (
+    "Before resuming, the operator checks, in this order (references/storage.md, Resume after an unexpected "
+    "disconnect): (0) copy the last verified project save and record its SHA-256 before anything else; "
+    "(1) the original drives are reconnected at their original paths, and `production_roots.py list` shows every "
+    "registered volume available with its registered UUID (a matching folder or volume name proves nothing); "
+    "(2) every media file this build uses exists at its original path (and, where the production has a portable "
+    "manifest, matches its size and SHA-256); "
+    "(3) Premiere: after a remount it can show items offline although the files exist. If a Link Media dialog is "
+    "open, press Cancel. Never press Locate, never relink by file name alone, never save while that dialog is open. "
+    "Reopen the project only through the supported path (app_lifecycle.py quit, then app_lifecycle.py ensure or "
+    "session.py startup); never send keystrokes, never force-quit, and report a missing Accessibility permission "
+    "plainly. Read back the online media count; "
+    "(4) a request that was pending at the stop has no receipt: --resume reconciles it or refuses it. "
+    "Then run again with --resume --storage-verified: it re-checks the volume identities, every original path and "
+    "the manifest's sizes and hashes, clears the pause, and continues.")
+STORAGE_STARTUP = (
+    "storage refused before any Premiere request was sent: {why}. Nothing changed in Premiere and there is nothing "
+    "to reconcile. Reconnect the registered drive (or fix its configuration), check `production_roots.py list`, "
+    "then run the same command again.")
+
+
+def storage_pause_files(project):
+    """Where a storage pause is recorded: in the production (.film-editor/storage-pause.json) and, when the
+    production directory itself could not be trusted at the stop, under the data home (keyed by its path)."""
+    project = Path(project).expanduser().absolute()
+    key = hashlib.sha256(str(project).encode()).hexdigest()[:16]
+    return [project / ".film-editor" / STORAGE_PAUSE, data_home() / "storage-pauses" / f"{key}.json"]
+
+
+def _write_json_atomic(path, doc):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(doc, indent=1, default=str) + "\n")
+    os.replace(tmp, path)
+
+
+def record_storage_pause(project, target, volumes, journal, progress, why, ops=0):
+    """Best effort, after a mid-run storage stop and without the (now failing) storage check: a pause marker, a
+    journal record and the progress phase `paused-storage`. They go into the production only when its directory is
+    still the one pinned at start; otherwise the marker goes under the data home. Returns where it was recorded and
+    any problem writing it (never raises: the stop itself must still be reported)."""
+    pending = last_save = cp = None
+    if journal is not None:
+        open_intents = [k for k, s in journal.state.items() if s.get("intent") and not s.get("done")]
+        pending = open_intents[-1] if open_intents else None
+        cp = next((r for r in reversed(journal.records) if r.get("ev") == "checkpoint" and r.get("saved")), None)
+        last_save = cp and {k: cp.get(k) for k in ("ops", "placed", "t")}
+    doc = dict(ev="storage-pause", sequence=target, project=str(Path(project).absolute()), reason=why,
+               pending_without_receipt=pending, last_verified_save=last_save,
+               journal=str(journal.path) if journal is not None and journal.path else None,
+               t=time.strftime("%Y-%m-%dT%H:%M:%S"), checks=STORAGE_CHECKS)
+    intact = volumes is not None and volumes.project_intact()
+    marker = storage_pause_files(project)[0 if intact else 1]
+    problems = []
+    try:
+        _write_json_atomic(marker, doc)
+    except OSError as e:
+        problems.append(f"pause marker {marker}: {e}")
+        marker = None
+    if intact:
+        try:
+            if journal is not None and journal.path:
+                journal.append_unchecked(**{k: v for k, v in doc.items() if k not in ("t", "checks", "journal")})
+        except OSError as e:
+            problems.append(f"journal: {e}")
+        if progress is not None:
+            progress.update(phase="paused-storage", ops=ops, last_save=cp, blocker=f"storage: {why}", force=True,
+                            unchecked=True)
+    return intact, marker, problems
+
+
+def media_manifest_problems(project, paths):
+    """Sizes of every file in the production's portable manifest, and the SHA-256 of those this build uses."""
+    root = Path(project).resolve()
+    man_path = root / ".film-editor" / "portable-manifest.json"
+    if not man_path.is_file():
+        return [], "no portable manifest (sizes and hashes not checked; original paths checked)"
+    try:
+        man = json.loads(man_path.read_text())
+    except (OSError, ValueError) as e:
+        return [f"portable manifest {man_path} unreadable: {e}"], None
+    base = Path(man.get("root") or root)
+    used = set()
+    for p in paths:
+        try:
+            used.add(Path(p).resolve())
+        except OSError:
+            pass
+    problems, hashed = [], 0
+    for f in man.get("files") or []:
+        path = base / f["path"]
+        try:
+            size = path.stat().st_size
+        except OSError:
+            problems.append(f"{path}: missing (in the portable manifest)")
+            continue
+        if f.get("bytes") is not None and size != f["bytes"]:
+            problems.append(f"{path}: {size} bytes, the manifest says {f['bytes']}")
+            continue
+        if f.get("sha256") and path.resolve() in used:
+            with path.open("rb") as stream:
+                if hashlib.file_digest(stream, "sha256").hexdigest() != f["sha256"]:
+                    problems.append(f"{path}: SHA-256 differs from the portable manifest")
+            hashed += 1
+    return problems, f"portable manifest: {len(man.get('files') or [])} sizes checked, {hashed} hashes of this build's media"
+
+
+def verify_storage_pause(project, input_paths, markers):
+    """--storage-verified: the volumes were already re-verified (MountedStorage at startup). Check that every
+    original media path exists and the manifest agrees, then set the pause records aside. BuildError on a problem."""
+    missing = [p for p in input_paths if not os.path.exists(p)]
+    problems = [f"{p}: missing at its original path" for p in missing]
+    more, note = media_manifest_problems(project, input_paths)
+    problems += more
+    if problems:
+        raise BuildError("storage pause kept: " + "; ".join(problems[:8])
+                         + (f" (+{len(problems) - 8} more)" if len(problems) > 8 else "")
+                         + ". Never relink by file name alone. " + STORAGE_CHECKS, 2)
+    stamp = time.strftime("%Y%m%dT%H%M%S")
+    for m in markers:
+        try:
+            doc = json.loads(m.read_text())
+        except (OSError, ValueError):
+            doc = {}
+        doc["verified"] = dict(t=stamp, original_paths=len(input_paths), manifest=note)
+        _write_json_atomic(m.with_name(f"{m.stem}.{stamp}.verified.json"), doc)
+        m.unlink()
+    return note
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--plan", required=True)
@@ -2529,8 +2669,14 @@ def main(argv=None):
                          "checkpoint and the final readback save the project and verify the save")
     ap.add_argument("--force-production", dest="production", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--assume-lease", nargs="?", const=True, default=False, help=argparse.SUPPRESS)   # tests against a fake server only
+    ap.add_argument("--storage-verified", action="store_true",
+                    help="after a storage pause (exit 8, .film-editor/storage-pause.json): the operator has done the "
+                         "checks the pause message lists. Re-checks volume identity, every original media path and the "
+                         "portable manifest's sizes and hashes, then clears the pause; refused while anything differs")
     storage.add_override(ap)
     a = ap.parse_args(argv)
+    volumes = journal = progress = client = b = None
+    target = a.name
     try:
         if a.limiter_ceiling is not None:
             levels.db_to_limiter(a.limiter_ceiling)            # 0 .. -100 dB, else a usage error
@@ -2577,7 +2723,14 @@ def main(argv=None):
             input_paths.append(a.media_root)
         out = Path(a.report) if a.report else Path(a.plan).resolve().parent / f"build_{target.replace(' ', '_')}.json"
         journal_file = journal_path(a.project, target)
+        pauses = [m for m in storage_pause_files(a.project) if m.is_file()]
+        if pauses and not a.storage_verified:
+            raise BuildError(f"a storage pause is recorded for this production ({', '.join(map(str, pauses))}): "
+                             "nothing was sent to Premiere. " + STORAGE_CHECKS, 2)
         volumes = production_storage.MountedStorage(a.project, [a.plan, out, journal_file, *input_paths])
+        if pauses:
+            note = verify_storage_pause(a.project, input_paths, pauses)
+            print(f"native_build: storage verified ({note}); the storage pause is cleared", file=sys.stderr)
         generation = a.generation if a.generation is not None else read_generation(a.project)
         if a.assume_lease:
             lease = assumed_lease(a.assume_lease)
@@ -2630,12 +2783,24 @@ def main(argv=None):
             return host_memory.EXIT_PAUSED
         return 6 if report["readback_problems"] else 0
     except production_storage.Unavailable as e:
-        print(f"native_build: paused (storage unavailable): {e}. Reconnect and verify the original volumes, then "
-              "inspect the open project's media and reconcile with --resume. Treat any pending request as unconfirmed.",
+        if client is None or not client.sent_calls:
+            print("native_build: " + STORAGE_STARTUP.format(why=e), file=sys.stderr)
+            return 2
+        intact, marker, problems = record_storage_pause(a.project, target, volumes, journal, progress, str(e),
+                                                       ops=getattr(b, "ops", 0))
+        where = (f"recorded in the production ({marker}), with a journal record" if intact and marker else
+                 f"the production directory is not reachable as it was at start, so nothing was written into it; "
+                 f"pause recorded at {marker}" if marker else "the pause could not be recorded anywhere")
+        print(f"native_build: paused (storage unavailable): {e}. The application was left open and the last verified "
+              f"save was not touched; nothing more was sent. A request already sent may still have applied: treat "
+              f"any pending request as unconfirmed. Pause {where}"
+              + (f" (problems: {'; '.join(problems)})" if problems else "") + ". " + STORAGE_CHECKS,
               file=sys.stderr)
         return host_memory.EXIT_PAUSED
     except production_storage.RootsError as e:
-        print(f"native_build: {e}", file=sys.stderr)
+        print(f"native_build: {e}. Nothing was sent to Premiere. Fix that file (validate it with "
+              "`production_roots.py list`; assets/templates/storage-roots.example.json shows the format) or move it "
+              "aside to use the storage policy's roots, then run again.", file=sys.stderr)
         return 1
     except (BuildError, prc.ClientError) as e:
         print(f"native_build: {e}", file=sys.stderr)

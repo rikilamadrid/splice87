@@ -38,4 +38,7 @@ clients wait for `get_status` (`premiere_client.py --wait`, default 45 s) instea
   reporters, or an unrelated project the director must close.
 
 Recovery: a disconnected connector is the normal state between client processes; the agent reconnects on its own.
+After a production drive disconnects and remounts, reopen only through `quit` then `ensure`, after the director has
+pressed Cancel in any Link Media dialog (never Locate, never save while it is open): the full procedure is
+[Resume after an unexpected disconnect](storage.md#resume-after-an-unexpected-disconnect).
 A stale lease holder is reported by `session.py status` (`stale`), and `claim` takes over a dead holder's lease.

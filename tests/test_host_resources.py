@@ -261,6 +261,11 @@ class Durability(tb.Base):
         self.assertEqual(list(self.project.iterdir()), [])
         self.assertFalse(list(self.tmp.glob("build_*.json")))
 
+        # the directory at the production's path is not the production: nothing is written into it
+        self.assertIn("not reachable as it was at start", err)
+        marker = next((self.home / "storage-pauses").glob("*.json"))
+        self.assertTrue(json.loads(marker.read_text())["pending_without_receipt"])
+
         detached = self.project.with_name(self.project.name + ".detached")
         self.assertTrue((detached / "Sandbox.prproj").stat().st_size)
         self.project.rmdir()
@@ -271,6 +276,12 @@ class Durability(tb.Base):
         partial = self.timeline("Test v01")
         rc, out, err = self.prod("--resume")
         self.assertEqual(rc, 2, out + err)
+        self.assertIn("storage pause is recorded", err)
+        self.assertEqual(self.requests(), [], "a recorded pause refuses before anything is sent")
+        rc, out, err = self.prod("--resume", "--storage-verified")
+        self.assertEqual(rc, 2, out + err)
+        self.assertIn("storage verified", err)
+        self.assertFalse(marker.exists())
         self.assertIn("has no connector receipt", err)
         self.assertFalse([call for call in self.mutations() if call["name"] != "set_active_sequence"])
         self.assertEqual(self.timeline("Test v01"), partial)
@@ -568,6 +579,143 @@ class RequestOptimization(tb.Base):
             with self.assertRaises(tb.nb.BuildError):
                 b.call("get_sequences")                      # nothing more is sent once halted
 
+
+
+class StorageVolumes(Durability):
+    """native_build in this process with a simulated mount table: a fake volumes folder (SPLICE87_VOLUMES_DIR) holds
+    a 'drive' whose mount state and UUID the test controls. The connector is the fake server, a child process."""
+
+    def setUp(self):
+        super().setUp()
+        self.vols = self.tmp / "Volumes"
+        self.vol = self.vols / "Source SSD"
+        self.media = self.vol / "media"
+        self.media.mkdir(parents=True)
+        for n in ("g1.png", "g2.png", "g3.png", "g4.png"):
+            (self.media / n).write_bytes(tb.PNG)
+        self.plan = self.write_plan("vplan.json")
+        self.uuid_answers = None                  # None: always "uuid-1"; else a list consumed per identity read
+
+    def identity(self, probe, path):
+        if self.uuid_answers:
+            return {"mount_point": str(self.vol), "volume_uuid": self.uuid_answers.pop(0)}
+        return {"mount_point": str(self.vol), "volume_uuid": "uuid-1"}
+
+    def inproc(self, *extra, name="Test v01", **env):
+        import contextlib
+        import io
+        from unittest import mock
+        PR = tb.nb.production_storage
+        self.runs += 1
+        self.last_log = self.tmp / f"requests{self.runs}.jsonl"
+        ismount = os.path.ismount
+        environ = {**self.env, "FAKE_LOG": str(self.last_log), "SPLICE87_VOLUMES_DIR": str(self.vols), **env}
+        out, err = io.StringIO(), io.StringIO()
+        test = self
+        with mock.patch.dict(os.environ, environ, clear=True), \
+                mock.patch.object(PR.os.path, "ismount", side_effect=lambda p: Path(p) == self.vol or ismount(p)), \
+                mock.patch.object(PR.Probe, "volume_info", lambda probe, path: {}), \
+                mock.patch.object(PR.Probe, "is_internal", lambda probe, path: Path(path) != self.vol), \
+                mock.patch.object(PR.Probe, "identity", lambda probe, path: test.identity(probe, path)), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = tb.nb.main(["--plan", str(self.plan), "--name", name, "--project", str(self.project),
+                             "--expect-project", "Sandbox.prproj", "--timeout", "20", "--assume-lease",
+                             "--force-production", *extra])
+        return rc, out.getvalue(), err.getvalue()
+
+    def progress(self):
+        return json.loads((self.project / ".film-editor" / "builds" / "Test v01.progress.json").read_text())
+
+    def test_source_volume_lost_production_intact_pause_refuse_verify_resume(self):
+        rc, out, err = self.inproc(FAKE_DETACH_PROJECT_ON="get_track_info", FAKE_DETACH_PATH=str(self.vol))
+        self.assertEqual(rc, 8, out + err)
+        self.assertIn("paused (storage unavailable)", err)
+        self.assertIn("recorded in the production", err)
+        self.assertIn("Never press Locate", err)
+        self.assertEqual(self.requests()[-1]["name"], "get_track_info", "nothing was sent after the loss")
+        names = [r["name"] for r in self.requests()]
+        self.assertIn("save_project", names, "the earlier verified save stands")
+        self.assertLess(names.index("save_project"), names.index("get_track_info"),
+                        "no save after the loss: the last verified save stays the recovery point")
+        marker = self.project / ".film-editor" / "storage-pause.json"
+        self.assertEqual(json.loads(marker.read_text())["sequence"], "Test v01")
+        self.assertEqual(self.journal("Test v01")[-1]["ev"], "storage-pause")
+        self.assertEqual(self.progress()["phase"], "paused-storage")
+        self.assertTrue(self.progress()["last_verified_save"])
+        self.assertGreater(self.progress()["operations"], 0)
+        self.assertTrue(self.cps()[-1]["saved"])
+
+        # the drive comes back at its path
+        self.vol.rmdir()
+        self.vol.with_name(self.vol.name + ".detached").rename(self.vol)
+        rc, out, err = self.inproc("--resume")
+        self.assertEqual(rc, 2, out + err)
+        self.assertIn("storage pause is recorded", err)
+        for must in ("Cancel", "Never press Locate", "never relink by file name alone", "app_lifecycle.py quit",
+                     "--storage-verified", "production_roots.py list"):
+            self.assertIn(must, err)
+        self.assertEqual(self.requests(), [])
+        self.assertTrue(marker.exists())
+
+        (self.media / "g2.png").unlink()                           # a file that did not come back
+        rc, out, err = self.inproc("--resume", "--storage-verified")
+        self.assertEqual(rc, 2, out + err)
+        self.assertIn("g2.png: missing at its original path", err)
+        self.assertTrue(marker.exists())
+        self.assertEqual(self.requests(), [])
+
+        (self.media / "g2.png").write_bytes(tb.PNG)
+        rc, out, err = self.inproc("--resume", "--storage-verified")
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("storage verified", err)
+        self.assertFalse(marker.exists())
+        self.assertTrue(list((self.project / ".film-editor").glob("storage-pause.*.verified.json")))
+        self.assertEqual(sum(c[0] == "g1.png" for c in self.timeline("Test v01")), 1)
+
+    def test_a_manifest_mismatch_keeps_the_pause(self):
+        rc, out, err = self.inproc(FAKE_DETACH_PROJECT_ON="get_track_info", FAKE_DETACH_PATH=str(self.vol))
+        self.assertEqual(rc, 8, out + err)
+        self.vol.rmdir()
+        self.vol.with_name(self.vol.name + ".detached").rename(self.vol)
+        rel = os.path.relpath(self.media / "g1.png", self.project)
+        (self.project / ".film-editor" / "portable-manifest.json").write_text(json.dumps(
+            {"root": str(self.project), "files": [{"path": rel, "bytes": len(tb.PNG), "sha256": "0" * 64}]}))
+        rc, out, err = self.inproc("--resume", "--storage-verified")
+        self.assertEqual(rc, 2, out + err)
+        self.assertIn("SHA-256 differs from the portable manifest", err)
+        self.assertTrue((self.project / ".film-editor" / "storage-pause.json").exists())
+
+    def test_a_different_drive_at_the_same_path_stops_before_the_save(self):
+        self.uuid_answers = ["uuid-1"] + ["uuid-2"] * 50      # verified at start, then another drive answers
+        rc, out, err = self.inproc()
+        self.assertEqual(rc, 8, out + err)
+        self.assertIn("UUID is now uuid-2, not uuid-1", err)
+        self.assertNotIn("save_project", [r["name"] for r in self.requests()],
+                         "the forced re-read before save_project stopped it")
+        self.assertTrue((self.project / ".film-editor" / "storage-pause.json").exists())
+
+    def test_a_startup_refusal_is_not_a_pause(self):
+        self.vol.rename(self.vols / "elsewhere")
+        (self.vol / "media").mkdir(parents=True)                  # a stray folder where the drive was
+        (self.vols / "elsewhere").rename(self.tmp / "drive-offline")
+        ismount_vol = self.vol
+        self.vol = self.tmp / "nothing-mounted"                   # the simulated mount table no longer has it
+        rc, out, err = self.inproc()
+        self.vol = ismount_vol
+        self.assertEqual(rc, 2, out + err)
+        self.assertIn("storage refused before any Premiere request was sent", err)
+        self.assertIn("not a mount point", err)
+        self.assertNotIn("paused", err)
+        self.assertEqual(self.requests(), [])
+        self.assertFalse((self.project / ".film-editor" / "storage-pause.json").exists())
+
+    def test_a_malformed_roots_file_fails_with_an_actionable_message(self):
+        (self.home / "storage-roots.json").write_text("{not json")
+        rc, out, err = self.inproc()
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("Nothing was sent to Premiere", err)
+        self.assertIn("production_roots.py list", err)
+        self.assertEqual(self.requests(), [])
 
 if __name__ == "__main__":
     unittest.main()
