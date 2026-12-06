@@ -99,7 +99,7 @@ Conventions:
 - **"Find something better" goes back to the original archive**, not only to the selects already made. Run it in six steps:
   1. Record the note and anything it rejects (`intent.py add`).
   2. Read the coverage (`archive_coverage.py report CATALOG --project ROOT`): what share of the library has been looked at, what is not local, and what was used in the last recorded version.
-  3. Rediscover (`archive_coverage.py rediscover CATALOG --project ROOT --want "<the note in plain words>"`). It returns unused selects and matching notes first, then the longest unexplored stretches. Rejected sources and ranges never come back.
+  3. Rediscover (`archive_coverage.py rediscover CATALOG --project ROOT --want "<the note in plain words>"`). Inspect the listed unexplored original ranges first when the director asks for stronger material. Prior use is checked by source range across recorded versions. Review unused selects and matching notes separately. Excluded ranges are withheld while safe neighboring ranges remain available.
   4. Look at the stretches it points to (`visual_search.py query`, deep sheets, transcripts) and index what was never indexed.
   5. Propose the new material with its evidence (where it is, what it shows, why it answers the note). Say plainly when the archive has nothing better.
   6. After the revision, record the version's uses (`archive_coverage.py record ... --version vNN`), so the next report is true.

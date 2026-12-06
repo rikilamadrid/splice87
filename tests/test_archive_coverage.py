@@ -1,5 +1,6 @@
 """Archive coverage: what the film has looked at, used and rejected, and where better material may still be."""
 
+import hashlib
 import io
 import json
 import shutil
@@ -80,6 +81,71 @@ class Coverage(unittest.TestCase):
         code, out = run(ac.main, "rediscover", str(self.cat), "--project", str(self.root), "--want", "sunset boat",
                         "--json")
         self.assertEqual(json.loads(out)["candidates"][0]["kind"], "noted")   # a note nobody selected yet
+
+    def test_rediscovery_preserves_unused_islands_and_tracks_exact_previous_ranges(self):
+        derived = self.root / "graphics" / "render.mov"
+        derived.parent.mkdir()
+        derived.write_bytes(b"generated composite")
+        with mc.db(self.cat) as con:
+            con.executemany("INSERT INTO usage(asset_id,sequence,version,t_in,t_out,rec_in) VALUES (?,?,?,?,?,?)",
+                            [("fs:a", "cut", "v01", 2, 4, 0), ("fs:b", "cut", "v02", 2, 4, 0)])
+            con.execute("INSERT INTO moments(asset_id,t_in,t_out,tier,title) VALUES ('fs:a',12,16,'A','kids react')")
+            con.execute("INSERT INTO assets(id,source,kind,original_filename,local_path,duration,fetch_state) "
+                        "VALUES ('fs:derived','fs','video','render.mov',?,100,'done')", (str(derived),))
+        self.assertEqual(intent.main(["add", "--project", str(self.root), "--kind", "exclusion", "--hard",
+                                      "--text", "skip the interruption", "--media", str(self.media / "beach.mov"),
+                                      "--range", "30-40"]), 0)
+        code, out = run(ac.main, "rediscover", str(self.cat), "--project", str(self.root), "--want", "kids",
+                        "--json")
+        self.assertEqual(code, 0, out)
+        rep = json.loads(out)
+        self.assertEqual([(c["range"], c["used"]) for c in rep["candidates"] if c["kind"] == "candidate"],
+                         [([12.0, 16.0], False), ([2.0, 8.0], True)])
+        self.assertEqual({tuple(u["range"]) for u in rep["unexplored"] if u["asset"] == "fs:a"},
+                         {(20.0, 30.0), (40.0, 60.0)})
+        self.assertFalse(any(u["asset"] == "fs:derived" for u in rep["unexplored"]))
+        self.assertIn("unexplored original ranges first", rep["next"][0])
+
+    def test_registered_derivative_and_renamed_copy_are_never_suggested(self):
+        derived = self.media / "ordinary_filename.mov"
+        moved = self.media / "renamed_copy.mov"
+        derived.write_bytes(b"registered derivative")
+        shutil.copyfile(derived, moved)
+        self.assertEqual(intent.main(["lineage", "--project", str(self.root), "--derived", str(derived),
+                                      "--source", str(self.media / "beach.mov")]), 0)
+        with mc.db(self.cat) as con:
+            for n, file in enumerate((derived, moved)):
+                con.execute("INSERT INTO assets(id,source,kind,original_filename,local_path,duration,filesize,fetch_state) "
+                            "VALUES (?, 'fs','video',?,?,100,?,'done')",
+                            (f"fs:derived{n}", file.name, str(file), file.stat().st_size))
+        code, out = run(ac.main, "rediscover", str(self.cat), "--project", str(self.root), "--json")
+        self.assertEqual(code, 0, out)
+        self.assertFalse(any(u["asset"].startswith("fs:derived") for u in json.loads(out)["unexplored"]))
+
+    def test_current_bytes_win_over_stale_catalogue_identity(self):
+        path = self.media / "market.mov"
+        original = path.read_bytes()
+        rejected = self.root / "rejected.mov"
+        rejected.write_bytes(b"x" * len(original))
+        self.assertEqual(intent.main(["add", "--project", str(self.root), "--kind", "exclusion", "--hard",
+                                      "--text", "reject replacement", "--media", str(rejected)]), 0)
+        with mc.db(self.cat) as con:
+            con.execute("ALTER TABLE assets ADD COLUMN sha256 TEXT")
+            con.execute("UPDATE assets SET sha256=? WHERE id='fs:b'", (hashlib.sha256(original).hexdigest(),))
+        path.write_bytes(rejected.read_bytes())
+        code, out = run(ac.main, "rediscover", str(self.cat), "--project", str(self.root), "--json")
+        self.assertEqual(code, 0, out)
+        rep = json.loads(out)
+        self.assertFalse(any(u["asset"] == "fs:b" for u in rep["unexplored"]))
+        self.assertFalse(any(u["asset"] == "fs:b" for u in rep["candidates"]))
+
+    def test_unexplored_bounds_keep_subframe_precision(self):
+        with mc.db(self.cat) as con:
+            con.execute("UPDATE visual SET t1=25.004 WHERE asset_id='fs:a'")
+            con.execute("INSERT INTO visual(asset_id,t0,t1,note) VALUES ('fs:a',30.006,60,'later')")
+        code, out = run(ac.main, "rediscover", str(self.cat), "--project", str(self.root))
+        self.assertEqual(code, 0, out)
+        self.assertIn("25.004-30.006 s", out)
 
     def test_meaningful_camera_sound_is_heard_or_its_silence_explained(self):
         con = ac.open_catalog(self.cat)

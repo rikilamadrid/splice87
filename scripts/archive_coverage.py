@@ -54,12 +54,34 @@ def merge(ranges):
 def gaps(covered, duration, min_len=2.0):
     out, t = [], 0.0
     for a, b in covered:
-        if a - t >= min_len:
-            out.append([round(t, 2), round(min(a, duration), 2)])
+        end = min(a, duration)
+        if end - t >= min_len:
+            out.append([t, end])
         t = max(t, b)
+        if t >= duration:
+            break
     if duration - t >= min_len:
-        out.append([round(t, 2), round(duration, 2)])
+        out.append([t, duration])
     return out
+
+
+def overlaps(start, end, bounds):
+    return any(a < end and start < b for a, b in bounds)
+
+
+def available_spans(span, blocked, min_len=2.0):
+    """Keep the useful parts of a gap on either side of blocked source ranges."""
+    start, end = span
+    available = []
+    for a, b in merge(blocked):
+        if b <= start or a >= end:
+            continue
+        if a - start >= min_len:
+            available.append([start, a])
+        start = b
+    if end - start >= min_len:
+        available.append([start, end])
+    return available
 
 
 def open_catalog(path):
@@ -85,36 +107,29 @@ class Matcher:
                     except OSError:
                         pass
 
-    def sha_of(self, aid, path, size):
-        row = self.con.execute("SELECT sha256 FROM assets WHERE id=?", (aid,)).fetchone()
-        if row and row[0]:
-            return row[0]
-        ident = self.hashes.identity(path) if path else None
-        if ident and ident["size"] == size:
-            self.con.execute("UPDATE assets SET sha256=? WHERE id=?", (ident["sha256"], aid))
-            return ident["sha256"]
-        return None
-
     def by_identity(self, sha, size):
-        """Assets with this size whose full SHA-256 matches (hashing only same-size local files)."""
+        """Hash current same-size files through the shared stat-keyed cache."""
         out = []
-        rows = self.con.execute("SELECT id, local_path, filesize, resource_size FROM assets WHERE "
-                                "coalesce(resource_size, filesize)=? OR filesize=?", (size, size)) if size is not None \
-            else self.con.execute("SELECT id, local_path, filesize, resource_size FROM assets")   # no size: hash all
-        for aid, lp, fs, rs in rows:
-            if lp and Path(lp).is_file() and self.sha_of(aid, lp, Path(lp).stat().st_size) == sha:
+        for aid, path in self.con.execute("SELECT id, local_path FROM assets WHERE local_path IS NOT NULL"):
+            try:
+                if size is not None and Path(path).stat().st_size != size:
+                    continue
+            except OSError:
+                continue
+            ident = self.hashes.identity(path)
+            if ident and ident["sha256"] == sha:
+                self.con.execute("UPDATE assets SET sha256=? WHERE id=?", (ident["sha256"], aid))
                 out.append(aid)
         return out
 
-    def asset_for(self, path, sha=None):
+    def asset_for(self, path):
         try:
             hit = self.by_path.get(str(Path(path).resolve()))
         except OSError:
             hit = None
         if hit:
             return hit
-        ident = {"sha256": sha, "size": Path(path).stat().st_size} if sha and Path(path).is_file() else \
-            self.hashes.identity(path)
+        ident = self.hashes.identity(path)
         if not ident:
             return None
         found = self.by_identity(ident["sha256"], ident["size"])
@@ -151,7 +166,7 @@ def cmd_record(a):
     con.execute("DELETE FROM usage WHERE sequence=? AND version=?", (sequence, a.version))
     matched, outside = 0, []
     for u in uses:
-        aid = matcher.asset_for(u["path"], u.get("sha256")) if Path(u["path"]).exists() else None
+        aid = matcher.asset_for(u["path"]) if Path(u["path"]).exists() else None
         if not aid:
             outside.append(Path(u["path"]).name)
             continue
@@ -185,25 +200,52 @@ def coverage(con, root=None):
                 "v.asset_id=assets.id) OR EXISTS(SELECT 1 FROM segments s WHERE s.asset_id=assets.id) OR "
                 "(labels IS NOT NULL AND labels!=''))")[0][0]
     used_ids = {r[0] for r in q("SELECT DISTINCT asset_id FROM usage WHERE version=?", version)} if version else set()
-    cand = q("SELECT asset_id, t_in, t_out, tier, title FROM moments")
+    used_ranges = {}
+    for aid, t0, t1 in q("SELECT asset_id, t_in, t_out FROM usage"):
+        used_ranges.setdefault(aid, []).append((t0, t1))
+    used_ranges = {aid: merge(bounds) for aid, bounds in used_ranges.items()}
+    cand = q("SELECT asset_id, t_in, t_out, tier, title FROM moments WHERE t_out > t_in")
     per_asset, total, explored = [], 0.0, 0.0
-    for aid, dur, name, fetched in q("SELECT id, duration, original_filename, (fetch_state='done' OR "
-                                     "coalesce(local_path,'')!='') FROM assets WHERE kind='video'"):
+    derived_files = {}
+    lineage = intent.harvest_lineage(Path(root), hashes, derived_files) if hashes else {}
+    sizes = {size for size in derived_files.values() if size is not None}
+    missing_legacy_size = False
+    for path, size in derived_files.items():
+        if size is None:
+            try:
+                sizes.add(path.stat().st_size)
+            except OSError:
+                missing_legacy_size = True
+    for aid, dur, name, path, digest, eligible in q(
+            "SELECT id, duration, original_filename, local_path, sha256, "
+            "(privacy='ok' AND coalesce(in_window,1)=1 AND excluded IS NULL) FROM assets WHERE kind='video'"):
         cov = merge(q(EXPLORED_SQL, aid, aid, aid, aid))
         seen = sum(b - a for a, b in cov)
         if dur:
             total += dur
             explored += min(seen, dur)
-        per_asset.append({"id": aid, "name": name, "duration": dur, "local": bool(fetched),
+        local_file = Path(path).resolve() if path else None
+        try:
+            size = local_file.stat().st_size if local_file and local_file.is_file() else None
+        except OSError:
+            size = None
+        local = size is not None
+        derived = bool(local_file in derived_files or (path and intent.looks_derived(path)))
+        if not derived and local and hashes and (size in sizes or digest in lineage):
+            identity = hashes.identity(local_file)
+            derived = bool(identity and identity["sha256"] in lineage)
+        per_asset.append({"id": aid, "name": name, "duration": dur, "local": local,
+                          "derived": derived, "eligible": bool(eligible), "previous_use_ranges": used_ranges.get(aid, []),
                           "explored_s": round(min(seen, dur or seen), 1),
                           "unexplored": gaps(cov, dur) if dur else [], "used": aid in used_ids,
                           "rejected": rej.get(aid, [])})
-    derived = 0
-    if root:
-        derived = len(intent.harvest_lineage(Path(root), hashes))
+    if hashes:
         hashes.save()
     con.commit()
-    unused_candidates = [c for c in cand if c[0] not in used_ids and c[0] not in rej]
+    originals = {row["id"] for row in per_asset if row["eligible"] and row["local"] and not row["derived"]}
+    unused_candidates = [c for c in cand if c[0] in originals and not overlaps(c[1], c[2], used_ranges.get(c[0], []))
+                         and not any(r["range"] is None or overlaps(c[1], c[2], [r["range"]])
+                                     for r in rej.get(c[0], []))]
     return {
         "library": [{"kind": k, "assets": n, "minutes": m} for k, n, m in library],
         "local": local,
@@ -213,14 +255,16 @@ def coverage(con, root=None):
         "explored_share": round(explored / total, 3) if total else None,
         "candidates": len(cand), "candidates_unused": len(unused_candidates),
         "used_version": version, "used_assets": len(used_ids),
-        "rejected_assets": len(rej), "derived_with_lineage": derived,
-        "never_explored": [x["name"] for x in per_asset if x["explored_s"] == 0 and x["local"]][:20],
+        "rejected_assets": len(rej), "derived_with_lineage": len(lineage),
+        "never_explored": [x["name"] for x in per_asset if x["explored_s"] == 0 and x["id"] in originals][:20],
         "not_local": sum(1 for x in per_asset if not x["local"]),
         "assets": per_asset,
         "limits": ["explored means someone or something looked at those seconds, not that they are unsuitable",
                    "assets that are not local cannot be explored until fetched (media_catalog.py fetch)",
                    "rejections are matched by size + SHA-256 only for local copies; others are unknown"]
-        + ([] if root else ["no --project: the director's rejections and derived lineage are not included"]),
+        + ([] if root else ["no --project: the director's rejections and derived lineage are not included"])
+        + (["some moved derivatives may remain unknown because a legacy lineage entry has no available size"]
+           if missing_legacy_size else []),
     }
 
 
@@ -248,12 +292,15 @@ def _words(text):
 
 
 def cmd_rediscover(a):
-    """Better material for a request: unused candidates first, then unexplored stretches, never rejected ranges."""
+    """Prioritize unexplored original ranges and offer unused selects separately."""
     con = open_catalog(a.catalog)
     rep = coverage(con, a.project)
     words = _words(a.want)
     rej = {x["id"]: x["rejected"] for x in rep["assets"] if x["rejected"]}
-    used = {x["id"] for x in rep["assets"] if x["used"]}
+    originals = {x["id"]: x for x in rep["assets"] if x["eligible"] and x["local"] and not x["derived"]}
+
+    def used(aid, start, end):
+        return overlaps(start, end, originals[aid]["previous_use_ranges"])
 
     def blocked(aid, t0, t1):
         for r in rej.get(aid, []):
@@ -269,7 +316,9 @@ def cmd_rediscover(a):
     tier_rank = {"A": 3, "B": 2, "C": 1}
     found, skipped = [], []
     for aid, t0, t1, tier, title, why, cats in con.execute(
-            "SELECT asset_id, t_in, t_out, tier, title, why, categories FROM moments"):
+            "SELECT asset_id, t_in, t_out, tier, title, why, categories FROM moments WHERE t_out > t_in"):
+        if aid not in originals:
+            continue
         notes = " ".join(n for (n,) in con.execute(
             "SELECT note FROM visual WHERE asset_id=? AND t1>? AND t0<?", (aid, t0, t1)) if n)
         speech = " ".join(t for (t,) in con.execute(
@@ -281,33 +330,36 @@ def cmd_rediscover(a):
         if hit:
             skipped.append({"asset": aid, "range": [t0, t1], "excluded_by": hit})
             continue
+        already_used = used(aid, t0, t1)
         found.append({"kind": "candidate", "asset": aid, "range": [t0, t1], "title": title, "tier": tier,
-                      "used": aid in used, "match": s,
-                      "why": "an editorial select" + (" already in the cut" if aid in used else " not yet used")})
+                      "used": already_used, "match": s,
+                      "why": "an editorial select" + (" used in an earlier cut" if already_used else " not yet used")})
     if words:
-        for aid, t0, t1, note in con.execute("SELECT asset_id, t0, t1, note FROM visual"):
-            if score(note) and not blocked(aid, t0, t1) and not any(
+        for aid, t0, t1, note in con.execute("SELECT asset_id, t0, t1, note FROM visual WHERE t1 > t0"):
+            if aid in originals and score(note) and not blocked(aid, t0, t1) and not any(
                     f["asset"] == aid and f["range"][0] < t1 and t0 < f["range"][1] for f in found):
                 found.append({"kind": "noted", "asset": aid, "range": [t0, t1], "title": (note or "")[:80],
-                              "tier": None, "used": aid in used, "match": score(note),
+                              "tier": None, "used": used(aid, t0, t1), "match": score(note),
                               "why": "a visual note matches, never selected"})
     unexplored = []
-    for x in rep["assets"]:
-        if not x["local"]:
+    for x in originals.values():
+        rejections = [r["range"] for r in rej.get(x["id"], [])]
+        if None in rejections:
             continue
-        for g in x["unexplored"]:
-            if not blocked(x["id"], *g):
-                unexplored.append({"kind": "unexplored", "asset": x["id"], "name": x["name"], "range": g,
-                                   "why": "nobody has looked at these seconds"})
+        for gap in x["unexplored"]:
+            for span in available_spans(gap, rejections):
+                unexplored.append({"kind": "unexplored", "asset": x["id"], "name": x["name"], "range": span,
+                                   "why": "no analysis or prior cut covers these seconds"})
     unexplored.sort(key=lambda u: u["range"][1] - u["range"][0], reverse=True)
     found.sort(key=lambda f: (f["used"], -f["match"], -tier_rank.get(f["tier"] or "", 0)))
     out = {"want": a.want, "candidates": found[:a.top], "unexplored": unexplored[:a.top], "skipped_rejected": skipped,
            "coverage": {k: rep[k] for k in ("explored_minutes", "video_minutes", "explored_share", "not_local")},
-           "next": ["look at the candidates (deep_sheets.py / a contact sheet) before proposing them",
-                    "search the unexplored stretches: visual_search.py query \"" + (a.want or "<what the director asked>")
-                    + "\" --frames, then index what is not yet indexed",
-                    "record what the director picks or rejects with intent.py, and the new version with "
-                    "archive_coverage.py record"]}
+           "limits": rep["limits"],
+           "next": (["inspect the listed unexplored original ranges first and record observations in the catalogue"]
+                    if unexplored else ["no unexplored local original ranges match the coverage and exclusion rules"])
+                   + ["review unused candidates and notes separately",
+                      "record what the director selects or excludes and record the next version with archive_coverage.py record"]}
+
     mc.log_run(con, "coverage.rediscover", json.dumps({"want": a.want, "found": len(found), "unexplored": len(unexplored)}))
     con.commit()
     if a.json:
@@ -315,10 +367,10 @@ def cmd_rediscover(a):
         return 0
     print(f"rediscover {a.want!r}: {len(found)} candidate(s), {len(unexplored)} unexplored stretch(es), "
           f"{len(skipped)} rejected range(s) left out")
-    for f in out["candidates"]:
-        print(f"  {f['kind']:10} {f['asset']} {f['range'][0]:.1f}-{f['range'][1]:.1f} s  {f['title'] or ''}  ({f['why']})")
     for u in out["unexplored"]:
-        print(f"  unexplored {u['name'] or u['asset']} {u['range'][0]:.1f}-{u['range'][1]:.1f} s")
+        print(f"  unexplored {u['name'] or u['asset']} {u['range'][0]}-{u['range'][1]} s")
+    for f in out["candidates"]:
+        print(f"  {f['kind']:10} {f['asset']} {f['range'][0]}-{f['range'][1]} s  {f['title'] or ''}  ({f['why']})")
     for n in out["next"]:
         print(f"  next: {n}")
     return 0
@@ -356,7 +408,7 @@ def cmd_sound(a):
     for u in uses:
         if u["lane"] not in ("video", "clips") or u.get("kind") in ("image", "photo", "still"):
             continue
-        aid = matcher.asset_for(u["path"], u.get("sha256")) if Path(u["path"]).exists() else None
+        aid = matcher.asset_for(u["path"]) if Path(u["path"]).exists() else None
         if a.plan:
             raw = decisions.get(u["item"])
             use = intent._audio_use(raw)

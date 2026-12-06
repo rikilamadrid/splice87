@@ -308,7 +308,9 @@ def cmd_lineage(a):
     entry = {"sha256": s["sha256"], "size": s["size"], "path": str(Path(a.source).resolve())}
     if a.range:
         entry["range"] = _parse_range(a.range)
-    data["derived"].setdefault(d["sha256"], {"path": str(Path(a.derived).resolve()), "sources": []})["sources"].append(entry)
+    record = data["derived"].setdefault(d["sha256"], {"path": str(Path(a.derived).resolve()), "sources": []})
+    record["size"] = d["size"]
+    record["sources"].append(entry)
     _jsave(path, data)
     print(f"{Path(a.derived).name} contains {Path(a.source).name}" + (f" {a.range} s" if a.range else ""))
     return 0
@@ -323,11 +325,13 @@ def _lineage_path(src, manifest_dir, root):
     return next(iter(candidates)) if len(candidates) == 1 else None
 
 
-def harvest_lineage(root, hashes):
+def harvest_lineage(root, hashes, derived_files=None):
     """Use only the render named by Motion Kit's manifest and explicit lineage records."""
     out = {}
     for sha, rec in _jload(meta_dir(root) / "lineage.json", {"derived": {}})["derived"].items():
         out.setdefault(sha, []).extend(rec["sources"])
+        if derived_files is not None and rec.get("path"):
+            derived_files[Path(rec["path"]).resolve()] = rec.get("size")
     for man in Path(root).glob("graphics/**/manifest.json"):
         m = _jload(man, {})
         movie, assets = m.get("movie"), m.get("assets")
@@ -339,6 +343,8 @@ def harvest_lineage(root, hashes):
         got = hashes.identity(render)
         if not got:
             continue
+        if derived_files is not None:
+            derived_files[render] = got["size"]
         sources = out.setdefault(got["sha256"], [])
         bound = m.get("movie_sha256") == got["sha256"]
         if not bound:
