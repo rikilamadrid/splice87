@@ -144,6 +144,9 @@ class AudioMaster(unittest.TestCase):
         self.assertGreaterEqual(len(rec["rounds"]), 3)
         self.assertLess(rec["limiter"]["limit_dbtp"], rec["rounds"][0]["limiter_at_dbtp"])
         self.assertEqual(rec["limiter"]["limit_dbtp"], rec["rounds"][-1]["limiter_at_dbtp"])
+        baseline = rec["before"]["loudness"]["integrated_lufs"] + rec["rounds"][-1]["gain_db"]
+        self.assertEqual(rec["limiter"]["integrated_vs_gain_only_lu"],
+                         round(rec["after"]["loudness"]["integrated_lufs"] - baseline, 2))
         self.assertLessEqual(measure(out)["loudness"]["true_peak_dbtp"], -2.0)
         self.assertTrue(rec["checks"]["video_bit_exact"])
 

@@ -399,10 +399,10 @@ def master(src, out, destination=None, target=None, tp=None, tol=0.5, bitrate="1
             raise Rejected(f"the limiter moved the loudness range by {checks['lra_change_lu']:+.1f} LU (tolerance "
                            f"{lra_tol:g}): go back to the mix")
         if lim_at is not None:
-            moved = round(la["integrated_lufs"] - (basis["integrated_lufs"] + wanted), 2)
+            moved = round(la["integrated_lufs"] - (basis["integrated_lufs"] + rec["parameters"]["gain_db"]), 2)
             rec["limiter"] = {"limit_dbtp": lim_at, "integrated_vs_gain_only_lu": moved,
                               "lra_change_lu": checks["lra_change_lu"],
-                              "note": "the limiter is reported, never hidden; it changes peaks, so listen to them"}
+                              "note": "comparison uses the measured input plus the actual encode gain, without a separate gain-only encode"}
         if lim_at is None and checks["lra_change_lu"] is not None and abs(checks["lra_change_lu"]) > lra_tol:
             rec["notes"].append(f"loudness range moved by {checks['lra_change_lu']:+.1f} LU under a static gain: "
                                 "check the measurement")
