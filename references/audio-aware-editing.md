@@ -54,6 +54,8 @@ Before inserting, moving or changing any sound, measure the context (`audio_qa.p
 - **Combined energy:** music, ambience, location sound and SFX building up together. Watch short-term rising over a whole passage and low-mid build-up, and remove a layer rather than lowering everything.
 - **When silence helps:** before a reveal, after a peak, at a time jump. Quiet means room tone or a decaying tail, never digital zero (the gate flags that).
 
+- **The camera's own sound is the memory.** Explore it before choosing music: transcripts (`transcribe.py`) and sound events (`media_catalog.py sound`) say where people speak, laugh, call out or sing, and where the place itself is heard. Each placed clip records what happened to its camera sound (`source_audio`: included, ducked, suppressed, replaced or removed, with a reason for the last three; the independent backends keep camera sound unless a decision says otherwise). `archive_coverage.py sound CATALOG --project ROOT --plan|--production ...` audits every placed clip: meaningful sound that is silent without a recorded reason fails, and a range that was never analysed is reported unknown, never quiet. When the director asks for the real sound (`intent.py add --kind sound --hard`), the cut must carry it. Never generate, imitate or "restore" a voice or a memory that is not in the recording.
+
 **An audio transition is designed, not placed at the visual cut.**
 
 ## 5. Transition engineering

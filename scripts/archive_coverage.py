@@ -9,6 +9,9 @@ director's requirements ledger (intent.py, in editing/brief.json). It keeps no s
                              --version vNN        what this version uses, in the catalogue's usage table
   archive_coverage.py report CATALOG [--project ROOT] [--json]
   archive_coverage.py rediscover CATALOG --project ROOT [--want "words"] [--top 12] [--json]
+  archive_coverage.py sound CATALOG --project ROOT (--plan PLAN.json | --production P.json [--sources DIR]) [--json]
+                             what happened to the camera sound of every placed clip, against what analysis found in
+                             it (speech from transcribe.py, laughter, voices and other events from sound analysis)
 
 States, per asset and per range of seconds:
   library     every asset the catalogue enumerated (local or not)
@@ -320,6 +323,102 @@ def cmd_rediscover(a):
     return 0
 
 
+MEANINGFUL = ("speech", "laugh", "giggl", "chuckl", "singing", "song", "shout", "cheer", "applause", "child", "baby",
+              "conversation", "whisper", "crying", "scream", "speak", "voice", "dog", "bird", "wave", "ocean",
+              "water", "bell", "engine", "music")
+
+
+def cmd_sound(a):
+    """Per placed clip: the source_audio decision against the meaningful sound analysis found in the used range.
+
+    Silence by default is not a decision: meaningful camera sound that is muted without a recorded reason fails
+    (exit 2). Nothing here listens: detections come from transcripts and sound-event analysis with confidences,
+    and a range nobody analysed is reported as unknown, never as quiet. Nothing is generated or replaced."""
+    con = open_catalog(a.catalog)
+    root = Path(a.project).resolve()
+    hashes = intent.Hashes(root)
+    matcher = Matcher(con, hashes)
+    import production_model as pm
+    if a.plan:
+        doc = json.loads(Path(a.plan).read_text())
+        uses = intent.uses_from_plan(doc, Path(a.plan).resolve().parent, a.media_root)
+        decisions = {}
+        for it in doc.get("video", []) + doc.get("audio", []):
+            decisions[it.get("id") or it.get("src")] = it.get("source_audio")
+    else:
+        doc = json.loads(Path(a.production).read_text())
+        uses = intent.uses_from_production(doc, Path(a.sources or Path(a.production).parent).resolve())
+        decisions = {c.get("id"): c for c in doc.get("clips", [])}
+        kinds = {m["id"]: m.get("kind") for m in doc.get("media", [])}
+    rows, failures = [], []
+    for u in uses:
+        if u["lane"] not in ("video", "clips") or u.get("kind") in ("image", "photo", "still"):
+            continue
+        aid = matcher.asset_for(u["path"], u.get("sha256")) if Path(u["path"]).exists() else None
+        if a.plan:
+            raw = decisions.get(u["item"])
+            use = intent._audio_use(raw)
+            reason = raw.get("reason") if isinstance(raw, dict) else None
+            heard = use in ("included", "ducked") if use else None
+        else:
+            el = decisions.get(u["item"]) or {}
+            sa = el.get("source_audio") if isinstance(el.get("source_audio"), dict) else {}
+            use, reason = sa.get("use"), sa.get("reason")
+            heard = pm.clip_sound(el, kinds.get(el.get("media"), "video"))
+            use = use or ("included" if heard else "suppressed")
+            if not sa and el.get("audio") is False:
+                use, reason = "suppressed", None
+        found, analysed = [], False
+        if aid:
+            t0, t1 = u["range"]
+            analysed = bool(con.execute("SELECT 1 FROM assets WHERE id=? AND (transcribe_state='done' OR EXISTS("
+                                        "SELECT 1 FROM segments WHERE asset_id=? AND kind='sound'))",
+                                        (aid, aid)).fetchone())
+            for kind, text, conf in con.execute(
+                    "SELECT kind, text, conf FROM segments WHERE asset_id=? AND t1>=? AND t0<=?", (aid, t0, t1)):
+                label = "speech" if kind == "speech" else (text or "")
+                if (kind == "speech" and (text or "").strip()) or any(m in label.lower() for m in MEANINGFUL):
+                    if conf is None or conf >= a.min_conf:
+                        found.append({"label": label if kind != "speech" else "speech: " + (text or "")[:60],
+                                      "confidence": conf})
+        row = {"item": u["item"], "asset": aid, "timeline": u["timeline"], "range": u["range"], "use": use,
+               "reason": reason, "detected": found[:6], "analysed": analysed}
+        if use is None:
+            row["status"] = "undecided" if found else ("unknown" if not analysed else "no-decision")
+            if found:
+                failures.append(f"{u['item']}: meaningful camera sound ({found[0]['label']}) with no source_audio decision")
+        elif not heard and found and not (reason or "").strip():
+            row["status"] = "silenced-without-reason"
+            failures.append(f"{u['item']}: {use} although analysis found {found[0]['label']}, and no reason is recorded")
+        elif not heard:
+            row["status"] = "silenced" + ("" if found else (" (nothing meaningful detected)" if analysed else
+                                                            " (never analysed)"))
+        else:
+            row["status"] = "heard" if analysed else "heard (never analysed)"
+        rows.append(row)
+    hashes.save()
+    con.commit()
+    out = {"clips": rows, "failures": failures,
+           "summary": {s: sum(1 for r in rows if r["status"].split(" ")[0] == s) for s in
+                       ("heard", "silenced", "silenced-without-reason", "undecided", "unknown", "no-decision")},
+           "limits": ["detections are automated analysis with confidences; nobody has listened",
+                      "a range that was never transcribed or sound-analysed is unknown, not quiet",
+                      "media outside the catalogue (graphics, music, renders) is not audited"]}
+    if a.json:
+        print(json.dumps(out, indent=1, ensure_ascii=False))
+    else:
+        print("camera sound: " + ", ".join(f"{n} {k}" for k, n in out["summary"].items() if n))
+        for r in rows:
+            det = "; ".join(d["label"] for d in r["detected"][:2])
+            print(f"  {r['item']} {r['timeline'][0]:.1f}-{r['timeline'][1]:.1f} s: {r['status']}"
+                  + (f" ({r['use']}: {r['reason']})" if r["reason"] else "") + (f" [found {det}]" if det else ""))
+        for f in failures:
+            print(f"FAIL: {f}")
+        for lim in out["limits"]:
+            print(f"  limit: {lim}")
+    return 2 if failures else 0
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -343,9 +442,19 @@ def main(argv=None):
     s.add_argument("--want", default="")
     s.add_argument("--top", type=int, default=12)
     s.add_argument("--json", action="store_true")
+    s = sub.add_parser("sound")
+    s.add_argument("catalog")
+    s.add_argument("--project", required=True)
+    g = s.add_mutually_exclusive_group(required=True)
+    g.add_argument("--plan")
+    g.add_argument("--production")
+    s.add_argument("--sources")
+    s.add_argument("--media-root")
+    s.add_argument("--min-conf", type=float, default=0.4)
+    s.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
     try:
-        return {"record": cmd_record, "report": cmd_report, "rediscover": cmd_rediscover}[a.cmd](a)
+        return {"record": cmd_record, "report": cmd_report, "rediscover": cmd_rediscover, "sound": cmd_sound}[a.cmd](a)
     except sqlite3.Error as e:
         sys.exit(f"catalogue error: {e}")
 

@@ -14,6 +14,7 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 - `native_build.py` refuses a plan that violates a hard requirement before any connector call; `independent_build.py check|build` refuses it by name; `delivery.py check` blocks a definitive delivery with a hard violation and asks for a `director_intent` block when the brief holds hard requirements.
 - Compliance levels (planned, implemented, readback-verified, render-verified, creatively reviewed, director-approved) in the creative review; the reviewer now receives the director's requirements.
 - `scripts/archive_coverage.py`: how much of the original library has been looked at, what is a candidate, used (recorded per version in the catalogue's usage table, matched by path or by size + SHA-256), rejected by the director, derived with lineage, and which seconds of each video nobody has looked at. `rediscover --want "..."` answers "find something better" from unused selects, matching notes and the longest unexplored stretches, never from rejected ranges. The stage-8 workflow runs it as six steps.
+- `archive_coverage.py sound`: every placed clip's camera-sound decision against what transcripts and sound-event analysis found in the used range. Meaningful sound (speech, laughter, voices, the place) that is silent without a recorded reason fails; never-analysed ranges are reported unknown.
 - Clips record what happened to their camera sound (`source_audio`: included, ducked, suppressed, replaced or removed, the last three with a reason) and who is in them (`people`).
 
 

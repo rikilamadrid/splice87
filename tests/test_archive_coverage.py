@@ -81,6 +81,31 @@ class Coverage(unittest.TestCase):
                         "--json")
         self.assertEqual(json.loads(out)["candidates"][0]["kind"], "noted")   # a note nobody selected yet
 
+    def test_meaningful_camera_sound_is_heard_or_its_silence_explained(self):
+        con = ac.open_catalog(self.cat)
+        con.execute("UPDATE assets SET transcribe_state='done' WHERE id='fs:b'")
+        con.execute("INSERT INTO segments(asset_id, t0, t1, kind, text, conf) VALUES ('fs:b', 11, 11, 'sound', 'Laughter', 0.8)")
+        con.commit()
+        plan = self.root / "editing" / "v04.json"
+
+        def audit(decision):
+            clip = {"id": "m1", "src": str(self.media / "market.mov"), "t0": 0, "t1": 4, "sourceIn": 10}
+            if decision is not None:
+                clip["source_audio"] = decision
+            plan.write_text(json.dumps({"video": [clip]}))
+            code, out = run(ac.main, "sound", str(self.cat), "--project", str(self.root), "--plan", str(plan), "--json")
+            return code, json.loads(out)["clips"][0]
+
+        code, row = audit(None)
+        self.assertEqual((code, row["status"]), (2, "undecided"))         # laughter, and nobody decided
+        code, row = audit({"use": "suppressed"})
+        self.assertEqual((code, row["status"]), (2, "silenced-without-reason"))
+        code, row = audit({"use": "replaced", "reason": "wind noise covers it"})
+        self.assertEqual(code, 0)
+        code, row = audit("included")
+        self.assertEqual((code, row["status"]), (0, "heard"))
+        self.assertEqual(row["detected"][0]["label"], "Laughter")
+
     def test_report_says_what_it_cannot_know(self):
         code, out = run(ac.main, "report", str(self.cat))
         self.assertEqual(code, 0)
