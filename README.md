@@ -26,7 +26,7 @@ SPLICE 87 is an open-source [Agent Skill](https://agentskills.io). Install it in
 
 You stay the director. SPLICE 87 proposes, explains each choice in terms of story and feeling, and waits for your approval before anything important. Your original media is never modified.
 
-It was formerly called **Film Editor**; `/film-editor` still works.
+It was formerly called **Film Editor**. Existing `/film-editor` links keep working. New installs can opt in with `./install.sh install --legacy`.
 
 ## Install
 
@@ -35,7 +35,7 @@ You need macOS, Python 3.11+, `ffmpeg`, and an Agent Skills client (Claude Code;
 ```sh
 git clone https://github.com/rikilamadrid/splice87.git
 cd splice87
-./install.sh            # links ~/.claude/skills/splice87 (and the legacy /film-editor) to this clone
+./install.sh            # links splice87 and the splice command alias
 ./install.sh status
 ```
 

@@ -388,16 +388,20 @@ def install_reinstall_uninstall_roundtrip():
         assert agents.is_symlink() and agents.resolve() == ROOT and (agents / "SKILL.md").is_file()
         assert claude.is_symlink() and claude.resolve() == ROOT
         assert (claude / "scripts" / "session.py").is_file()           # scripts resolve through the link
-        assert lagents.resolve() == COMPAT and lclaude.resolve() == COMPAT       # legacy /film-editor
-        assert (lclaude / ".." / ".." / "SKILL.md").resolve() != (lclaude / "SKILL.md").resolve()
+        assert not lagents.is_symlink() and not lclaude.is_symlink()
         rc, out = install(home)
         statuses = [line.split(maxsplit=1)[0] for line in out.splitlines() if line.strip()]
-        assert rc == 0 and statuses == ["ok"] * 6, out
+        assert rc == 0 and statuses == ["ok"] * 4, out
         alias = home / ".claude/skills/splice"
         assert alias.resolve() == ROOT / "compat" / "splice" and (home / ".agents/skills/splice").resolve() == alias.resolve()
+        rc, out = install(home, "--legacy")
+        assert rc == 0 and lagents.resolve() == lclaude.resolve() == COMPAT, out
         alt = home / ".claude-alt/skills"
         rc, out = install(home, "--claude-dir", home / ".claude-alt")
-        assert rc == 0 and (alt / "splice87").resolve() == ROOT and (alt / "film-editor").resolve() == COMPAT, out
+        assert rc == 0 and (alt / "splice87").resolve() == ROOT and not (alt / "film-editor").is_symlink(), out
+        assert lagents.resolve() == lclaude.resolve() == COMPAT, out
+        rc, out = install(home, "--legacy", "--claude-dir", home / ".claude-alt")
+        assert rc == 0 and (alt / "film-editor").resolve() == COMPAT, out
         rc, out = install(home, "status", "--claude-dir", home / ".claude-alt")
         assert "splice87" in out and "film-editor" in out, out
         rc, out = install(home, "uninstall", "--claude-dir", home / ".claude", "--claude-dir", home / ".claude-alt")
@@ -431,6 +435,18 @@ def install_migrates_an_old_style_install():
         assert (home / ".agents/skills/splice87").resolve() == ROOT and (home / ".claude/skills/splice87").resolve() == ROOT
         rc, out = install(home)
         assert rc == 0 and "migrated" not in out and "linked" not in out, out        # idempotent afterwards
+
+
+@case
+def install_keeps_claude_only_legacy_without_adding_a_shared_alias():
+    with tempfile.TemporaryDirectory() as t:
+        home = Path(t)
+        compat = home / ".claude/skills/film-editor"
+        compat.parent.mkdir(parents=True)
+        compat.symlink_to(ROOT)
+        rc, out = install(home)
+        assert rc == 0 and compat.resolve() == COMPAT, out
+        assert not (home / ".agents/skills/film-editor").is_symlink(), out
 
 
 @case
@@ -548,9 +564,11 @@ def install_preserves_existing_real_folder():
         old.mkdir(parents=True)
         (old / "SKILL.md").write_text("old copy")
         rc, out = install(home, "--no-claude")
+        assert rc == 0 and (old / "SKILL.md").read_text() == "old copy", out
+        rc, out = install(home, "--no-claude", "--legacy")
         assert rc == 2 and "IN THE WAY" in out and (old / "SKILL.md").read_text() == "old copy", out
         assert (home / ".agents/skills/splice87").resolve() == ROOT          # the primary link is still made
-        rc, out = install(home, "--no-claude", "--replace-existing")
+        rc, out = install(home, "--no-claude", "--legacy", "--replace-existing")
         assert rc == 0 and old.resolve() == COMPAT, out
         moved = list((home / ".film-editor" / "backups").glob("film-editor-skill-*"))
         assert len(moved) == 1 and (moved[0] / "SKILL.md").read_text() == "old copy"

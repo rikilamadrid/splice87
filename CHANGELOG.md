@@ -6,6 +6,12 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 - **MINOR**: new backward-compatible capabilities and integrations.
 - **MAJOR**: breaking changes, with migration instructions.
 
+## Unreleased
+
+### Changed
+
+- Fresh installations link `splice87` and `splice`. Existing owned `film-editor` links keep working. New profiles can request the legacy alias with `--legacy`.
+
 ## 1.20.0 — 2026-12-06
 
 ### Added (the director's word is kept)
