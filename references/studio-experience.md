@@ -40,6 +40,7 @@ First use is the absence of `studio-experience.json` in the data home; only `sta
 - `discovered` (folders and libraries found), `mode`, `gates`, `film_type` (inferred, labelled so), `complete`;
 - `exclusions` as `{id, label}` (split only on `;` and new lines; ids in any script), and `protagonists` and `experiences` in `scripts/brief_check.py`'s format, filled only from the director's answers;
 - `revision`: every change runs under `session.locked` and is refused when the file changed underneath it.
+- `requirements.items[]`: the director's requirements ledger, kept by `scripts/intent.py` (the only writer). Each item is `{id, kind, strength: hard|preference, text, scope, status: active|superseded|withdrawn, provenance {said_by, at, source}, target? {media {path, name, sha256, size}, range, person}, supersedes?, superseded_by?, history[]}`. The onboarding `exclusions` and `protagonists` stay as the director first described them. A later note that must be enforced (a rejected clip, a must-have, a confirmed person) goes into the ledger, which is checked by media identity at build and delivery time. `status` and `resume` list the active hard requirements, so a new session starts from them.
 
 `editing/brief.md` is regenerated on every change in the shape of `assets/templates/brief.md`, marking `(default)` and `(found)` values. A newer schema or an unreadable brief is never rewritten: `status` reports it as a blocker (exit 0) and `start` refuses, keeping a copy beside it.
 

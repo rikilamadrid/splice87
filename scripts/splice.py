@@ -1128,6 +1128,13 @@ def print_orchestration(rows):
                 print(f"  {run['id']}: {run['reason']}")
 
 
+def requirements_of(doc):
+    """The director's active requirements (intent.py ledger), so a resumed session starts from the director's word."""
+    items = ((doc or {}).get("requirements") or {}).get("items") or []
+    return [{"id": i.get("id"), "strength": i.get("strength"), "kind": i.get("kind"), "text": i.get("text")}
+            for i in items if isinstance(i, dict) and i.get("status") == "active"]
+
+
 def dashboard(root):
     root = Path(root).resolve()
     if not is_production(root):
@@ -1185,8 +1192,17 @@ def dashboard(root):
                        for k, lb, d, n, _ in phases],
             "to_confirm": [p[1] for p in gaps],
             "tasks_running": tasks_running, "orchestration": orchestration, "exports": exports_of(root),
-            "decisions": open_decisions(doc) if doc else [], "resources": res, "retention": retention_of(root),
+            "decisions": open_decisions(doc) if doc else [], "requirements": requirements_of(doc),
+            "resources": res, "retention": retention_of(root),
             "leases": leases, "lease_notes": lease_notes, "blockers": blockers, "backend": backend, "next": nxt}
+
+
+def print_requirements(reqs):
+    if reqs:
+        hard = [r for r in reqs if r["strength"] == "hard"]
+        print(f"director's requirements: {len(hard)} hard, {len(reqs) - len(hard)} preference(s) (intent.py list)")
+        for r in hard:
+            print(f"  - {r['id']} [{r['kind']}] {r['text']}")
 
 
 def cmd_status(a):
@@ -1207,6 +1223,7 @@ def cmd_status(a):
     print_orchestration(d.get("orchestration", []))
     print("review exports: " + (", ".join(d["exports"]) or "none yet"))
     print("open decisions: " + ("; ".join(d["decisions"]) or "none"))
+    print_requirements(d.get("requirements", []))
     r = d["resources"]
     if d.get("backend"):
         b = d["backend"]
@@ -1231,6 +1248,7 @@ def cmd_resume(a):
     d = dashboard(root_of(a))
     if a.json:
         print(json.dumps({"skip": [p for p in d.get("phases", []) if p["done"]], "next": d["next"],
+                          "requirements": d.get("requirements", []),
                           "production": d["production"], "orchestration": d.get("orchestration", [])}, indent=1))
         return 0
     if not d["production"]:
@@ -1247,6 +1265,7 @@ def cmd_resume(a):
         for g in d["to_confirm"]:
             print(f"  - {g}")
     print_orchestration(d.get("orchestration", []))
+    print_requirements(d.get("requirements", []))
     for p in d["phases"]:
         if p["note"]:
             print(f"  note: {p['note']}")

@@ -161,6 +161,12 @@ class Intent(unittest.TestCase):
         rep = json.loads(out[out.index("{"):])
         self.assertEqual(rep["requirements"][0]["locations"][0]["timeline"], [1.0, 3.0])
 
+    def test_a_resumed_session_sees_the_hard_requirements(self):
+        self.add("--kind", "exclusion", "--hard", "--text", "no beach", "--media", str(self.media / "beach.mov"))
+        self.add("--kind", "tone", "--text", "warm")
+        d = splice.dashboard(self.root)
+        self.assertEqual([(r["id"], r["strength"]) for r in d["requirements"]], [("R1", "hard"), ("R2", "preference")])
+
     def test_preferences_are_reviewed_not_enforced(self):
         self.add("--kind", "humour", "--text", "dry, never childish")
         code, rep = self.check(self.plan([self.clip(self.media / "market.mov", 0, 4)]))

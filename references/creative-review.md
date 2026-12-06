@@ -12,6 +12,7 @@ Give the reviewer exactly this, and nothing else:
 - the brief, and an extract containing only the chosen treatment (not the alternatives, not the recommendation);
 - a timeline read-out written by the editor: every clip with timeline in and out, source in, track, transitions and audio levels, **including any cuts or fades that are already inside a source clip**;
 - the cut list from that read-out as a plain file of times, for `--cuts-file`;
+- the director's requirements (`intent.py list --project ROOT`): what the director asked for, never how the editor answered it;
 - this file.
 
 Do not give it `decisions.md`, the editor's reasoning, or earlier measurement folders. It should react to the film, not to the intentions.
@@ -96,6 +97,19 @@ An independent audio reviewer gets the export, the previous export, the mix plan
 ## After the review
 
 The editor reads the review with the director. The director decides which notes to take. Accepted notes go into `editing/review-notes.md` and are applied on a new sequence version; rejected ones are recorded with the reason, so the next review does not raise them again. Notes about the tools or this procedure go to `~/.splice87/HANDOFF.md`.
+
+## Director-feedback compliance
+
+Before a revision is shown, report every active requirement in the ledger (`intent.py check --project ROOT --plan|--production ... [--readback|--render] --out editing/compliance-vNN.json`). For each one, give the requirement, the affected source, the correction made, the timeline location, the evidence and what remains uncertain. Give each the level its evidence supports, and no higher:
+
+1. **planned**: the plan or production does it.
+2. **implemented**: the build ran.
+3. **readback-verified**: the editor's timeline readback (`--readback`) does it.
+4. **render-verified**: a build result bound to this production's SHA-256 (`--render`) does it.
+5. **creatively reviewed**: the independent reviewer saw it in the export and wrote so in `creative-review-vNN.md`.
+6. **director-approved**: only the director's word.
+
+A hard violation blocks the revision, the build and a definitive delivery. An **unverified** exclusion (a derived still, composition, freeze frame or cutout with no recorded lineage: `intent.py lineage`) is never reported as satisfied. Preferences (tone, humour, pacing) are judged in the review, not by the checker. Measurements are not listening: a sound requirement is satisfied by the camera sound being in the cut, never by a claim that it sounds right.
 
 
 ## Exact creative artifact approvals

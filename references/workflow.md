@@ -95,9 +95,18 @@ Conventions:
 - **Purpose:** capture the director's notes precisely and turn them into actions.
 - **Inputs:** the sequence under review, plus the director's notes (spoken, typed or as Premiere markers, read with `get_markers`).
 - **Steps:** record each note with its timecode. Classify it as a project decision or a candidate permanent preference, and ask before promoting a preference to the profile. Propose a response for each note; for contested choices, offer variants (see the experimentation loop below).
-- **Output:** `editing/review-notes.md`.
+- **Keep the director's word in the ledger** (`scripts/intent.py`, stored in `editing/brief.json`, so it survives compaction, new sessions, delegation, restarts and a backend change). Every rejection, must-have, person correction or standing instruction becomes a requirement: `intent.py add --kind exclusion|inclusion|protagonist|participant|sound|tone|humour|pacing|geography|format|treatment --text "..." --source "review of vNN"`. Use `--hard` for what the director stated as a rule ("never", "must", "not that clip"); a matter of taste stays a preference. Rejected footage gets `--media FILE` (and `--range A-B` when only part was rejected): it is then refused by its size and SHA-256 wherever it appears, under any name, as a freeze frame or inside a rendered composition. When a note contradicts an earlier one, `intent.py supersede ID` keeps both, with the newer in force. People: `intent.py participant --id P2 --label ... --confirmed-by director`. An unconfirmed person is never a named introduction or hero shot. Ask the director only about consequential ambiguities.
+- **"Find something better" goes back to the original archive**, not only to the selects already made. Run it in six steps:
+  1. Record the note and anything it rejects (`intent.py add`).
+  2. Read the coverage (`archive_coverage.py report CATALOG --project ROOT`): what share of the library has been looked at, what is not local, and what was used in the last recorded version.
+  3. Rediscover (`archive_coverage.py rediscover CATALOG --project ROOT --want "<the note in plain words>"`). It returns unused selects and matching notes first, then the longest unexplored stretches. Rejected sources and ranges never come back.
+  4. Look at the stretches it points to (`visual_search.py query`, deep sheets, transcripts) and index what was never indexed.
+  5. Propose the new material with its evidence (where it is, what it shows, why it answers the note). Say plainly when the archive has nothing better.
+  6. After the revision, record the version's uses (`archive_coverage.py record ... --version vNN`), so the next report is true.
+- **Output:** `editing/review-notes.md` and the requirements ledger (`intent.py list`).
 - **Second opinion:** when the director wants one, and by default before picture lock, run an independent creative review of the export (`references/creative-review.md`). The director decides which of its notes to take.
 - **Gate:** the director confirms the action list.
+- **Verify before showing the revision:** `intent.py check --project ROOT --plan PLAN.json` (or `--production`) must report no hard violation. Then check again against what the editor actually holds (`--readback` timeline, or `--render` with the build result). Report each note as planned, readback-verified or render-verified, with its timeline location. A note is not done because the plan meant to do it. Builders refuse hard violations before touching an editor, and a definitive delivery is blocked by one.
 - **Load:** `references/craft.md` as needed; `references/creative-review.md` for the review.
 
 ## 9. Fine cut

@@ -6,6 +6,20 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 - **MINOR**: new backward-compatible capabilities and integrations.
 - **MAJOR**: breaking changes, with migration instructions.
 
+## Unreleased
+
+### Added (the director's word is kept)
+
+- `scripts/intent.py`: a requirements ledger in `editing/brief.json` (hard rules and preferences, with who said it, when and where, plus supersede and withdraw history; nothing is deleted). Rejected sources and ranges are matched by size and SHA-256, so a renamed copy, a freeze frame or a rendered composition (through Motion Kit manifests or `intent.py lineage`) is caught. A derived asset without lineage is reported unverified, never clean. Also checked: required inclusions, an unconfirmed participant used as a named introduction or hero shot, and requested camera sound. Participants are kept privately in `.film-editor/participants.json`.
+- `native_build.py` refuses a plan that violates a hard requirement before any connector call; `independent_build.py check|build` refuses it by name; `delivery.py check` blocks a definitive delivery with a hard violation and asks for a `director_intent` block when the brief holds hard requirements.
+- Compliance levels (planned, implemented, readback-verified, render-verified, creatively reviewed, director-approved) in the creative review; the reviewer now receives the director's requirements.
+- `scripts/archive_coverage.py`: how much of the original library has been looked at, what is a candidate, used (recorded per version in the catalogue's usage table, matched by path or by size + SHA-256), rejected by the director, derived with lineage, and which seconds of each video nobody has looked at. `rediscover --want "..."` answers "find something better" from unused selects, matching notes and the longest unexplored stretches, never from rejected ranges. The stage-8 workflow runs it as six steps.
+- Clips record what happened to their camera sound (`source_audio`: included, ducked, suppressed, replaced or removed, the last three with a reason) and who is in them (`people`).
+
+### Fixed
+
+- The Kdenlive/MLT master dropped a clip's camera sound unless `audio` was set, while FableCut kept it: one production played differently on the two backends. `production_model.clip_sound` is now the one rule: camera sound is kept unless a decision says otherwise.
+
 ## 1.19.1 — 2026-12-05
 
 ### Changed (a fresh session finds the whole studio)
