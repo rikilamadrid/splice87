@@ -32,14 +32,16 @@ cd ~/src/splice87
 ```
 ~/.agents/skills/splice87     ->  your clone                      (Codex and other Agent Skills clients)
 ~/.claude/skills/splice87     ->  ~/.agents/skills/splice87       (Claude Code)
-(legacy) ~/.agents/skills/film-editor and ~/.claude/skills/film-editor  ->  compat/film-editor  (so /film-editor keeps working)
+(optional) ~/.agents/skills/film-editor and ~/.claude/skills/film-editor  ->  compat/film-editor
 ```
 
 | Option | Effect |
 |---|---|
 | `--claude-dir DIR` (repeatable) | Link into other Claude Code profiles, e.g. `--claude-dir ~/.claude --claude-dir ~/.claude-studio` |
 | `--no-claude` | Only the shared `~/.agents/skills` link |
-| `--replace-existing` | If an older install is in the way, move it to `~/.splice87/backups/` (never deleted). `--no-legacy` skips the `film-editor` compatibility links. An older `film-editor` link that points at this clone is migrated automatically |
+| `--legacy` | Add the optional `film-editor` links on a new install or profile. Default installs maintain existing links owned by this checkout. |
+| `--no-legacy` | Skip legacy links during install or update. Uninstall still removes this checkout’s owned links. |
+| `--replace-existing` | Move an older install that blocks a requested link to `~/.splice87/backups/`. |
 | `--dry-run` | Show what would happen |
 
 Run it again any time; it only reports what is already correct. Update with `./install.sh update` (a fast-forward `git pull`). Remove with `./install.sh uninstall`, which deletes only links that point to your clone.
@@ -71,7 +73,7 @@ changes. Details: [1.12.1 release notes](releases/1.12.1.md).
 
 ### Check that it is loaded
 
-From any folder, ask your agent "Which skills do you have for film editing?" or, in Claude Code, run `/splice87` (the former `/film-editor` still works). The agent should name `splice87`. If it doesn't, see [Troubleshooting](troubleshooting.md).
+From any folder, ask your agent "Which skills do you have for film editing?" or, in Claude Code, run `/splice87`. The agent should name `splice87`. If it doesn't, see [Troubleshooting](troubleshooting.md).
 
 ## 3. Connect Premiere Pro
 
