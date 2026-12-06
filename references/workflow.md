@@ -103,6 +103,13 @@ Conventions:
   4. Look at the stretches it points to (`visual_search.py query`, deep sheets, transcripts) and index what was never indexed.
   5. Propose the new material with its evidence (where it is, what it shows, why it answers the note). Say plainly when the archive has nothing better.
   6. After the revision, record the version's uses (`archive_coverage.py record ... --version vNN`), so the next report is true.
+- **Check edited archive boundaries before building.** Run `analyze_footage.py source-window FILE START END`
+  for excerpts and freeze selections near an existing cut. Times are relative to the first presented video frame.
+  Pass `--confirmed-shot START END` using verified shot boundaries from the source. It reports exact source PTS
+  for the selected first and last frames and their neighbors. It refuses to pass a range outside the confirmed
+  shot unless an intentional cross-shot excerpt was explicitly selected with `--allow-cross-shot`.
+  Preserve the source hash and JSON in the production evidence. Check actual backend media trims and the
+  exported boundary frames separately. The source probe alone cannot verify either.
 - **Verify derivatives.** Motion Kit records the named movie's digest and source identities. A render beside a
   manifest, a legacy movie without a recorded digest, or an intermediate with missing lineage is unverified.
   Rebuild it from known sources or register verified lineage before using it with a hard exclusion.

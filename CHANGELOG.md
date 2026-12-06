@@ -6,6 +6,12 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 - **MINOR**: new backward-compatible capabilities and integrations.
 - **MAJOR**: breaking changes, with migration instructions.
 
+## Unreleased
+
+### Added
+
+- Edited archive selections can be inspected with exact decoded source-frame timestamps, including the displayed frames immediately before and after the selection. The inspection flags a requested range outside a confirmed shot and records explicitly permitted cross-shot excerpts.
+
 ## 1.20.0 — 2026-12-06
 
 ### Added (the director's word is kept)

@@ -7,6 +7,8 @@ Standard library only. Everything stays on this machine.
 Usage:
   analyze_footage.py FOOTAGE_DIR CACHE_DIR [--force] [--no-frames] [--min-free-gb 2]
                      [--only NAME_SUBSTRING]
+  analyze_footage.py source-window FILE START END [--confirmed-shot START END] [--allow-cross-shot]
+                     [--timeout SECONDS]
 
 Outputs in CACHE_DIR:
   clips/<key>.json      per-clip measurements (reused while path/size/mtime are unchanged)
@@ -16,6 +18,8 @@ Outputs in CACHE_DIR:
   catalogue.md          objective table; subjective columns left blank for visual review
 """
 import argparse, hashlib, json, math, os, re, shutil, subprocess, sys, tempfile, time
+from bisect import bisect_left, bisect_right
+from fractions import Fraction
 from pathlib import Path
 
 SCHEMA = 3
@@ -28,6 +32,95 @@ def run(cmd, binary=False):
     if p.returncode != 0:
         raise RuntimeError(f"{cmd[0]} failed ({p.returncode}): {p.stderr.decode(errors='replace')[-400:]}")
     return p.stdout if binary else (p.stdout.decode(errors="replace"), p.stderr.decode(errors="replace"))
+
+
+def inspect_source_window(source, start, end, shot=None, allow_cross_shot=False, timeout=120):
+    """Report the exact displayed frame interval relative to the first decoded picture."""
+    source = Path(source).resolve(strict=True)
+    if not source.is_file():
+        raise ValueError("source-window requires a local video file")
+    command = ["ffprobe", "-v", "error", "-select_streams", "V:0", "-show_frames", "-show_streams",
+               "-show_entries", "stream=time_base,start_pts,duration_ts:frame=pts,duration,pkt_duration",
+               "-of", "json", str(source)]
+    before = source.stat()
+    probed = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
+    if probed.returncode or probed.stderr.strip():
+        raise ValueError(f"source frame probe reported an error (exit {probed.returncode}): {probed.stderr.strip()[-300:]}")
+    data = json.loads(probed.stdout)
+    frames = data.get("frames", [])
+    streams = data.get("streams", [])
+    if not frames or len(streams) != 1:
+        raise ValueError("no uniquely decoded video stream")
+    time_base = Fraction(streams[0]["time_base"])
+    if any("pts" not in f for f in frames):
+        raise ValueError("the decoder did not provide an actual PTS for every picture")
+    ticks = [int(f["pts"]) for f in frames]
+    if time_base <= 0 or any(b <= a for a, b in zip(ticks, ticks[1:])):
+        raise ValueError("picture timestamps are absent, repeated or out of presentation order")
+    origin = ticks[0]
+    times = [(tick - origin) * time_base for tick in ticks]
+    frame_duration = next((int(frames[-1][key]) for key in ("duration", "pkt_duration")
+                           if str(frames[-1].get(key, "")).isdigit() and int(frames[-1][key]) > 0), None)
+    video_end = times[-1] + frame_duration * time_base if frame_duration else None
+    if video_end is None and streams[0].get("duration_ts") and streams[0].get("start_pts") is not None:
+        video_end = (int(streams[0]["start_pts"]) + int(streams[0]["duration_ts"]) - origin) * time_base
+    if not 0 <= start < end or (end > times[-1] and (video_end is None or end > video_end)):
+        raise ValueError("requested source range is outside the verified picture duration")
+
+    first, last = bisect_right(times, start) - 1, bisect_left(times, end) - 1
+
+    def frame(index):
+        if 0 <= index < len(times):
+            return {"index": index, "pts": ticks[index], "time": str(times[index])}
+        return None
+
+    crosses = False
+    if shot is not None:
+        lower, upper = shot
+        if not (lower in times and (upper in times or upper == video_end) and lower < upper):
+            raise ValueError("confirmed shot bounds must be exact decoded frame boundaries")
+        crosses = times[first] < lower or times[last] >= upper
+    with source.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    after = source.stat()
+    stamp = lambda stat: (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+    if stamp(before) != stamp(after):
+        raise ValueError("source changed during the picture probe")
+    return {"source_sha256": digest, "time_base": str(time_base), "origin_pts": origin,
+            "range": [str(start), str(end)], "frame_count": last - first + 1,
+            "before": frame(first - 1), "first": frame(first), "last": frame(last), "after": frame(last + 1),
+            "confirmed_shot": [str(t) for t in shot] if shot else None,
+            "crosses_confirmed_shot": crosses, "intentional_cross_shot": allow_cross_shot,
+            "ok": not crosses or allow_cross_shot,
+            "basis": "decoded source video, relative to its first presented frame",
+            "limit": "verify backend trims and sampled render frames separately"}
+
+
+def source_window_command(argv):
+    def time_arg(value):
+        try:
+            return Fraction(value)
+        except (ValueError, ZeroDivisionError) as exc:
+            raise argparse.ArgumentTypeError("expected exact seconds as a decimal or fraction") from exc
+
+    ap = argparse.ArgumentParser(prog="analyze_footage.py source-window")
+    ap.add_argument("file")
+    ap.add_argument("start", type=time_arg)
+    ap.add_argument("end", type=time_arg)
+    ap.add_argument("--confirmed-shot", type=time_arg, nargs=2)
+    ap.add_argument("--allow-cross-shot", action="store_true")
+    ap.add_argument("--timeout", type=int, default=120)
+    a = ap.parse_args(argv)
+    if a.timeout <= 0:
+        ap.error("--timeout must be positive")
+    try:
+        evidence = inspect_source_window(a.file, a.start, a.end, a.confirmed_shot, a.allow_cross_shot, a.timeout)
+    except (OSError, ValueError, ArithmeticError, KeyError, TypeError, subprocess.TimeoutExpired) as exc:
+        print(f"source-window: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps(evidence, indent=2))
+    return 0 if evidence["ok"] else 2
+
 
 
 def frac(s):
@@ -324,6 +417,8 @@ def pct_rank(values, v, higher_is_better=True):
 
 
 def main():
+    if sys.argv[1:2] == ["source-window"]:
+        return source_window_command(sys.argv[2:])
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("footage"); ap.add_argument("cache")
     ap.add_argument("--force", action="store_true"); ap.add_argument("--no-frames", action="store_true")
@@ -487,4 +582,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
