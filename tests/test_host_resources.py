@@ -672,6 +672,23 @@ class StorageVolumes(Durability):
         self.assertTrue(list((self.project / ".film-editor").glob("storage-pause.*.verified.json")))
         self.assertEqual(sum(c[0] == "g1.png" for c in self.timeline("Test v01")), 1)
 
+    def test_original_mount_must_match_and_unrelated_manifest_entries_do_not_block(self):
+        rc, out, err = self.inproc(FAKE_DETACH_PROJECT_ON="get_track_info", FAKE_DETACH_PATH=str(self.vol))
+        self.assertEqual(rc, 8, out + err)
+        self.vol.rmdir()
+        self.vol.with_name(self.vol.name + ".detached").rename(self.vol)
+        self.uuid_answers = ["uuid-2"] * 20
+        rc, out, err = self.inproc("--resume", "--storage-verified")
+        self.assertEqual(rc, 2, out + err)
+        self.assertIn("original volume UUID", err)
+        self.assertEqual(self.requests(), [])
+        self.uuid_answers = None
+        (self.project / ".film-editor" / "portable-manifest.json").write_text(json.dumps(
+            {"files": [{"path": "archived.wav", "bytes": 20}]}))
+        rc, out, err = self.inproc("--resume", "--storage-verified")
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("identity unverified", err)
+
     def test_a_manifest_mismatch_keeps_the_pause(self):
         rc, out, err = self.inproc(FAKE_DETACH_PROJECT_ON="get_track_info", FAKE_DETACH_PATH=str(self.vol))
         self.assertEqual(rc, 8, out + err)

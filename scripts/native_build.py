@@ -64,7 +64,6 @@ import fact_check  # noqa: E402
 import media_presence  # noqa: E402
 import premiere_client as prc  # noqa: E402
 import premiere_levels as levels  # noqa: E402
-from splice_home import data_home  # noqa: E402
 import production_roots as production_storage  # noqa: E402
 import storage  # noqa: E402
 
@@ -436,7 +435,18 @@ def load_plan(plan_path, pkgs, fps=None, project=None, gfx_bin="03 Graphics"):
     return plan, fps, vids, auds
 
 
-def director_intent_preflight(a, vids=None, auds=None):
+def verify_source_digests(items, hashes, storage_check):
+    """Check declared media identity before passing the files to Premiere."""
+    for item in items:
+        if digest := item.get("source_sha256"):
+            storage_check()
+            got = hashes.identity(item["path"]) if item.get("path") else None
+            if not isinstance(digest, str) or not got or got["sha256"] != digest.lower():
+                raise BuildError(f"{item['src']}: cannot verify the declared source SHA-256 against the file", 2)
+
+
+
+def director_intent_preflight(a, vids=None, auds=None, *, hashes=None):
     """The director's hard requirements (intent.py ledger in editing/brief.json) refuse the build before Premiere
     is touched: a rejected source or range (also through a freeze frame or a rendered composition), a missing
     required inclusion, an unconfirmed person as a named introduction, or unexplained silence of requested camera
@@ -459,13 +469,12 @@ def director_intent_preflight(a, vids=None, auds=None):
     except ValueError as e:
         raise BuildError(f"director intent: {e}", 1) from None
     participants = intent._jload(intent.meta_dir(root) / "participants.json", {"participants": {}})["participants"]
-    results = intent.check(root, uses, items, intent.Hashes(root), participants)
+    results = intent.check(root, uses, items, hashes or intent.Hashes(root), participants)
     for r in results:
         if r["strength"] == "hard" and r["status"] == "unverified":
             print(f"native_build: director requirement {r['id']} unverified: " + "; ".join(dict.fromkeys(r["uncertain"])),
                   file=sys.stderr)
-    bad = [r for r in results if r["strength"] == "hard" and (r["status"] == "violated" or (
-        r["status"] == "unverified" and r["kind"] == "exclusion"))]   # an unidentifiable file may be the rejected one
+    bad = [r for r in results if intent.blocks_build(r)]
     if bad:
         raise BuildError("director requirements violated, nothing was built: " + "; ".join(
             f"{r['id']} {r['kind']} '{r['text']}' {r['status']}" + "".join(f" [{x['item']} at {x['timeline'][0]}-{x['timeline'][1]} s]"
@@ -475,7 +484,7 @@ def director_intent_preflight(a, vids=None, auds=None):
               "intent.py lineage, or record newer director feedback with intent.py supersede)", 2)
 
 
-def extract_stills(vids, plan_path, media_root=None, stills_bin="02 Photos/Stills", *, storage_check=None):
+def extract_stills(vids, plan_path, media_root=None, stills_bin="02 Photos/Stills", *, storage_check=None, hashes=None):
     """Before any Premiere call: every freeze_at clip becomes a PNG of that exact source frame (the connector has
     no frame hold), kept in `stills/` next to the plan. A missing source, a failed extraction or a frame past the
     end stops the build here, before anything is created."""
@@ -492,10 +501,13 @@ def extract_stills(vids, plan_path, media_root=None, stills_bin="02 Photos/Still
         at = float(v["freeze_at"])
         tag = hashlib.sha1(str(src.resolve()).encode()).hexdigest()[:8]   # same stem, other folder: another still
         png = out_dir / f"{src.stem}_{tag}_f{at:.3f}.png"
-        if not png.is_file() or png.stat().st_size == 0:
+        source_identity = hashes.identity(src) if hashes is not None else None
+        if hashes is not None and not source_identity:
+            raise BuildError(f"{v['src']}: could not verify the freeze frame source", 2)
+        if hashes is not None or not png.is_file() or png.stat().st_size == 0:
             out_dir.mkdir(exist_ok=True)
             tmp = png.with_name(png.stem + ".part.png")
-            r = subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", f"{at:.3f}", "-i", str(src), "-frames:v", "1",
+            r = subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", f"{at:.12f}", "-i", str(src), "-frames:v", "1",
                                 str(tmp)], capture_output=True, text=True)
             if storage_check:
                 storage_check()
@@ -503,9 +515,15 @@ def extract_stills(vids, plan_path, media_root=None, stills_bin="02 Photos/Still
                 tmp.unlink(missing_ok=True)
                 raise BuildError(f"{v['src']}: no frame extracted at freeze_at {at} (past the end?) "
                                  f"{r.stderr.strip()[-200:]}")
+            if hashes is not None and hashes.identity(src) != source_identity:
+                tmp.unlink(missing_ok=True)
+                raise BuildError(f"{v['src']}: freeze frame source changed during extraction", 2)
             os.replace(tmp, png)                       # never leave a truncated still to be reused
         vids[k] = dict(v, kind="photo", src=png.name, path=str(png), bin=stills_bin, sourceIn=0, sourceOut=None,
                        still=False)
+        if v.get("source_sha256"):
+            with png.open("rb") as stream:
+                vids[k]["source_sha256"] = hashlib.file_digest(stream, "sha256").hexdigest()
     return vids
 
 
@@ -2458,7 +2476,6 @@ def require_ids(vids, auds):
             raise BuildError(f"--update needs unique plan ids; duplicated {kind} ids: {dup}", 1)
 
 
-STORAGE_PAUSE = "storage-pause.json"
 STORAGE_CHECKS = (
     "Before resuming, the operator checks, in this order (references/storage.md, Resume after an unexpected "
     "disconnect): (0) copy the last verified project save and record its SHA-256 before anything else; "
@@ -2480,14 +2497,6 @@ STORAGE_STARTUP = (
     "then run the same command again.")
 
 
-def storage_pause_files(project):
-    """Where a storage pause is recorded: in the production (.film-editor/storage-pause.json) and, when the
-    production directory itself could not be trusted at the stop, under the data home (keyed by its path)."""
-    project = Path(project).expanduser().absolute()
-    key = hashlib.sha256(str(project).encode()).hexdigest()[:16]
-    return [project / ".film-editor" / STORAGE_PAUSE, data_home() / "storage-pauses" / f"{key}.json"]
-
-
 def _write_json_atomic(path, doc):
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
@@ -2495,7 +2504,7 @@ def _write_json_atomic(path, doc):
     os.replace(tmp, path)
 
 
-def record_storage_pause(project, target, volumes, journal, progress, why, ops=0):
+def record_storage_pause(project, target, volumes, journal, progress, why, ops=0, input_paths=()):
     """Best effort, after a mid-run storage stop and without the (now failing) storage check: a pause marker, a
     journal record and the progress phase `paused-storage`. They go into the production only when its directory is
     still the one pinned at start; otherwise the marker goes under the data home. Returns where it was recorded and
@@ -2509,15 +2518,19 @@ def record_storage_pause(project, target, volumes, journal, progress, why, ops=0
     doc = dict(ev="storage-pause", sequence=target, project=str(Path(project).absolute()), reason=why,
                pending_without_receipt=pending, last_verified_save=last_save,
                journal=str(journal.path) if journal is not None and journal.path else None,
-               t=time.strftime("%Y-%m-%dT%H:%M:%S"), checks=STORAGE_CHECKS)
+               t=time.strftime("%Y-%m-%dT%H:%M:%S"), checks=STORAGE_CHECKS,
+               mounts=volumes.mount_uuids, inputs=list(input_paths))
     intact = volumes is not None and volumes.project_intact()
-    marker = storage_pause_files(project)[0 if intact else 1]
+    markers = production_storage.storage_pause_files(project)
     problems = []
-    try:
-        _write_json_atomic(marker, doc)
-    except OSError as e:
-        problems.append(f"pause marker {marker}: {e}")
-        marker = None
+    marker = None
+    for candidate in markers if intact else markers[1:]:
+        try:
+            _write_json_atomic(candidate, doc)
+            marker = candidate
+            break
+        except OSError as e:
+            problems.append(f"pause marker {candidate}: {e}")
     if intact:
         try:
             if journal is not None and journal.path:
@@ -2541,51 +2554,63 @@ def media_manifest_problems(project, paths):
     except (OSError, ValueError) as e:
         return [f"portable manifest {man_path} unreadable: {e}"], None
     base = Path(man.get("root") or root)
-    used = set()
-    for p in paths:
-        try:
-            used.add(Path(p).resolve())
-        except OSError:
-            pass
-    problems, hashed = [], 0
+    used = {Path(p).expanduser().resolve() for p in paths}
+    problems, hashed = [], set()
     for f in man.get("files") or []:
-        path = base / f["path"]
+        path = (base / f["path"]).resolve()
+        if path not in used:
+            continue
         try:
             size = path.stat().st_size
-        except OSError:
-            problems.append(f"{path}: missing (in the portable manifest)")
-            continue
-        if f.get("bytes") is not None and size != f["bytes"]:
-            problems.append(f"{path}: {size} bytes, the manifest says {f['bytes']}")
-            continue
-        if f.get("sha256") and path.resolve() in used:
-            with path.open("rb") as stream:
-                if hashlib.file_digest(stream, "sha256").hexdigest() != f["sha256"]:
-                    problems.append(f"{path}: SHA-256 differs from the portable manifest")
-            hashed += 1
-    return problems, f"portable manifest: {len(man.get('files') or [])} sizes checked, {hashed} hashes of this build's media"
+            if f.get("bytes") is not None and size != f["bytes"]:
+                problems.append(f"{path}: {size} bytes, the manifest says {f['bytes']}")
+                continue
+            if f.get("sha256"):
+                with path.open("rb") as stream:
+                    if hashlib.file_digest(stream, "sha256").hexdigest() != f["sha256"]:
+                        problems.append(f"{path}: SHA-256 differs from the portable manifest")
+                hashed.add(path)
+        except OSError as exc:
+            problems.append(f"{path}: could not verify manifest entry ({exc})")
+    note = f"portable manifest: {len(hashed)}/{len(used)} input hashes checked"
+    if used - hashed:
+        note += "; identity unverified for other inputs"
+    return problems, note
 
 
-def verify_storage_pause(project, input_paths, markers):
-    """--storage-verified: the volumes were already re-verified (MountedStorage at startup). Check that every
-    original media path exists and the manifest agrees, then set the pause records aside. BuildError on a problem."""
-    missing = [p for p in input_paths if not os.path.exists(p)]
-    problems = [f"{p}: missing at its original path" for p in missing]
-    more, note = media_manifest_problems(project, input_paths)
+def verify_storage_pause(project, input_paths, markers, volumes):
+    """Clear all pause markers only after matching the paused mounts and checking the original inputs."""
+    records = []
+    used = set(input_paths)
+    for marker in markers:
+        try:
+            doc = json.loads(marker.read_text())
+            mounts, inputs = doc["mounts"], doc["inputs"]
+            if not isinstance(mounts, dict) or not isinstance(inputs, list) or not all(isinstance(p, str) for p in inputs):
+                raise ValueError("invalid pause record")
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            raise BuildError(f"storage pause kept: cannot read the original mount and media identities ({exc})", 2) from exc
+        for path, uuid in mounts.items():
+            if not uuid or volumes.mount_uuids.get(path) != uuid:
+                raise BuildError(f"storage pause kept: cannot establish the original volume UUID at {path}. "
+                                 + STORAGE_CHECKS, 2)
+        used.update(inputs)
+        records.append((marker, doc))
+    volumes.check("save")
+    problems = [f"{p}: missing at its original path" for p in sorted(used) if not Path(p).is_file()]
+    more, note = media_manifest_problems(project, used)
     problems += more
     if problems:
         raise BuildError("storage pause kept: " + "; ".join(problems[:8])
                          + (f" (+{len(problems) - 8} more)" if len(problems) > 8 else "")
                          + ". Never relink by file name alone. " + STORAGE_CHECKS, 2)
     stamp = time.strftime("%Y%m%dT%H%M%S")
-    for m in markers:
-        try:
-            doc = json.loads(m.read_text())
-        except (OSError, ValueError):
-            doc = {}
-        doc["verified"] = dict(t=stamp, original_paths=len(input_paths), manifest=note)
-        _write_json_atomic(m.with_name(f"{m.stem}.{stamp}.verified.json"), doc)
-        m.unlink()
+    for marker, doc in records:
+        volumes.check()
+        doc["verified"] = dict(t=stamp, original_paths=len(used), manifest=note)
+        _write_json_atomic(marker.with_name(f"{marker.stem}.{stamp}.verified.json"), doc)
+    for marker, _ in records:
+        marker.unlink()
     return note
 
 
@@ -2722,19 +2747,18 @@ def main(argv=None):
             a.checkpoint_every = 50
         elif not 0 <= a.checkpoint_every <= 200:
             raise BuildError("--checkpoint-every must be 0–200 in a disposable build", 1)
-        input_paths = [it["path"] for it in (*vids, *auds) if it.get("path")]
-        if a.media_root:
-            input_paths.append(a.media_root)
+        input_paths = [str(Path(it["path"]).expanduser().absolute()) for it in (*vids, *auds) if it.get("path")]
+        source_mounts = [a.media_root] if a.media_root else []
         out = Path(a.report) if a.report else Path(a.plan).resolve().parent / f"build_{target.replace(' ', '_')}.json"
         journal_file = journal_path(a.project, target)
-        pauses = [m for m in storage_pause_files(a.project) if m.is_file()]
-        if pauses and not a.storage_verified:
+        try:
+            pauses = production_storage.storage_pauses(a.project)
+        except OSError as exc:
+            raise BuildError(f"cannot check the production storage pause ({exc})", 2) from exc
+        if pauses and not (a.resume and a.storage_verified):
             raise BuildError(f"a storage pause is recorded for this production ({', '.join(map(str, pauses))}): "
                              "nothing was sent to Premiere. " + STORAGE_CHECKS, 2)
-        volumes = production_storage.MountedStorage(a.project, [a.plan, out, journal_file, *input_paths])
-        if pauses:
-            note = verify_storage_pause(a.project, input_paths, pauses)
-            print(f"native_build: storage verified ({note}); the storage pause is cleared", file=sys.stderr)
+        volumes = production_storage.MountedStorage(a.project, [a.plan, out, journal_file, *input_paths, *source_mounts])
         generation = a.generation if a.generation is not None else read_generation(a.project)
         if a.assume_lease:
             lease = assumed_lease(a.assume_lease)
@@ -2742,11 +2766,21 @@ def main(argv=None):
             lease = lambda: check_lease(a.project, generation)
         if lease:
             lease()
+        import intent
+        hashes = intent.Hashes(a.project)
+        verify_source_digests((*vids, *auds), hashes, volumes.check)
+        if pauses:
+            note = verify_storage_pause(a.project, input_paths, pauses, volumes)
+            print(f"native_build: storage verified ({note}); the storage pause is cleared", file=sys.stderr)
         if a.pkg or any(v.get("still") for v in vids):     # imports graphics packages and writes stills
             storage.gate_or_exit(a.project, "import", override=a.storage_override)
-        director_intent_preflight(a, vids, auds)   # before any connector call: rejected material never reaches Premiere
+        director_intent_preflight(a, vids, auds, hashes=hashes)   # before any connector call: rejected material never reaches Premiere
         volumes.check()
-        vids = extract_stills(vids, a.plan, a.media_root, a.stills_bin, storage_check=volumes.check)
+        hard_exclusions = any(i["strength"] == "hard" and i["kind"] == "exclusion"
+                              for i in intent.load_items(a.project)) if any(v.get("still") for v in vids) else False
+        strict_stills = hard_exclusions or any(v.get("still") and v.get("source_sha256") for v in vids)
+        vids = extract_stills(vids, a.plan, a.media_root, a.stills_bin, storage_check=volumes.check,
+                              hashes=hashes if strict_stills else None)
         volumes.check()
         log = Path(a.plan).resolve().parent / f"build_{target.replace(' ', '_')}.calls.jsonl"
         journal = Journal(journal_file, storage_check=volumes.check)
@@ -2791,7 +2825,7 @@ def main(argv=None):
             print("native_build: " + STORAGE_STARTUP.format(why=e), file=sys.stderr)
             return 2
         intact, marker, problems = record_storage_pause(a.project, target, volumes, journal, progress, str(e),
-                                                       ops=getattr(b, "ops", 0))
+                                                       ops=getattr(b, "ops", 0), input_paths=input_paths)
         where = (f"recorded in the production ({marker}), with a journal record" if intact and marker else
                  f"the production directory is not reachable as it was at start, so nothing was written into it; "
                  f"pause recorded at {marker}" if marker else "the pause could not be recorded anywhere")

@@ -4285,6 +4285,22 @@ def render_component(component, style_path, content_path, out, size=(1920, 1080)
                "map_treatment": ({**k.meta["map_treatment"], "derived": k.meta.get("map_treatment_derived")} if k.meta.get("map_treatment") else None),
                "renderer": {"layers": len(rm.get("layers", [])), "fonts": rm.get("fonts", [])},
                "spec": "spec.json", "movie": None if spec_only else mov.name, "note": k.meta.get("note")}
+        if not spec_only:
+            with mov.open("rb") as stream:
+                man["movie_sha256"] = hashlib.file_digest(stream, "sha256").hexdigest()
+        source_digests = {}
+        for row in [*man["assets"], *footage_rows]:
+            source = row.get("source")
+            if not source or source == "generated":
+                continue
+            if source not in source_digests:
+                try:
+                    with Path(source).open("rb") as stream:
+                        source_digests[source] = hashlib.file_digest(stream, "sha256").hexdigest()
+                except OSError:
+                    source_digests[source] = None
+            if source_digests[source]:
+                row["source_sha256"] = source_digests[source]
         (out / "manifest.json").write_text(json.dumps(man, indent=1))
         pkg = {"note": f"native_build package spec for {name}: pass with --pkg; place seq_in/seq_out to taste",
                "graphics_layers": [{"file": mov.name, "role": "gfx", "z_order": 0, "seq_in": round(seq_in, 4), "seq_out": round(seq_in + dur, 4),

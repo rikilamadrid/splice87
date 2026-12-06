@@ -78,20 +78,22 @@ class Hashes:
     def identity(self, file):
         p = Path(file)
         try:
-            st = p.stat()
-        except OSError:
+            key = str(p.resolve())
+            with p.open("rb") as stream:
+                st = os.fstat(stream.fileno())
+                stamp = [st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns]
+                hit = self.cache.get(key)
+                if hit and hit.get("stamp") == stamp:
+                    return {"sha256": hit["sha256"], "size": st.st_size}
+                digest = hashlib.file_digest(stream, "sha256").hexdigest()
+                after = os.fstat(stream.fileno())
+                if (st.st_size, st.st_mtime_ns, st.st_ctime_ns) != (after.st_size, after.st_mtime_ns, after.st_ctime_ns):
+                    return None
+        except (OSError, RuntimeError):
             return None
-        key = str(p.resolve())
-        hit = self.cache.get(key)
-        if hit and hit["size"] == st.st_size and hit["mtime"] == st.st_mtime:
-            return {"sha256": hit["sha256"], "size": st.st_size}
-        h = hashlib.sha256()
-        with open(p, "rb") as f:
-            for chunk in iter(lambda: f.read(1 << 20), b""):
-                h.update(chunk)
-        self.cache[key] = {"sha256": h.hexdigest(), "size": st.st_size, "mtime": st.st_mtime}
+        self.cache[key] = {"sha256": digest, "stamp": stamp}
         self.dirty = True
-        return {"sha256": h.hexdigest(), "size": st.st_size}
+        return {"sha256": digest, "size": st.st_size}
 
     def save(self):
         if self.dirty:
@@ -317,28 +319,69 @@ def _lineage_path(src, manifest_dir, root):
     p = Path(src)
     if p.is_absolute():
         return p
-    for base in (manifest_dir, Path(root)):
-        if (base / p).exists():
-            return base / p
-    return manifest_dir / p
+    candidates = {(base / p).resolve() for base in (manifest_dir, Path(root)) if (base / p).is_file()}
+    return next(iter(candidates)) if len(candidates) == 1 else None
 
 
 def harvest_lineage(root, hashes):
-    """derived sha256 -> [{sha256?, path, range?}] from every record SPLICE 87 already writes."""
+    """Use only the render named by Motion Kit's manifest and explicit lineage records."""
     out = {}
     for sha, rec in _jload(meta_dir(root) / "lineage.json", {"derived": {}})["derived"].items():
         out.setdefault(sha, []).extend(rec["sources"])
-    for man in Path(root).glob("graphics/**/manifest.json"):       # Motion Kit renders and their source assets
+    for man in Path(root).glob("graphics/**/manifest.json"):
         m = _jload(man, {})
-        srcs = [{"path": str(_lineage_path(x["source"], man.parent, root)),
-                 **({"range": [float(x["in"]), float(x["out"]) if x.get("out") is not None else float(x["in"]) + 1e-3]}
-                    if x.get("in") is not None else {})}
-                for x in m.get("assets", []) if isinstance(x, dict) and x.get("source") and x.get("source") != "generated"]
-        for render in list(man.parent.glob("*.mov")) + list(man.parent.glob("*.mp4")) + list(man.parent.glob("*.png")):
-            got = hashes.identity(render)
-            if got:
-                out.setdefault(got["sha256"], []).extend(srcs)
+        movie, assets = m.get("movie"), m.get("assets")
+        if not isinstance(movie, str) or not movie or not isinstance(assets, list):
+            continue
+        render = (man.parent / movie).resolve()
+        if not render.is_relative_to(man.parent.resolve()):
+            continue
+        got = hashes.identity(render)
+        if not got:
+            continue
+        sources = out.setdefault(got["sha256"], [])
+        if m.get("movie_sha256") != got["sha256"]:
+            sources.append({})                        # legacy or replaced render: no verified binding
+        footage = m.get("footage") or []
+        ranged = {row["frames_dir"] for row in footage if isinstance(row, dict) and row.get("frames_dir")}
+        for row in [*assets, *footage]:
+            if isinstance(row, dict) and row.get("kind") == "video frames" and row.get("copy") in ranged:
+                continue
+            source = row.get("source") if isinstance(row, dict) else None
+            if source == "generated":
+                continue
+            path = _lineage_path(source, man.parent, root) if isinstance(source, str) and source else None
+            entry = {"path": str(path)} if path else {}
+            if isinstance(row, dict) and isinstance(row.get("source_sha256"), str):
+                entry["sha256"] = row["source_sha256"]
+            if isinstance(row, dict) and row.get("in") is not None:
+                start = float(row["in"])
+                entry["range"] = [start, float(row["out"]) if row.get("out") is not None else start + 1e-3]
+            sources.append(entry)
     return out
+
+
+def ancestors(digest, lineage, hashes, parents=()):
+    if digest in parents:
+        return [{}]                             # a cycle cannot verify source lineage
+    found = []
+    for row in lineage.get(digest, []):
+        src = dict(row)
+        path = src.get("path")
+        actual = hashes.identity(path) if path else None
+        recorded = src.get("sha256")
+        if actual and recorded and actual["sha256"] != recorded.lower():
+            found.append(src)                   # only the recorded bytes could be in the render
+            found.append({})
+            continue
+        sha = actual["sha256"] if actual else recorded
+        src["sha256"] = sha.lower() if isinstance(sha, str) else None
+        found.append(src)
+        if sha:
+            if path and looks_derived(path) and sha.lower() not in lineage:
+                found.append({})
+            found.extend(ancestors(sha.lower(), lineage, hashes, (*parents, digest)))
+    return found
 
 
 # ---------------------------------------------------------------- usage extraction
@@ -417,20 +460,20 @@ def looks_derived(path):
 
 # ---------------------------------------------------------------- check
 
+def blocks_build(requirement):
+    return requirement["strength"] == "hard" and (requirement["status"] == "violated" or (
+        requirement["status"] == "unverified" and requirement["kind"] == "exclusion"))
+
+
+
 def check(root, uses, items, hashes, participants, level="planned"):
     lineage = harvest_lineage(root, hashes)
     for u in uses:
         declared = u.get("sha256")
         got = hashes.identity(u["path"])           # the bytes win over a declared digest whenever they are readable
-        u["sha256"] = got["sha256"] if got else declared
+        u["sha256"] = got["sha256"] if got else None
         u["declared"] = declared if got and declared and declared != got["sha256"] else None
-        u["sources"] = lineage.get(u["sha256"] or "", [])
-        for s in u["sources"]:
-            if not s.get("sha256"):
-                got = hashes.identity(s["path"])
-                s["sha256"] = got and got["sha256"]
-            if isinstance(s.get("sha256"), str):
-                s["sha256"] = s["sha256"].lower()
+        u["sources"] = ancestors(u["sha256"], lineage, hashes)
     camera = {u["sha256"] for u in uses if u["lane"] in ("video", "clips") and u["sha256"]
               and u.get("kind") in (None, "video", "mov")}
     for u in uses:                         # whose camera sound is actually in the cut (never music, SFX or VO)
@@ -458,7 +501,7 @@ def check(root, uses, items, hashes, participants, level="planned"):
             rng = tgt.get("range")
             hits = []
             for u in uses:
-                if want in (u["sha256"], u.get("declared")) and (rng is None or _overlap(u["range"], rng)):
+                if want == u["sha256"] and (rng is None or _overlap(u["range"], rng)):
                     hits.append({**_loc(u), "via": u["how"]})
                 if u.get("declared"):
                     r["uncertain"].append(f"{Path(u['path']).name}: the declared SHA-256 does not match the file")
@@ -471,7 +514,7 @@ def check(root, uses, items, hashes, participants, level="planned"):
                                                        "it may be a different file with the same name"})
                     r["uncertain"].append(f"{Path(u['path']).name} is not readable here: its identity is unknown")
                 elif any(s.get("sha256") is None for s in u["sources"]):
-                    r["uncertain"].append(f"{Path(u['path']).name}: a lineage source is not readable here")
+                    r["uncertain"].append(f"{Path(u['path']).name}: source lineage could not be verified")
                 elif u["sha256"] not in lineage and looks_derived(u["path"]):
                     r["uncertain"].append(f"{Path(u['path']).name} looks derived but has no lineage record")
             r["locations"] = hits

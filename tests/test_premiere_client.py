@@ -44,6 +44,8 @@ class Base(unittest.TestCase):
         (self.project / ".claude").mkdir(parents=True)
         (self.project / "CLAUDE.md").write_text("# test film\n")
         shutil.copy(SKILL / "assets" / "harness" / "claude-settings.json", self.project / ".claude" / "settings.json")
+        (self.project / ".codex").mkdir()
+        shutil.copy(SKILL / "assets" / "harness" / "codex-config.toml", self.project / ".codex" / "config.toml")
         self.log = self.tmp / "requests.jsonl"
         self.env = {k: v for k, v in os.environ.items()
                     if not k.startswith(("FAKE_", "FILM_EDITOR_CONNECTOR_", "FILM_EDITOR_PRC_"))}
@@ -141,6 +143,29 @@ class Client(Base):
     def test_waits_for_a_late_panel(self):
         rc, out, err = self.client("probe", "--wait", "10", FAKE_PANEL="late:3")
         self.assertEqual(rc, 0, err)
+
+    def test_save_and_export_refuse_a_pause_even_through_a_project_alias(self):
+        sys.path.insert(0, str(SKILL / "scripts"))
+        from production_roots import storage_pause_files
+        alias = self.tmp / "alias"
+        alias.symlink_to(self.project, target_is_directory=True)
+        with mock.patch.dict(os.environ, self.env):
+            _, marker = storage_pause_files(self.project)
+        marker.parent.mkdir()
+        marker.write_text("{}")
+        for tool in ("save_project", "export_sequence"):
+            rc, out, err = self.client("call", tool, "--project", str(alias))
+            self.assertEqual(rc, 2, out + err)
+            self.assertIn("recorded storage pause", out + err)
+            self.assertNotIn(tool, self.sent_tools())
+
+    def test_storage_sensitive_call_requires_the_open_project_to_match(self):
+        for tool in ("save_project", "export_sequence"):
+            rc, out, err = self.client("call", tool, "--project", str(self.project),
+                                       FAKE_PROJECT_PATH=str(self.tmp / "Other" / "Other.prproj"))
+            self.assertEqual(rc, 2, out + err)
+            self.assertIn("outside --project", err)
+            self.assertNotIn(tool, self.sent_tools())
 
     def test_not_configured(self):
         (self.home / "connector.json").unlink()

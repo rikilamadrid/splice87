@@ -6,7 +6,7 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 - **MINOR**: new backward-compatible capabilities and integrations.
 - **MAJOR**: breaking changes, with migration instructions.
 
-## Unreleased
+## 1.20.0 — 2026-12-06
 
 ### Added (the director's word is kept)
 
@@ -33,6 +33,9 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 - A mid-run storage stop is recorded (`.film-editor/storage-pause.json`, a `storage-pause` journal record and progress phase `paused-storage`; under the data home when the production directory itself is not the one pinned at start). `--resume` is refused until `--resume --storage-verified` re-checks volume identity, every original media path and the portable manifest's sizes and hashes. The refusal lists the operator's checks, including Cancel (never Locate) in Premiere's Link Media dialog after a remount.
 - A storage refusal before any Premiere request was sent exits 2 with its own message (nothing to reconcile); a mid-run pause stays exit 8. A malformed `storage-roots.json` still fails (exit 1) and now says how to fix it.
 - No automatic save after a storage stop, even when the production directory is intact: the last verified save stays the recovery point (`references/storage.md`), which also gains the drive-disconnect recovery workflow.
+
+- Motion Kit records the rendered movie digest and source identities. Intent checks follow its named output and nested lineage. Native and independent builds refuse hard exclusions with unverified derivative lineage.
+- Resume compares the originally pinned mount UUIDs, checks only active inputs against the portable manifest, and blocks Premiere saves and exports while a pause is recorded. macOS volume lookups inspect the mount, including when a production root is a folder below it.
 
 ## 1.19.1 — 2026-12-05
 

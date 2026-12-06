@@ -183,6 +183,7 @@ def main(argv=None):
                  if p.exists() or p.is_symlink()]
         if clash:
             raise BuildError(f"would overwrite {', '.join(clash)}: exports are never overwritten; bump the version")
+        prc.require_storage_ready(a.project, "export_sequence")
         music_notes = music_check(a)
         storage.gate_or_exit(out.parent, "export", override=a.storage_override)
         out.parent.mkdir(parents=True, exist_ok=True)

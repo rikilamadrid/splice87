@@ -103,6 +103,10 @@ Conventions:
   4. Look at the stretches it points to (`visual_search.py query`, deep sheets, transcripts) and index what was never indexed.
   5. Propose the new material with its evidence (where it is, what it shows, why it answers the note). Say plainly when the archive has nothing better.
   6. After the revision, record the version's uses (`archive_coverage.py record ... --version vNN`), so the next report is true.
+- **Verify derivatives.** Motion Kit records the named movie's digest and source identities. A render beside a
+  manifest, a legacy movie without a recorded digest, or an intermediate with missing lineage is unverified.
+  Rebuild it from known sources or register verified lineage before using it with a hard exclusion.
+
 - **Output:** `editing/review-notes.md` and the requirements ledger (`intent.py list`).
 - **Second opinion:** when the director wants one, and by default before picture lock, run an independent creative review of the export (`references/creative-review.md`). The director decides which of its notes to take.
 - **Gate:** the director confirms the action list.

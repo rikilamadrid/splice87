@@ -92,8 +92,11 @@ UUID.
   the open project for the operator, and every journaled step is replayed or reconciled by `--resume`.
 - **Resume is gated.** While a pause is recorded, `native_build.py` refuses (exit 2, nothing sent) and lists the
   checks below. `--resume --storage-verified` re-verifies the volumes, checks that every original media path exists
-  and, where `.film-editor/portable-manifest.json` exists, every listed file's size and the SHA-256 of this build's
-  media; it keeps the pause on any difference and otherwise sets the marker aside (`storage-pause.<time>.verified.json`).
+  and matches the UUIDs captured when the build paused. A different volume or an unverifiable original UUID keeps
+  the pause in place. The command checks portable-manifest sizes and SHA-256 for the build's inputs and reports
+  unverified identities when that evidence is absent. Unrelated archived entries do not block recovery. Save and
+  export through the Premiere client remain blocked while the pause is recorded. Accepted evidence is saved in
+  `storage-pause.<time>.verified.json`.
 
 **Recovery workflow (the skill runs it; the director makes one click).**
 

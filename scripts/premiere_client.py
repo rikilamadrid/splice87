@@ -35,6 +35,7 @@ import time
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from splice_home import data_home  # noqa: E402
+from production_roots import storage_pauses  # noqa: E402
 
 SKILL = Path(__file__).resolve().parents[1]
 SERVER_NAME = "premiere-connector"
@@ -60,6 +61,23 @@ class ClientError(Exception):
     def __init__(self, message, code):
         super().__init__(message)
         self.code = code
+
+
+def is_storage_sensitive(tool):
+    return tool == "save_project" or tool.startswith("export_")
+
+
+def require_storage_ready(project, tool):
+    if not project:
+        raise ClientError(f"{tool} requires the production root (--project) for storage checks.", 2)
+    try:
+        paused = storage_pauses(project)
+    except OSError as exc:
+        raise ClientError(f"{tool} blocked because the storage pause could not be checked: {exc}", 2) from exc
+    if paused:
+        raise ClientError(f"{tool} blocked by a recorded storage pause. Verify the remount and Premiere "
+                          "media state and use native_build.py --resume --storage-verified.", 2)
+
 
 
 def connector_paths():
@@ -115,13 +133,14 @@ def denied_tools(project=None):
 class Client:
     """A stdio MCP client for one server process. Use as a context manager."""
 
-    def __init__(self, node, server, denied, timeout=90.0, log=None, storage_check=None):
+    def __init__(self, node, server, denied, timeout=90.0, log=None, storage_check=None, project=None):
         self.cmd = [node, server]
         self.log = Path(log) if log else None          # optional JSONL audit of every tool call
         self.denied = set(denied)
         self.timeout = timeout
         # storage_check(level): raises when production storage went away (production_roots.MountedStorage.check).
         # Called with "send" before every tool call, "save" before save_project, and plainly while a reply is awaited.
+        self.project = project
         self.storage_check = storage_check
         self.sent_calls = 0                            # tool calls written to the server (any = Premiere was in use)
         self.proc = None
@@ -202,7 +221,10 @@ class Client:
         self.next_id += 1
         rid = self.next_id
         if method == "tools/call":
-            self._storage("save" if (params or {}).get("name") == "save_project" else "send")
+            tool = (params or {}).get("name", "")
+            if is_storage_sensitive(tool):
+                require_storage_ready(self.project, tool)
+            self._storage("save" if tool == "save_project" else "send")
         self._send({"jsonrpc": "2.0", "id": rid, "method": method, **({"params": params} if params is not None else {})})
         if method == "tools/call":
             self.sent_calls += 1
@@ -318,7 +340,7 @@ def open_client(project=None, timeout=None, log=None, storage_check=None):
         raise ClientError(f"premiere-connector files missing: {', '.join(missing)}", 3)
     if timeout is None:
         timeout = float(os.environ.get("FILM_EDITOR_PRC_TIMEOUT", "90"))
-    return Client(*paths, denied=denied_tools(project), timeout=timeout, log=log, storage_check=storage_check)
+    return Client(*paths, denied=denied_tools(project), timeout=timeout, log=log, storage_check=storage_check, project=project)
 
 
 def probe(project=None, wait=15.0, timeout=None):
@@ -417,11 +439,19 @@ def main(argv=None):
                 if a.json:
                     print(json.dumps(out, indent=2))
                 return 2
+            for tool, _ in calls:
+                if is_storage_sensitive(tool):
+                    require_storage_ready(a.project, tool)
             with open_client(a.project, a.timeout) as c:
                 connected, text = c.status(wait=a.wait)
                 if not connected:
                     raise ClientError(NOT_CONNECTED + f" get_status said: {text.strip()[:300]}", 5)
                 for tool, args in calls:
+                    if is_storage_sensitive(tool):
+                        info = c.call_json("get_project_info")
+                        path = info.get("path") if isinstance(info, dict) else None
+                        if not path or not Path(path).resolve().is_relative_to(Path(a.project).resolve()):
+                            raise ClientError(f"{tool} refused: the open Premiere project is outside --project.", 2)
                     r = c.call(tool, args)
                     out.append(r)
                     if not a.json:

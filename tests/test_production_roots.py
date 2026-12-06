@@ -157,6 +157,17 @@ class Availability(Base):
 
 
 class ActiveStorage(Base):
+    def test_macos_identity_probes_the_mount_for_a_registered_subdirectory(self):
+        import vault
+        self.standard()
+        probe = self.PR.Probe()
+        with patch.object(self.PR.sys, "platform", "darwin"), \
+                patch.object(probe, "mount_point", return_value=self.ext.parent) as mount, \
+                patch.object(vault, "volume_identity", return_value={"volume_uuid": "aaaa-1"}) as identity:
+            self.assertEqual(probe.identity(self.ext)["volume_uuid"], "aaaa-1")
+        mount.assert_called_once_with(self.ext)
+        identity.assert_called_once_with(self.ext.parent)
+
     def test_refuses_a_wrong_registered_source_volume_before_work_begins(self):
         self.standard()
         self.probe.uuids = {str(self.ext.parent): "bbbb-2"}

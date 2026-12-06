@@ -34,6 +34,7 @@ Exit codes: 0 ok, 2 refused or unavailable, 1 usage or configuration error.
 """
 import argparse
 import datetime as dt
+import hashlib
 import json
 import os
 import plistlib
@@ -161,7 +162,7 @@ class Probe:
     def identity(self, path):
         """{'mount_point', 'volume_uuid'} of the volume holding an existing path (vault.py's check)."""
         import vault as V
-        return V.volume_identity(path)
+        return V.volume_identity(self.mount_point(path) if sys.platform == "darwin" else path)
 
     def is_internal(self, path):
         p = Path(path)
@@ -405,6 +406,25 @@ def _volume_entry(path, vols):
     return vols / rel.parts[0] if rel.parts else None
 
 
+def storage_pause_files(project):
+    """Project and data-home markers for the same canonical project path."""
+    root = Path(project).expanduser().resolve()
+    key = hashlib.sha256(os.fsencode(root)).hexdigest()[:16]
+    return root / ".film-editor" / "storage-pause.json", data_home() / "storage-pauses" / f"{key}.json"
+
+
+def storage_pauses(project):
+    markers = []
+    for path in storage_pause_files(project):
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            continue
+        markers.append(path)
+    return markers
+
+
+
 class MountedStorage:
     """Pin a production directory and the removable volumes a running operation reads or writes.
 
@@ -458,6 +478,11 @@ class MountedStorage:
                     self.uuids[Path(root["path"])] = root["volume_uuid"]
             self._pin_volume_of(path, vols, vols_real)
         self.identities = {path: self._identity(path, mounted) for path, mounted in self.directories.items()}
+        self.mount_uuids = {str(p): self.uuids.get(p) for p, mounted in self.directories.items() if mounted}
+        for path, uuid in self.uuids.items():
+            mount = str(self.probe.mount_point(path))
+            if mount in self.mount_uuids:
+                self.mount_uuids[mount] = uuid
         self.last_uuid = self.clock()
 
     def _pin_volume_of(self, path, vols, vols_real):

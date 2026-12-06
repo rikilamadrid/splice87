@@ -271,10 +271,10 @@ def intent_refusals(production_path, project, sources):
                                        Path(sources or Path(production_path).parent).resolve())
     participants = intent._jload(intent.meta_dir(root) / "participants.json", {"participants": {}})["participants"]
     results = intent.check(root, uses, items, intent.Hashes(root), participants)
-    refused = [{"key": f"intent:{r['id']}", "reason": f"director requirement violated ({r['kind']}): {r['text']}"
+    refused = [{"key": f"intent:{r['id']}", "reason": f"director requirement {r['status']} ({r['kind']}): {r['text']}"
                 + "".join(f"; {x['item']} at {x['timeline'][0]}-{x['timeline'][1]} s" for x in r["locations"][:3]),
                 "alternatives": ["change the production", "or record newer director feedback with intent.py supersede"]}
-               for r in results if r["strength"] == "hard" and r["status"] == "violated"]
+               for r in results if intent.blocks_build(r)]
     warnings = [f"director requirement {r['id']} unverified: " + "; ".join(dict.fromkeys(r["uncertain"]))
                 for r in results if r["strength"] == "hard" and r["status"] == "unverified"]
     return refused, warnings

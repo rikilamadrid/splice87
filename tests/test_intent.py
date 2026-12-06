@@ -1,6 +1,8 @@
 """Director intent: the requirements ledger survives revisions and is enforced on real plans by media identity."""
 
 import io
+import argparse
+import hashlib
 import json
 from contextlib import redirect_stdout, redirect_stderr
 from pathlib import Path
@@ -83,7 +85,7 @@ class Intent(unittest.TestCase):
         g = self.root / "graphics" / "collage_v01"
         g.mkdir(parents=True)
         (g / "collage_v01.mov").write_bytes(b"render" * 100)
-        (g / "manifest.json").write_text(json.dumps({"assets": [
+        (g / "manifest.json").write_text(json.dumps({"movie": "collage_v01.mov", "assets": [
             {"role": "clip", "source": str(self.media / "beach.mov"), "in": 3.0, "out": 5.0, "copy": "x"}]}))
         code, rep = self.check(self.plan([self.clip(g / "collage_v01.mov", 0, 3)]))
         self.assertEqual(code, 2)
@@ -173,12 +175,12 @@ class Intent(unittest.TestCase):
         self.assertEqual((code, rep["requirements"][0]["status"]), (0, "advisory"))
 
     def test_both_builders_refuse_before_touching_an_editor(self):
-        import argparse
         import native_build
         import independent_build
         from hashlib import sha256
         self.add("--kind", "exclusion", "--hard", "--text", "no beach", "--media", str(self.media / "beach.mov"))
         plan = self.plan([self.clip(self.media / "beach.mov", 0, 4, id="v1")])
+        import native_build
         args = argparse.Namespace(project=str(self.root), plan=str(plan), media_root=None)
         with self.assertRaises(native_build.BuildError) as e:
             native_build.director_intent_preflight(args)
@@ -197,7 +199,6 @@ class Intent(unittest.TestCase):
 
     # -- review regressions: each was a confirmed way past a hard requirement
     def test_a_rejected_clip_named_without_a_path_is_refused_by_the_native_preflight(self):
-        import argparse
         import native_build
         self.add("--kind", "exclusion", "--hard", "--text", "no beach", "--media", str(self.media / "beach.mov"))
         plan = self.plan([{"kind": "video", "src": "beach.mov", "t0": 0, "t1": 3}])   # found by bin name in Premiere
@@ -241,7 +242,7 @@ class Intent(unittest.TestCase):
         g = self.root / "graphics" / "album"
         g.mkdir(parents=True)
         (g / "album.mov").write_bytes(b"album" * 80)
-        (g / "manifest.json").write_text(json.dumps({"assets": [{"role": "photo", "source": "../../media/aunt.jpg"}]}))
+        (g / "manifest.json").write_text(json.dumps({"movie": "album.mov", "assets": [{"role": "photo", "source": "../../media/aunt.jpg"}]}))
         code, rep = self.check(self.plan([self.clip(g / "album.mov", 0, 3)]))
         self.assertEqual((code, rep["requirements"][0]["status"]), (2, "violated"))
 
@@ -261,7 +262,6 @@ class Intent(unittest.TestCase):
 
     # -- second review round
     def test_a_package_substitution_cannot_hide_a_rejected_photo(self):
-        import argparse
         import native_build
         self.add("--kind", "exclusion", "--hard", "--text", "not the aunt", "--media", str(self.media / "aunt.jpg"))
         plan = self.plan([self.clip(self.media / "aunt.jpg", 0, 3, kind="photo", id="v1")])
@@ -278,16 +278,46 @@ class Intent(unittest.TestCase):
         g = self.root / "graphics" / "title_v01"
         g.mkdir(parents=True)
         (g / "title_v01.mov").write_bytes(b"title" * 70)
-        (g / "manifest.json").write_text(json.dumps({"assets": [{"role": "type", "source": "generated"}]}))
+        (g / "manifest.json").write_text(json.dumps({"movie": "title_v01.mov", "movie_sha256": hashlib.sha256(b"title" * 70).hexdigest(),
+                                             "assets": [{"role": "type", "source": "generated"}]}))
         code, rep = self.check(self.plan([self.clip(g / "title_v01.mov", 0, 3)]))
         self.assertEqual((code, rep["requirements"][0]["status"]), (0, "satisfied"))
+
+    def test_a_generated_only_manifest_cannot_clear_a_sibling_render(self):
+        self.add("--kind", "exclusion", "--hard", "--text", "no beach", "--media", str(self.media / "beach.mov"))
+        g = self.root / "graphics" / "map"
+        g.mkdir(parents=True)
+        (g / "map.mov").write_bytes(b"map")
+        stray = g / "untracked.mov"
+        stray.write_bytes(b"composite")
+        (g / "manifest.json").write_text(json.dumps({"movie": "map.mov", "movie_sha256": hashlib.sha256(b"map").hexdigest(),
+                                             "assets": [{"source": "generated"}]}))
+        plan = self.plan([self.clip(stray, 0, 3)])
+        _, report = self.check(plan)
+        self.assertEqual(report["requirements"][0]["status"], "unverified")
+        import native_build
+        args = argparse.Namespace(project=str(self.root), plan=str(plan), media_root=None)
+        with self.assertRaisesRegex(native_build.BuildError, "no lineage record"):
+            native_build.director_intent_preflight(args)
+
+        import independent_build
+        doc = {"width": 640, "height": 360, "rate": {"numerator": 30, "denominator": 1},
+               "tracks": [{"id": "V1", "kind": "video"}],
+               "media": [{"id": "derive", "file": str(stray.relative_to(self.root)), "kind": "video",
+                          "sha256": hashlib.sha256(stray.read_bytes()).hexdigest()}],
+               "clips": [{"id": "clip", "track": "V1", "media": "derive", "start_frame": 0,
+                          "duration_frames": 30, "in_frame": 0}]}
+        production = self.root / "editing" / "production.json"
+        production.write_text(json.dumps(doc))
+        refused, _ = independent_build.intent_refusals(production, self.root, self.root)
+        self.assertIn("unverified", refused[0]["reason"])
 
     def test_a_motion_kit_source_relative_to_the_production_root(self):
         self.add("--kind", "exclusion", "--hard", "--text", "not the aunt", "--media", str(self.media / "aunt.jpg"))
         g = self.root / "graphics" / "album"
         g.mkdir(parents=True)
         (g / "album.mov").write_bytes(b"album" * 80)
-        (g / "manifest.json").write_text(json.dumps({"assets": [{"role": "photo", "source": "media/aunt.jpg"}]}))
+        (g / "manifest.json").write_text(json.dumps({"movie": "album.mov", "assets": [{"role": "photo", "source": "media/aunt.jpg"}]}))
         code, rep = self.check(self.plan([self.clip(g / "album.mov", 0, 3)]))
         self.assertEqual((code, rep["requirements"][0]["status"]), (2, "violated"))
 
@@ -303,6 +333,21 @@ class Intent(unittest.TestCase):
         self.assertEqual(status["R1"], ("hard", "advisory"))                      # "Active" still counts
         self.assertEqual(status["R?2"], ("hard", "unverified"))                   # a bare sentence is kept
         self.assertIn("never use the beach clip", (self.root / "editing" / "brief.md").read_text())
+
+    def test_named_movie_carries_nested_lineage(self):
+        self.add("--kind", "exclusion", "--hard", "--text", "no beach", "--media", str(self.media / "beach.mov"))
+        root = self.root / "graphics"
+        first, second = root / "first", root / "second"
+        for folder in (first, second):
+            folder.mkdir(parents=True)
+        a, b = first / "inner.mov", second / "outer.mov"
+        a.write_bytes(b"inner")
+        b.write_bytes(b"outer")
+        (first / "manifest.json").write_text(json.dumps({"movie": a.name, "assets": [],
+            "footage": [{"source": str(self.media / "beach.mov"), "in": 0, "out": 1}]}))
+        (second / "manifest.json").write_text(json.dumps({"movie": b.name, "assets": [{"source": str(a)}]}))
+        code, report = self.check(self.plan([self.clip(b, 0, 3)]))
+        self.assertEqual((code, report["requirements"][0]["status"]), (2, "violated"))
 
     def test_a_wrong_declared_digest_does_not_hide_the_file(self):
         self.add("--kind", "exclusion", "--hard", "--text", "no beach", "--media", str(self.media / "beach.mov"))

@@ -390,6 +390,14 @@ class Build(unittest.TestCase):
         doc["clips"][0].update(duration_frames=1000)
         self.assertIn("normal-speed placement", adapter.compile_plan(doc, self.tmp).reason)
 
+    def test_canonical_build_refuses_wrong_source_bytes_before_connector(self):
+        path = self.tmp / "wrong.png"
+        path.write_bytes(PNG)
+        with self.assertRaisesRegex(nb.BuildError, "declared source SHA-256"):
+            import intent
+            nb.verify_source_digests([{"src": path.name, "path": str(path), "source_sha256": "0" * 64}],
+                                     intent.Hashes(self.tmp), lambda: None)
+
     def test_canonical_build_refuses_a_same_size_wrong_existing_project_item_before_mutation(self):
         good_dir, other_dir = self.tmp / "good", self.tmp / "other"
         good_dir.mkdir()
@@ -538,6 +546,19 @@ class Build(unittest.TestCase):
         self.assertGreater(still.stat().st_size, 0)
         imp = [c["arguments"] for c in self.calls("import_media")]
         self.assertIn({"filePaths": [str(still)], "targetBinPath": "02 Photos/Stills"}, imp)
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg not installed")
+    def test_verified_freeze_regenerates_an_untrusted_cached_picture(self):
+        import intent
+        media = self.tmp / "source.mov"
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=64x64:rate=30:duration=1",
+                        str(media)], check=True)
+        item = {"src": media.name, "path": str(media), "still": True, "freeze_at": 0.5}
+        png = Path(nb.extract_stills([item], self.plan)[0]["path"])
+        first = png.read_bytes()
+        png.write_bytes(b"untrusted pixels")
+        got = nb.extract_stills([item], self.plan, hashes=intent.Hashes(self.project))
+        self.assertEqual(Path(got[0]["path"]).read_bytes(), first)
 
     @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg not installed")
     def test_freeze_at_past_the_end_stops_before_premiere(self):
