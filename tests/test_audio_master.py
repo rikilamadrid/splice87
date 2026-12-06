@@ -196,6 +196,81 @@ class AudioMaster(unittest.TestCase):
         gain, wanted, why = am.plan_gain({"integrated_lufs": -30.0, "true_peak_dbtp": -6.0}, -16.0, -2.0, 0.2)
         self.assertEqual((gain, wanted, why), (3.8, 14.0, "true peak"))
 
+    def test_requested_short_term_ceiling_limits_gain_and_is_measured_after_encode(self):
+        out = self.out("quiet.short-term.mp4")
+        code, rec = am.master(self.quiet, out, target=-16.0, short_term_max=-19.0, with_advice=False)
+        self.assertEqual(code, 6, rec["problems"])
+        self.assertEqual(rec["parameters"]["limited_by"], "short-term loudness")
+        self.assertEqual(rec["parameters"]["short_term_ceiling_lufs"], -19.0)
+        self.assertNotIn("alimiter", rec["rounds"][-1]["filter"])
+        after = am.measure(out)["loudness"]
+        self.assertLessEqual(after["short_term_max_lufs"], -19.0)
+        self.assertEqual(after["short_term_max_lufs"], rec["result"]["short_term_max_lufs"])
+        self.assertGreater(rec["result"]["shortfall_lu"], 0.5)
+        self.assertEqual(video_framemd5(out), video_framemd5(self.quiet))
+
+    def test_short_term_measurement_retains_precision_at_a_ceiling(self):
+        def probe_series(command, *args, **kwargs):
+            filter_chain = command[command.index("-af") + 1]
+            metadata = filter_chain.split(":file=", 1)[1].split(",astats", 1)[0]
+            Path(metadata).write_text("lavfi.r128.S=-18.999\n")
+            return 0, "", ""
+
+        with patch.object(am, "run", side_effect=probe_series), \
+                patch.object(am, "parse_ebur128_summary", return_value={"I": -19.0, "LRA": 0.1, "TP": -4.0}):
+            measured = am.loudness(self.quiet)
+        self.assertEqual(measured["short_term_max_lufs"], -18.999)
+        self.assertGreater(measured["short_term_max_lufs"], -19.0)
+
+    def test_persistent_measured_short_term_overshoot_is_not_delivered(self):
+        out = self.out("quiet.short-overshoot.mp4")
+        measure = am.measure
+
+        def observe(path, *args, **kwargs):
+            result = measure(path, *args, **kwargs)
+            if Path(path).stem.endswith(".part"):
+                result["loudness"]["short_term_max_lufs"] = -18.999
+            return result
+
+        with patch.object(am, "measure", side_effect=observe):
+            code, rec = am.master(self.quiet, out, target=-16.0, short_term_max=-19.0, rounds=2, with_advice=False)
+        self.assertEqual(code, 1, rec["problems"])
+        self.assertEqual(len(rec["rounds"]), 2)
+        self.assertLess(rec["rounds"][1]["gain_db"], rec["rounds"][0]["gain_db"])
+        self.assertIn("exceeds", rec["problems"][-1])
+        self.assertFalse(out.exists())
+
+    def test_final_round_does_not_report_an_unapplied_short_term_gain_cap(self):
+        target = -16.0
+        measure = am.measure
+        before = measure(self.quiet)["loudness"]
+        wanted = target - before["integrated_lufs"]
+        ceiling = before["short_term_max_lufs"] + wanted + 0.4
+
+        def observe(path, *args, **kwargs):
+            result = measure(path, *args, **kwargs)
+            if Path(path).stem.endswith(".part"):
+                result["loudness"].update(integrated_lufs=-17.8, short_term_max_lufs=ceiling - 0.1)
+            return result
+
+        out = self.out("quiet.final-short-term-round.mp4")
+        with patch.object(am, "measure", side_effect=observe):
+            code, rec = am.master(self.quiet, out, target=target, short_term_max=ceiling, rounds=1,
+                                  with_advice=False)
+        self.assertEqual(code, 6, rec["problems"])
+        self.assertEqual(len(rec["rounds"]), 1)
+        self.assertAlmostEqual(rec["parameters"]["gain_db"], wanted, places=2)
+        self.assertIsNone(rec["parameters"]["limited_by"])
+
+    def test_unmeasurable_short_term_ceiling_refuses_before_encode(self):
+        short = make(self.out("too-short.mp4"), "sine=d=1", seconds=1)
+        out = self.out("too-short.master.mp4")
+        code, rec = am.master(short, out, short_term_max=-19.0, with_advice=False)
+        self.assertEqual(code, 3, rec["problems"])
+        self.assertIn("no measurable three-second", rec["problems"][-1])
+        self.assertFalse(out.exists())
+        self.assertEqual(rec["rounds"], [])
+
     def test_measure_reports_layout_peaks_and_av(self):
         m = am.measure(self.quiet)
         self.assertEqual(m["probe"]["audio"]["channels"], 2)
@@ -274,6 +349,22 @@ class BuildMasterWiring(unittest.TestCase):
         self.assertTrue(any(p.endswith("master.receipt.json") for p in r["receipts"]))
         pointer = json.loads((self.home / ".film-editor" / "independent" / "wired-default.json").read_text())
         self.assertEqual(pointer["master_audio"], "mastered")
+
+    def test_build_passes_its_short_term_ceiling_into_measured_mastering(self):
+        code, labels = self.build("--render", "--master", "--short-term-max", "-19")
+        self.assertEqual(code, 6)
+        cmd = labels[-1][1]
+        self.assertEqual(cmd[cmd.index("--short-term-max") + 1], "-19.0")
+        master = self.result()["render"]["master_audio"]
+        self.assertEqual(master["parameters"]["short_term_ceiling_lufs"], -19.0)
+        self.assertLessEqual(master["measured_after"]["short_term_max_lufs"], -19.0)
+
+    def test_build_refuses_a_short_term_ceiling_without_mastering_or_with_nan(self):
+        for args in (("--render", "--short-term-max", "-19"), ("--render", "--master", "--short-term-max", "nan")):
+            with self.subTest(args=args):
+                code, labels = self.build(*args)
+                self.assertEqual(code, 2)
+                self.assertEqual(labels, [])
 
     def test_without_master_the_render_keeps_its_name(self):
         code, labels = self.build("--render")

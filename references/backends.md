@@ -171,7 +171,7 @@ Commands:
     independent_build.py check --production P.json --sources DIR [--backend B] [--variant V]
     independent_build.py build --production P.json --sources DIR --project PROJ --artifacts DIR [--render] ...
     independent_build.py build ... --backend kdenlive-mlt --render --master [--destination youtube|reel|square|none]
-                               [--target LUFS] [--tp dBTP] [--limiter] [--bitrate 192k]
+                               [--target LUFS] [--tp dBTP] [--short-term-max LUFS] [--limiter] [--bitrate 192k]
 
 - **Backend choice is explicit.** Pass `--backend`, or record the choice with `backend_plan.py select`. A build that
   disagrees with the recorded choice is refused. Changing it requires `select --change-reason`.
@@ -188,7 +188,10 @@ Commands:
 - **Each step is a measured process.** Staging and rendering each run under `build_receipt.run`, and the render waits on
   the shared gate. The result, `ARTIFACTS/<name>-<time>/<name>.result.json`, records negotiation, staging readback,
   receipts and an ffprobe check of size and duration. Its pointer is `PROJ/.film-editor/independent/<name>.json`.
-- **The final audio master (`--master`, Kdenlive/MLT only, `scripts/audio_master.py`).** After the render check, a
+- **The final audio master (`--master`, Kdenlive/MLT only, `scripts/audio_master.py`).** `--short-term-max LUFS`
+  enforces an optional maximum over the measured three-second windows. The master reduces static gain to respect
+  the ceiling, remeasures the encoded audio, and reports any integrated loudness shortfall. A requested ceiling that
+  cannot be measured or met prevents delivery. Use this option when the production has such a limit. After the render check, a
   separate measured step (`master.receipt.json`) measures the render (integrated, short-term maximum, LRA, true peak,
   sample peak and clipped samples, layout, A/V durations), applies one static gain toward the destination's target
   (delivery-qa.md: YouTube −16.5, Reel and square −16; true peak ≤ −2 dBTP; `--target`/`--tp` override), copies the

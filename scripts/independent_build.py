@@ -11,7 +11,7 @@
                              [--variant V] [--name N] [--render] [--fablecut-app DIR] [--melt PATH]
                              [--proxies DIR [--proxy-height H] [--proxy-gop N]]
                              [--master [--destination youtube|reel|square|none] [--target LUFS] [--tp dBTP]
-                              [--limiter] [--bitrate 192k]]
+                              [--short-term-max LUFS] [--limiter] [--bitrate 192k]]
       construct the editable project (FableCut: import, save, restart, reopen, read back; MLT: write the
       .kdenlive project and read it back), then optionally render it. Each step runs as its own measured
       process with a build receipt (build_receipt /2). The result record goes to ARTIFACTS/<name>.result.json
@@ -34,6 +34,7 @@ and <name>.master.json its record. Exit codes: 0 ok, 1 build or verification fai
 the reason), 6 mastered and delivered but the measured loudness or true peak is outside the destination's range."""
 
 import argparse
+import math
 import hashlib
 import json
 import os
@@ -306,8 +307,12 @@ def cmd_build(a):
     if a.master and not a.render:
         print("--master masters the render: pass --render with it", file=sys.stderr)
         return 2
-    if not a.master and (a.destination or a.target is not None or a.tp is not None or a.limiter):
-        print("--destination, --target, --tp and --limiter belong to --master", file=sys.stderr)
+    if not a.master and (a.destination or a.target is not None or a.tp is not None
+                         or a.short_term_max is not None or a.limiter):
+        print("--destination, --target, --tp, --short-term-max and --limiter belong to --master", file=sys.stderr)
+        return 2
+    if a.short_term_max is not None and not math.isfinite(a.short_term_max):
+        print("--short-term-max must be a finite LUFS value", file=sys.stderr)
         return 2
     production = json.loads(Path(a.production).read_text())
     backend, why = resolve_backend(a.backend, a.project)
@@ -450,6 +455,8 @@ def master_step(a, backend, folder, name, unmastered, production, version):
         mcmd += ["--target", str(a.target)]
     if a.tp is not None:
         mcmd += ["--tp", str(a.tp)]
+    if a.short_term_max is not None:
+        mcmd += ["--short-term-max", str(a.short_term_max)]
     if a.limiter:
         mcmd.append("--limiter")
     receipt, receipt_path = measured(mcmd, backend, "master", folder, outputs=[final], version=version)
@@ -556,6 +563,7 @@ def main(argv=None):
                    help="--master loudness preset (delivery-qa.md targets)")
     b.add_argument("--target", type=float, help="--master integrated LUFS (overrides --destination)")
     b.add_argument("--tp", type=float, help="--master true-peak ceiling, dBTP (default -2)")
+    b.add_argument("--short-term-max", type=float, help="--master three-second loudness ceiling, LUFS")
     b.add_argument("--limiter", action="store_true", help="--master: opt in to a reported true-peak limiter")
     b.add_argument("--bitrate", default="192k", help="--master AAC bitrate")
     im = sub.add_parser("import", help="read a saved FableCut project back into a canonical revision")

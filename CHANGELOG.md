@@ -8,6 +8,10 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 
 ## Unreleased
 
+### Added
+
+- Independent audio mastering can enforce an opt-in three-second loudness ceiling. It measures the encoded master and can preserve the ceiling by leaving the integrated target short.
+
 ### Fixed
 
 - A successful build receipt corroborates the render step. Director compliance reports retain the plan or readback evidence level until the actual exported picture or sound has been checked.

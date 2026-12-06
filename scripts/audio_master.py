@@ -5,13 +5,15 @@
       integrated loudness, short-term maximum, LRA, true peak (EBU R128), sample peak and clipped samples, channel
       layout, and the audio/video durations and start offset. Measured only.
   audio_master.py master IN --out OUT [--destination youtube|reel|square|none] [--target LUFS] [--tp dBTP]
+                         [--short-term-max LUFS]
                          [--tol 0.5] [--bitrate 192k] [--limiter [--lra-tol 1.0]] [--require-stereo]
                          [--tp-margin 0.2] [--rounds 5] [--record PATH] [--no-advice]
       one static gain to the target (the mix's dynamics and balance are untouched), video stream copied bit-exact,
       audio encoded once from IN (AAC, 48 kHz, stereo). If the gain would push true peak above the ceiling, the
       gain is reduced and the shortfall reported: there is no hidden limiting. --limiter opts in to a 4x-oversampled
       true-peak limiter for the full gain; it is reported, and refused when the loudness range moves by more than
-      --lra-tol LU. The delivered file is measured again and the record carries those numbers, never a prediction.
+      --lra-tol LU. The optional 3-second short-term ceiling reduces static gain and is verified on the encoded
+      master. An unmeasurable or unsatisfied requested ceiling prevents delivery. The record carries measured numbers.
 
 Destinations reuse the delivery targets (references/delivery-qa.md): youtube -16.5 LUFS (accepted -17 to -16),
 reel and square -16 (accepted -17 to -15), none -16; true peak at or below -2 dBTP. --target alone accepts
@@ -135,7 +137,7 @@ def loudness(path, prefilter=""):
     count = re.findall(r"Peak count: ([\d.]+)", err)
     sample_peak = float(peak[-1]) if peak and peak[-1] != "-inf" else -math.inf
     m = {"integrated_lufs": summary["I"], "lra_lu": summary["LRA"], "true_peak_dbtp": summary["TP"],
-         "short_term_max_lufs": round(max(short), 1) if short else None,
+         "short_term_max_lufs": max(short) if short else None,
          "sample_peak_dbfs": round(sample_peak, 2) if math.isfinite(sample_peak) else None,
          "clipped_samples": int(float(count[-1])) if count and sample_peak >= -0.1 else 0}
     m["silent"] = summary["TP"] == -math.inf
@@ -259,7 +261,7 @@ def advice(path, target, tp, lo, hi, wanted_gain):
 
 
 def master(src, out, destination=None, target=None, tp=None, tol=0.5, bitrate="192k", limiter=False, lra_tol=1.0,
-           require_stereo=False, tp_margin=0.2, rounds=5, record=None, with_advice=True):
+           require_stereo=False, tp_margin=0.2, rounds=5, record=None, with_advice=True, short_term_max=None):
     """Master SRC into OUT. Returns (exit code, record). The record is written beside OUT in every case."""
     src, out = Path(src).resolve(), Path(out).resolve()
     record_path = Path(record) if record else out.with_suffix(".master.json")
@@ -268,6 +270,7 @@ def master(src, out, destination=None, target=None, tp=None, tol=0.5, bitrate="1
            "input": {"path": str(src)}, "output": {"path": str(out)}, "record": str(record_path),
            "parameters": {"target_lufs": t, "accepted": [lo, hi], "tp_ceiling_dbtp": ceiling, "source": source,
                           "destination": destination, "tol_lu": tol, "codec": "aac", "bitrate": bitrate,
+                          "short_term_ceiling_lufs": short_term_max if fnum(short_term_max) is not None else None,
                           "sample_rate": SR, "channels": 2, "limiter": bool(limiter), "lra_tol_lu": lra_tol,
                           "tp_margin_db": tp_margin, "max_rounds": rounds, "method": None},
            "before": None, "rounds": [], "after": None, "notes": [], "problems": [], "note": NOTE}
@@ -283,6 +286,8 @@ def master(src, out, destination=None, target=None, tp=None, tol=0.5, bitrate="1
 
     work = out.with_name(f"{out.stem}.part{out.suffix}")
     try:
+        if short_term_max is not None and not math.isfinite(short_term_max):
+            raise Refused("the short-term loudness ceiling must be finite")
         if not src.is_file():
             raise Refused(f"no such file: {src}")
         if src == out:
@@ -314,16 +319,27 @@ def master(src, out, destination=None, target=None, tp=None, tol=0.5, bitrate="1
             rec["notes"].append(f"{before['loudness']['clipped_samples']} full-scale samples in the input: clipping "
                                 "is in the mix itself; a gain change cannot repair it (fix the source and rebuild)")
         gain, wanted, limited_by = plan_gain(basis, t, ceiling, tp_margin)
+        short_room = math.inf
+        short_limited = False
+        if short_term_max is not None:
+            measured_short = basis["short_term_max_lufs"]
+            if measured_short is None:
+                raise Refused("the input has no measurable three-second short-term loudness")
+            short_room = round(short_term_max - measured_short, 2)
+            if gain > short_room:
+                gain, limited_by = short_room, "short-term loudness"
+                short_limited = True
         rec["parameters"]["wanted_gain_db"] = wanted
         if with_advice:
             rec["advice"] = advice(src, t, ceiling, lo, hi, wanted)
         lim_at = None
-        if limited_by and limiter:
-            gain, lim_at = wanted, ceiling - tp_margin
+        if limited_by == "true peak" and limiter:
+            gain, lim_at = min(wanted, short_room), ceiling - tp_margin
+            short_limited = wanted > short_room
             rec["parameters"]["method"] = "static gain + opt-in true-peak limiter (4x oversampled alimiter)"
         else:
             rec["parameters"]["method"] = "static gain only (no limiter, no compression)"
-        if limited_by and not limiter:
+        if limited_by == "true peak" and lim_at is None:
             rec["notes"].append(f"true peak limits the gain to {gain:+.2f} dB of the {wanted:+.2f} dB needed "
                                 f"(input true peak {basis['true_peak_dbtp']:+.1f} dBTP, ceiling {ceiling:g})")
         video_before = video_md5(src) if before["probe"]["video"] else None
@@ -339,36 +355,53 @@ def master(src, out, destination=None, target=None, tp=None, tol=0.5, bitrate="1
                 raise Rejected("the encoded file measures silent or unmeasured")
             rec["rounds"].append({"round": n, "gain_db": gain, "limiter_at_dbtp": lim_at, "filter": chain,
                                   "command": cmd, "measured": {k: la[k] for k in
-                                                               ("integrated_lufs", "lra_lu", "true_peak_dbtp")}})
+                                                               ("integrated_lufs", "lra_lu", "true_peak_dbtp",
+                                                                "short_term_max_lufs")}})
+            if short_term_max is not None:
+                measured_short = la["short_term_max_lufs"]
+                if measured_short is None:
+                    raise Rejected("the encoded file has no measurable three-second short-term loudness")
+                over_short = measured_short - short_term_max
+                if over_short > 0:
+                    gain = round(gain - over_short - 0.1, 2)
+                    short_room = min(short_room, gain)
+                    short_limited = True
+                    continue
             over = la["true_peak_dbtp"] - ceiling
             if over > 0:                     # the codec overshot: reduce level and encode again from the input
                 if lim_at is not None:
                     lim_at = round(lim_at - over - max(tp_margin, 0.1), 2)
-                    if la["integrated_lufs"] < lo + 0.3:
-                        gain = round(gain + min(0.7, t - la["integrated_lufs"]), 2)
+                    if la["integrated_lufs"] < lo + 0.3 and not short_limited:
+                        gain = min(short_room, round(gain + min(0.7, t - la["integrated_lufs"]), 2))
                 else:
                     gain = round(gain - over - 0.1, 2)
                     limited_by = "true peak"
                 continue
-            if lim_at is not None and la["integrated_lufs"] < lo and n < rounds:
-                gain = round(gain + min(0.7, t - la["integrated_lufs"]), 2)
+            if lim_at is not None and la["integrated_lufs"] < lo and n < rounds and not short_limited:
+                gain = min(short_room, round(gain + min(0.7, t - la["integrated_lufs"]), 2))
+                short_limited = gain == short_room
                 continue
             spare = round((ceiling - tp_margin) - la["true_peak_dbtp"], 2)
-            if limited_by and lim_at is None and spare > 0.1 and n < rounds:
-                gain = round(gain + spare, 2)          # the codec left headroom: use it, still under the ceiling
+            if limited_by == "true peak" and lim_at is None and spare > 0.1 and n < rounds and not short_limited:
+                gain = min(short_room, round(gain + spare, 2))
+                short_limited = gain == short_room
                 continue
             miss = t - la["integrated_lufs"]
-            if abs(miss) > tol and not limited_by and lim_at is None:
+            if abs(miss) > tol and not limited_by and lim_at is None and not short_limited and n < rounds:
                 gain = round(gain + miss, 2)
-                room = (ceiling - tp_margin) - basis["true_peak_dbtp"]
+                peak_room = (ceiling - tp_margin) - basis["true_peak_dbtp"]
+                room = min(peak_room, short_room)
                 if gain > room:
-                    gain, limited_by = round(room, 2), "true peak"
+                    gain = round(room, 2)
+                    short_limited = room == short_room
+                    limited_by = "short-term loudness" if short_limited else "true peak"
                 continue
             break
         la = after["loudness"]
         rec["parameters"]["gain_db"] = rec["rounds"][-1]["gain_db"]
         lim_at = rec["rounds"][-1]["limiter_at_dbtp"]
-        rec["parameters"]["limited_by"] = limited_by if lim_at is None else None
+        gain_limit = "short-term loudness" if short_limited else (limited_by if lim_at is None else None)
+        rec["parameters"]["limited_by"] = gain_limit
         # checks on the delivered candidate: video bit-exact, duration, layout, dynamics
         checks = {}
         if video_before:
@@ -388,6 +421,9 @@ def master(src, out, destination=None, target=None, tp=None, tol=0.5, bitrate="1
             if la["lra_lu"] is not None and basis["lra_lu"] is not None else None
         rec["checks"] = checks
         rec["after"] = after
+        if short_term_max is not None and la["short_term_max_lufs"] > short_term_max:
+            raise Rejected(f"measured short-term loudness {la['short_term_max_lufs']:g} LUFS exceeds "
+                           f"the {short_term_max:g} LUFS ceiling after {len(rec['rounds'])} encode round(s)")
         if checks["video_bit_exact"] is False:
             raise Rejected("the video stream changed: it must be copied bit-exact")
         if max(abs(d_audio), abs(d_format)) > AAC_FRAME_S + 1e-3:
@@ -418,7 +454,7 @@ def master(src, out, destination=None, target=None, tp=None, tol=0.5, bitrate="1
                          "measured": True}
         if not loud_ok:
             rec["problems"].append(f"measured {I:.1f} LUFS is outside the accepted {lo:g} to {hi:g}"
-                                   + (f" (short by {t - I:.1f} LU: true peak limited the gain)" if limited_by else ""))
+                                   + (f" (short by {t - I:.1f} LU: {gain_limit} limited the gain)" if gain_limit else ""))
         if not tp_ok:
             rec["problems"].append(f"measured true peak {TP:+.1f} dBTP is above {ceiling:g}")
         rec["ok"] = loud_ok and tp_ok
@@ -462,6 +498,7 @@ def main(argv=None):
     ma.add_argument("--destination", choices=list(DESTINATIONS))
     ma.add_argument("--target", type=float, help="integrated LUFS (overrides the destination; accepted +-1 LU)")
     ma.add_argument("--tp", type=float, help=f"true-peak ceiling, dBTP (default {TP_CEILING:g})")
+    ma.add_argument("--short-term-max", type=float, help="maximum three-second loudness, in LUFS")
     ma.add_argument("--tol", type=float, default=0.5, help="LU from the target before another round")
     ma.add_argument("--bitrate", default="192k")
     ma.add_argument("--limiter", action="store_true", help="opt in to a reported true-peak limiter for the full gain")
@@ -481,7 +518,8 @@ def main(argv=None):
         print(json.dumps(m, indent=2) if a.json else line(m))
         return 0
     code, rec = master(a.input, a.out, a.destination, a.target, a.tp, a.tol, a.bitrate, a.limiter, a.lra_tol,
-                       a.require_stereo, a.tp_margin, a.rounds, a.record, not a.no_advice)
+                       a.require_stereo, a.tp_margin, a.rounds, a.record, not a.no_advice,
+                       short_term_max=a.short_term_max)
     b = (rec.get("before") or {}).get("loudness") or {}
     r = rec.get("result") or {}
     print(f"{rec['status']}: before I {b.get('integrated_lufs')} LUFS, LRA {b.get('lra_lu')} LU, TP "
