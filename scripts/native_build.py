@@ -432,7 +432,7 @@ def load_plan(plan_path, pkgs, fps=None, project=None, gfx_bin="03 Graphics"):
     return plan, fps, vids, auds
 
 
-def director_intent_preflight(a):
+def director_intent_preflight(a, vids=None, auds=None):
     """The director's hard requirements (intent.py ledger in editing/brief.json) refuse the build before Premiere
     is touched: a rejected source or range (also through a freeze frame or a rendered composition), a missing
     required inclusion, an unconfirmed person as a named introduction, or unexplained silence of requested camera
@@ -444,19 +444,26 @@ def director_intent_preflight(a):
     items = intent.load_items(root)
     if not items:
         return
-    uses = intent.uses_from_plan(json.loads(Path(a.plan).read_text()), Path(a.plan).resolve().parent, a.media_root)
+    resolved = {"video": vids, "audio": auds} if vids is not None else json.loads(Path(a.plan).read_text())
+    try:                                    # what load_plan resolved: package graphics layers included
+        uses = intent.uses_from_plan(resolved, Path(a.plan).resolve().parent, a.media_root)
+    except ValueError as e:
+        raise BuildError(f"director intent: {e}", 1) from None
     participants = intent._jload(intent.meta_dir(root) / "participants.json", {"participants": {}})["participants"]
     results = intent.check(root, uses, items, intent.Hashes(root), participants)
     for r in results:
         if r["strength"] == "hard" and r["status"] == "unverified":
             print(f"native_build: director requirement {r['id']} unverified: " + "; ".join(dict.fromkeys(r["uncertain"])),
                   file=sys.stderr)
-    bad = [r for r in results if r["strength"] == "hard" and r["status"] == "violated"]
+    bad = [r for r in results if r["strength"] == "hard" and (r["status"] == "violated" or (
+        r["status"] == "unverified" and r["kind"] == "exclusion"))]   # an unidentifiable file may be the rejected one
     if bad:
         raise BuildError("director requirements violated, nothing was built: " + "; ".join(
-            f"{r['id']} {r['kind']} '{r['text']}'" + "".join(f" [{x['item']} at {x['timeline'][0]}-{x['timeline'][1]} s]"
+            f"{r['id']} {r['kind']} '{r['text']}' {r['status']}" + "".join(f" [{x['item']} at {x['timeline'][0]}-{x['timeline'][1]} s]"
                                                           for x in r["locations"][:2]) for r in bad)
-            + " (change the plan, or record newer director feedback with intent.py supersede)", 2)
+            + "".join(f" ({u})" for r in bad for u in dict.fromkeys(r["uncertain"][:1]))
+            + " (change the plan, give the unreadable sources a readable `path` or --media-root, record lineage with "
+              "intent.py lineage, or record newer director feedback with intent.py supersede)", 2)
 
 
 def extract_stills(vids, plan_path, media_root=None, stills_bin="02 Photos/Stills"):
@@ -2559,8 +2566,8 @@ def main(argv=None):
             lease()
         if a.pkg or any(v.get("still") for v in vids):     # imports graphics packages and writes stills
             storage.gate_or_exit(a.project, "import", override=a.storage_override)
+        director_intent_preflight(a, vids, auds)   # before any connector call: rejected material never reaches Premiere
         vids = extract_stills(vids, a.plan, a.media_root, a.stills_bin)
-        director_intent_preflight(a)        # before any connector call: rejected material never reaches Premiere
         log = Path(a.plan).resolve().parent / f"build_{target.replace(' ', '_')}.calls.jsonl"
         journal = Journal(journal_path(a.project, target))
         with prc.open_client(a.project, a.timeout, log=log) as client:

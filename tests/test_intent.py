@@ -195,6 +195,70 @@ class Intent(unittest.TestCase):
         self.assertEqual([r["key"] for r in refused], ["intent:R1"])
         self.assertEqual(independent_build.intent_refusals(str(prod), str(self.media), str(self.root)), ([], []))
 
+    # -- review regressions: each was a confirmed way past a hard requirement
+    def test_a_rejected_clip_named_without_a_path_is_refused_by_the_native_preflight(self):
+        import argparse
+        import native_build
+        self.add("--kind", "exclusion", "--hard", "--text", "no beach", "--media", str(self.media / "beach.mov"))
+        plan = self.plan([{"kind": "video", "src": "beach.mov", "t0": 0, "t1": 3}])   # found by bin name in Premiere
+        code, rep = self.check(plan)
+        self.assertEqual((code, rep["requirements"][0]["status"]), (2, "violated"))
+        plan = self.plan([{"kind": "video", "src": "B0001.mov", "t0": 0, "t1": 3}])   # unreadable, other name
+        with self.assertRaises(native_build.BuildError) as e:
+            native_build.director_intent_preflight(argparse.Namespace(project=str(self.root), plan=str(plan),
+                                                                      media_root=None))
+        self.assertIn("unverified", str(e.exception))
+
+    def test_uppercase_digests_and_production_camera_sound_follow_the_model(self):
+        from hashlib import sha256
+        self.add("--kind", "exclusion", "--hard", "--text", "no beach", "--media", str(self.media / "beach.mov"))
+        self.add("--kind", "sound", "--hard", "--text", "keep the camera sound")
+        digest = sha256((self.media / "beach.mov").read_bytes()).hexdigest().upper()
+        prod = {"width": 640, "height": 360, "rate": {"numerator": 30, "denominator": 1},
+                "tracks": [{"id": "V1", "kind": "video"}],
+                "media": [{"id": "b", "file": "media/beach.mov", "kind": "video", "sha256": digest}],
+                "clips": [{"id": "c1", "track": "V1", "media": "b", "start_frame": 0, "duration_frames": 30}]}
+        p = self.root / "editing" / "production.json"
+        p.write_text(json.dumps(prod))
+        code, out = run("check", "--project", str(self.root), "--production", str(p), "--sources", str(self.root), "--json")
+        rep = json.loads(out[out.index("{"):])
+        status = {r["id"]: r["status"] for r in rep["requirements"]}
+        self.assertEqual(status, {"R1": "violated", "R2": "satisfied"})   # no flag: camera sound plays
+
+    def test_music_alone_never_satisfies_a_camera_sound_requirement(self):
+        self.add("--kind", "sound", "--hard", "--text", "keep the camera sound of the kids")
+        song = self.root / "song.wav"
+        song.write_bytes(b"riff" * 300)
+        video = self.clip(self.media / "market.mov", 0, 4)
+        code, rep = self.check(self.plan([video], [{"src": str(song), "t0": 0, "t1": 4}]))
+        self.assertEqual((code, rep["requirements"][0]["status"]), (2, "violated"))
+        linked = {"src": str(self.media / "market.mov"), "t0": 0, "t1": 4}   # the clip's own sound on an audio track
+        code, rep = self.check(self.plan([video], [linked]))
+        self.assertEqual((code, rep["requirements"][0]["status"]), (0, "satisfied"))
+
+    def test_relative_motion_kit_sources_resolve_from_their_manifest(self):
+        self.add("--kind", "exclusion", "--hard", "--text", "not the aunt photo", "--media", str(self.media / "aunt.jpg"))
+        g = self.root / "graphics" / "album"
+        g.mkdir(parents=True)
+        (g / "album.mov").write_bytes(b"album" * 80)
+        (g / "manifest.json").write_text(json.dumps({"assets": [{"role": "photo", "source": "../../media/aunt.jpg"}]}))
+        code, rep = self.check(self.plan([self.clip(g / "album.mov", 0, 3)]))
+        self.assertEqual((code, rep["requirements"][0]["status"]), (2, "violated"))
+
+    def test_malformed_plans_and_ledger_items_are_reported_not_crashes(self):
+        doc = splice.load_brief(self.root)
+        doc.setdefault("requirements", {})["items"] = [{"id": "R9", "kind": "exclusion", "text": "hand-written",
+                                                        "target": {"media": {"name": "beach.mov"}}}]
+        splice.save_brief(self.root, doc)
+        code, rep = self.check(self.plan([self.clip(self.media / "market.mov", 0, 4)]))
+        r = rep["requirements"][0]
+        self.assertEqual((r["strength"], r["status"]), ("hard", "unverified"))   # kept, conservative, never dropped
+        bad = self.root / "editing" / "bad.json"
+        bad.write_text(json.dumps({"video": [{"src": "x.mov"}]}))
+        code, out = run("check", "--project", str(self.root), "--plan", str(bad))
+        self.assertNotEqual(code, 0)
+        self.assertIn("needs numeric t0 and t1", out)
+
 
 if __name__ == "__main__":
     unittest.main()

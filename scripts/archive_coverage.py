@@ -98,9 +98,10 @@ class Matcher:
     def by_identity(self, sha, size):
         """Assets with this size whose full SHA-256 matches (hashing only same-size local files)."""
         out = []
-        for aid, lp, fs, rs in self.con.execute(
-                "SELECT id, local_path, filesize, resource_size FROM assets WHERE coalesce(resource_size, filesize)=? "
-                "OR filesize=?", (size, size)):
+        rows = self.con.execute("SELECT id, local_path, filesize, resource_size FROM assets WHERE "
+                                "coalesce(resource_size, filesize)=? OR filesize=?", (size, size)) if size is not None \
+            else self.con.execute("SELECT id, local_path, filesize, resource_size FROM assets")   # no size: hash all
+        for aid, lp, fs, rs in rows:
             if lp and Path(lp).is_file() and self.sha_of(aid, lp, Path(lp).stat().st_size) == sha:
                 out.append(aid)
         return out
@@ -129,7 +130,7 @@ def rejected(con, root, matcher):
         media = ((it.get("target") or {}).get("media") or {})
         if it["kind"] != "exclusion" or not media.get("sha256"):
             continue
-        for aid in matcher.by_identity(media["sha256"], media.get("size")):
+        for aid in matcher.by_identity(media["sha256"].lower(), media.get("size")):
             out.setdefault(aid, []).append({"id": it["id"], "range": (it.get("target") or {}).get("range"),
                                             "text": it["text"]})
     return out
@@ -338,7 +339,6 @@ def cmd_sound(a):
     root = Path(a.project).resolve()
     hashes = intent.Hashes(root)
     matcher = Matcher(con, hashes)
-    import production_model as pm
     if a.plan:
         doc = json.loads(Path(a.plan).read_text())
         uses = intent.uses_from_plan(doc, Path(a.plan).resolve().parent, a.media_root)
@@ -348,8 +348,10 @@ def cmd_sound(a):
     else:
         doc = json.loads(Path(a.production).read_text())
         uses = intent.uses_from_production(doc, Path(a.sources or Path(a.production).parent).resolve())
-        decisions = {c.get("id"): c for c in doc.get("clips", [])}
-        kinds = {m["id"]: m.get("kind") for m in doc.get("media", [])}
+        decisions = {("default", c.get("id")): c for c in doc.get("clips", [])}
+        for name, var in (doc.get("variants") or {}).items():
+            for c in (var or {}).get("clips", []) or []:
+                decisions[(name, c.get("id"))] = c
     rows, failures = [], []
     for u in uses:
         if u["lane"] not in ("video", "clips") or u.get("kind") in ("image", "photo", "still"):
@@ -361,13 +363,11 @@ def cmd_sound(a):
             reason = raw.get("reason") if isinstance(raw, dict) else None
             heard = use in ("included", "ducked") if use else None
         else:
-            el = decisions.get(u["item"]) or {}
+            el = decisions.get((u.get("variant") or "default", u["item"])) or decisions.get(("default", u["item"])) or {}
             sa = el.get("source_audio") if isinstance(el.get("source_audio"), dict) else {}
             use, reason = sa.get("use"), sa.get("reason")
-            heard = pm.clip_sound(el, kinds.get(el.get("media"), "video"))
+            heard = bool(u.get("heard"))                  # production_model.clip_sound, as every backend plays it
             use = use or ("included" if heard else "suppressed")
-            if not sa and el.get("audio") is False:
-                use, reason = "suppressed", None
         found, analysed = [], False
         if aid:
             t0, t1 = u["range"]

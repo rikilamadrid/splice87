@@ -210,13 +210,21 @@ class PackageCheck(Base):
         self.assertIn("needs director_intent", self.problems()[0])          # recorded, so it must be checked
         plan = self.root / "editing" / "final-plan.json"
         plan.write_text(json.dumps({"size": [1920, 1080], "video": [
-            {"kind": "video", "src": "footage/beach.mov", "t0": 2, "t1": 5, "sourceIn": 0}]}))
+            {"kind": "video", "src": "../footage/beach.mov", "t0": 2, "t1": 5, "sourceIn": 0}]}))
         p = self.pkg()
         p["director_intent"] = {"plan": "editing/final-plan.json"}
         self.write(p)
         text, r = self.problems()
         self.assertFalse(r["ok"])
         self.assertIn("director requirement R1 violated", text)
+        plan.write_text(json.dumps({"size": [1920, 1080], "video": [
+            {"kind": "video", "src": "elsewhere/B0001.mov", "t0": 0, "t1": 2}]}))    # cannot be identified
+        self.assertIn("R1 cannot be verified", self.problems()[0])
+        p["stage"] = "review"
+        self.write(p)
+        self.assertTrue(self.problems()[1]["ok"])                           # a review export only warns
+        p["stage"] = "definitive"
+        self.write(p)
         plan.write_text(json.dumps({"size": [1920, 1080], "video": []}))
         text, r = self.problems()
         self.assertTrue(r["ok"], text)

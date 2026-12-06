@@ -213,8 +213,21 @@ def cmd_withdraw(a):
 def load_items(root, include_all=False):
     sp = _splice()
     doc = sp.load_brief(root) or {}
-    items = (doc.get("requirements") or {}).get("items", [])
+    items = [normalise(i) for i in (doc.get("requirements") or {}).get("items", []) if isinstance(i, dict)]
     return items if include_all else [i for i in items if i["status"] == "active"]
+
+
+def normalise(i):
+    """A hand-edited or partial item is kept and checked conservatively, never dropped: no strength means hard."""
+    i = dict(i)
+    i.setdefault("status", "active")
+    if i.get("strength") not in ("hard", "preference"):
+        i["strength"] = "hard"
+    i.setdefault("id", "R?")
+    i.setdefault("kind", "other")
+    i.setdefault("text", "")
+    i["provenance"] = {"said_by": "", "at": "", "source": "", **(i.get("provenance") or {})}
+    return i
 
 
 def cmd_list(a):
@@ -228,11 +241,12 @@ def cmd_list(a):
         tgt = i.get("target") or {}
         where = ""
         if "media" in tgt:
-            where = f" [{tgt['media']['name']}" + (f" {tgt['range'][0]}-{tgt['range'][1]} s" if "range" in tgt else "") + "]"
+            where = f" [{tgt['media'].get('name', '?')}" + (f" {tgt['range'][0]}-{tgt['range'][1]} s" if "range" in tgt else "") + "]"
         if "person" in tgt:
             where += f" [person {tgt['person']}]"
         print(f"{i['id']} {i['status']:<10} {i['strength']:<10} {i['kind']:<11} {i['text']}{where}"
-              f"  ({i['provenance']['said_by']}, {i['provenance']['at'][:10]}{', ' + i['provenance']['source'] if i['provenance']['source'] else ''})")
+              f"  ({i['provenance']['said_by'] or '?'}, {(i['provenance']['at'] or '?')[:10]}"
+              f"{', ' + i['provenance']['source'] if i['provenance']['source'] else ''})")
     return 0
 
 
@@ -292,8 +306,10 @@ def harvest_lineage(root, hashes):
         out.setdefault(sha, []).extend(rec["sources"])
     for man in Path(root).glob("graphics/**/manifest.json"):       # Motion Kit renders and their source assets
         m = _jload(man, {})
-        srcs = [{"path": x["source"], **({"range": [x["in"], x.get("out", x["in"])]} if "in" in x else {})}
-                for x in m.get("assets", []) if x.get("source") and x.get("source") != "generated"]
+        srcs = [{"path": str(Path(x["source"]) if Path(x["source"]).is_absolute() else man.parent / x["source"]),
+                 **({"range": [float(x["in"]), float(x["out"]) if x.get("out") is not None else float(x["in"]) + 1e-3]}
+                    if x.get("in") is not None else {})}
+                for x in m.get("assets", []) if isinstance(x, dict) and x.get("source") and x.get("source") != "generated"]
         if not srcs:
             continue
         for render in list(man.parent.glob("*.mov")) + list(man.parent.glob("*.mp4")) + list(man.parent.glob("*.png")):
@@ -324,13 +340,18 @@ def uses_from_plan(plan, plan_dir, media_root=None):
             if not src:
                 continue
             p = Path(src) if Path(src).is_absolute() else base / src
-            t0, t1 = float(it["t0"]), float(it["t1"])
+            try:
+                t0, t1 = float(it["t0"]), float(it["t1"])
+            except (KeyError, TypeError, ValueError):
+                raise ValueError(f"{lane} item {it.get('id') or src}: needs numeric t0 and t1") from None
             if it.get("freeze_at") is not None:
                 rng, how = [float(it["freeze_at"]), float(it["freeze_at"]) + 1e-3], "freeze frame"
             else:
                 s_in = float(it.get("sourceIn") or 0)
                 rng, how = [s_in, s_in + (t1 - t0) * float(it.get("speed") or 1)], lane
+            digest = it.get("source_sha256") if lane == "video" and not it.get("still") else None
             out.append({"path": str(p), "item": it.get("id") or it.get("src"), "lane": lane, "timeline": [t0, t1],
+                        "sha256": digest.lower() if isinstance(digest, str) else None,
                         "range": rng, "how": how, "people": it.get("people") or [], "role": it.get("role"),
                         "kind": it.get("kind"), "source_audio": _audio_use(it.get("source_audio"))})
     return out
@@ -356,8 +377,10 @@ def uses_from_production(doc, prod_dir):
             dur = fr["duration_frames"] / rate if "duration_frames" in fr else el.get("duration", 0)
             src_rate = pm.rate(m["rate"]) if "rate" in m else rate
             s_in = fr["in_frame"] / src_rate if "in_frame" in fr else el.get("in", 0)
+            digest = m.get("sha256")
             out.append({"path": str((prod_dir / m["file"]) if not Path(m["file"]).is_absolute() else m["file"]),
-                        "sha256": m.get("sha256"), "item": el.get("id"), "lane": row["section"],
+                        "sha256": digest.lower() if isinstance(digest, str) else None,
+                        "heard": row["section"] == "clips" and pm.clip_sound(el, m.get("kind", "video")), "item": el.get("id"), "lane": row["section"],
                         "timeline": [float(start), float(start + dur)], "range": [float(s_in), float(s_in + dur)],
                         "how": row["section"], "people": el.get("people") or [], "role": el.get("role"),
                         "kind": m.get("kind"), "source_audio": _audio_use(el.get("source_audio")),
@@ -383,13 +406,28 @@ def check(root, uses, items, hashes, participants, level="planned"):
             if not s.get("sha256"):
                 got = hashes.identity(s["path"])
                 s["sha256"] = got and got["sha256"]
+            if isinstance(s.get("sha256"), str):
+                s["sha256"] = s["sha256"].lower()
+    camera = {u["sha256"] for u in uses if u["lane"] in ("video", "clips") and u["sha256"]
+              and u.get("kind") in (None, "video", "mov")}
+    for u in uses:                         # whose camera sound is actually in the cut (never music, SFX or VO)
+        if "heard" not in u:
+            if u["lane"] == "audio":
+                u["heard"] = bool(u["sha256"] and u["sha256"] in camera) or u.get("source_audio") in ("included", "ducked")
+            else:
+                u["heard"] = u.get("source_audio") in ("included", "ducked")
     results = []
     for it in items:
         r = {"id": it["id"], "kind": it["kind"], "strength": it["strength"], "text": it["text"], "level": level,
              "locations": [], "uncertain": []}
         tgt = it.get("target") or {}
-        if it["kind"] in MEDIA_KINDS and "media" in tgt:
-            want = tgt["media"]["sha256"]
+        if it["kind"] in MEDIA_KINDS and "media" in tgt and not tgt["media"].get("sha256"):
+            r["status"] = "unverified" if it["kind"] == "exclusion" else "violated"
+            r["uncertain"].append("the requirement's media has no recorded identity (size + SHA-256): re-record it "
+                                  "with intent.py supersede --media FILE")
+        elif it["kind"] in MEDIA_KINDS and "media" in tgt:
+            want = tgt["media"]["sha256"].lower()
+            want_name = tgt["media"].get("name")
             rng = tgt.get("range")
             hits = []
             for u in uses:
@@ -399,7 +437,12 @@ def check(root, uses, items, hashes, participants, level="planned"):
                     if s.get("sha256") == want and (rng is None or "range" not in s or _overlap(s["range"], rng)):
                         hits.append({**_loc(u), "via": f"derived asset {Path(u['path']).name}"})
                 if u["sha256"] is None:
+                    if want_name and Path(u["path"]).name == want_name and (rng is None or _overlap(u["range"], rng)):
+                        hits.append({**_loc(u), "via": "the rejected file's name (its bytes are not readable here, "
+                                                       "so the match is by name only)"})
                     r["uncertain"].append(f"{Path(u['path']).name} is not readable here: its identity is unknown")
+                elif any(s.get("sha256") is None for s in u["sources"]):
+                    r["uncertain"].append(f"{Path(u['path']).name}: a lineage source is not readable here")
                 elif not u["sources"] and looks_derived(u["path"]):
                     r["uncertain"].append(f"{Path(u['path']).name} looks derived but has no lineage record")
             r["locations"] = hits
@@ -422,9 +465,8 @@ def check(root, uses, items, hashes, participants, level="planned"):
                                         or "camera" in it["text"].lower()):
             vids = [u for u in uses if u["lane"] in ("video", "clips") and (u.get("kind") in (None, "video", "mov"))]
             accounted = [u for u in vids if u.get("source_audio")]
-            heard = [u for u in vids if u.get("source_audio") in ("included", "ducked")] + \
-                    [u for u in uses if u["lane"] == "audio"]
-            unexplained = [u for u in vids if not u.get("source_audio")]
+            heard = [u for u in uses if u.get("heard")]
+            unexplained = [u for u in vids if not u.get("source_audio") and not u.get("heard")]
             r["locations"] = [_loc(u) for u in heard]
             r["detail"] = {"video_items": len(vids), "with_source_audio_decision": len(accounted),
                            "source_audio_heard": len(heard)}
@@ -457,6 +499,13 @@ def cmd_check(a):
     hashes = Hashes(root)
     participants = _jload(meta_dir(root) / "participants.json", {"participants": {}})["participants"]
     level = "planned"
+    try:
+        return _check_inputs(a, root, items, hashes, participants, level)
+    except ValueError as e:
+        raise SystemExit(f"intent check: {e}") from None
+
+
+def _check_inputs(a, root, items, hashes, participants, level):
     if a.plan:
         uses = uses_from_plan(json.loads(Path(a.plan).read_text()), Path(a.plan).resolve().parent, a.media_root)
     elif a.production:
@@ -468,7 +517,7 @@ def cmd_check(a):
         level = "readback-verified"
     if a.render:
         rec = json.loads(Path(a.render).read_text())
-        if a.production and rec.get("production_sha256") == hashlib.sha256(Path(a.production).read_bytes()).hexdigest() \
+        if a.production and not a.plan and not a.readback and rec.get("production_sha256") == hashlib.sha256(Path(a.production).read_bytes()).hexdigest() \
                 and (rec.get("render") or {}).get("ok"):
             level = "render-verified"
         else:
@@ -477,7 +526,9 @@ def cmd_check(a):
     results = check(root, uses, items, hashes, participants, level)
     hard = [r for r in results if r["strength"] == "hard" and r["status"] == "violated"]
     report = {"schema": "splice87.intent-check/1", "at": now(), "level": level, "requirements": results,
-              "hard_violations": [r["id"] for r in hard], "ok": not hard}
+              "hard_violations": [r["id"] for r in hard],
+              "hard_unverified": [r["id"] for r in results if r["strength"] == "hard" and r["status"] == "unverified"],
+              "ok": not hard}
     if a.out:
         Path(a.out).write_text(json.dumps(report, indent=1) + "\n")
     if a.json:

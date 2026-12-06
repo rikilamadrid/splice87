@@ -632,7 +632,7 @@ def check(root, package=None):
 
 
 def director_intent_gate(root, di, stage, path):
-    """Hard director requirements block delivery when violated; unverified ones are reported, never passed."""
+    """Hard director requirements block delivery when violated, and at the definitive stage also when unverified."""
     import intent
     try:
         items = intent.load_items(root)
@@ -648,32 +648,42 @@ def director_intent_gate(root, di, stage, path):
         return [], [f"WARNING: {len(items)} director requirement(s) recorded but not checked (no director_intent block)"]
     files = {k: path(di.get(k), f"director intent {k}") if di.get(k) else None
              for k in ("plan", "production", "readback", "render")}
-    sources = (root / di["sources"]) if di.get("sources") else None
     if not (files["plan"] or files["production"]):
         return ["director_intent: name the plan or the production that was delivered"], []
+    media_root = (root / di["media_root"]) if di.get("media_root") else None    # as native_build --media-root
     hashes = intent.Hashes(root)
     participants = intent._jload(intent.meta_dir(root) / "participants.json", {"participants": {}})["participants"]
-    media_root = (root / di["media_root"]) if di.get("media_root") else root     # relative plan sources
-    if files["readback"]:
-        uses, level = intent.uses_from_plan(json.loads(files["readback"].read_text()), root, media_root), "readback-verified"
-    elif files["plan"]:
-        uses, level = intent.uses_from_plan(json.loads(files["plan"].read_text()), root, media_root), "planned"
-    else:
-        uses, level = intent.uses_from_production(json.loads(files["production"].read_text()),
-                                                  (sources or files["production"].parent).resolve()), "planned"
-    if files["render"] and files["production"]:
-        rec = json.loads(files["render"].read_text())
-        if rec.get("production_sha256") == hashlib.sha256(files["production"].read_bytes()).hexdigest() \
-                and (rec.get("render") or {}).get("ok"):
-            level = "render-verified"
-    results = intent.check(root, uses, items, hashes, participants, level)
+    try:
+        if files["readback"]:
+            uses = intent.uses_from_plan(json.loads(files["readback"].read_text()), files["readback"].parent, media_root)
+            level = "readback-verified"
+        elif files["plan"]:
+            uses = intent.uses_from_plan(json.loads(files["plan"].read_text()), files["plan"].parent, media_root)
+            level = "planned"
+        else:
+            sources = (root / di["sources"]) if di.get("sources") else files["production"].parent
+            uses = intent.uses_from_production(json.loads(files["production"].read_text()), sources.resolve())
+            level = "planned"
+            if files["render"]:                  # the level rises only when the production itself was checked
+                rec = json.loads(files["render"].read_text())
+                if rec.get("production_sha256") == hashlib.sha256(files["production"].read_bytes()).hexdigest() \
+                        and (rec.get("render") or {}).get("ok"):
+                    level = "render-verified"
+        results = intent.check(root, uses, items, hashes, participants, level)
+    except (OSError, ValueError, SystemExit) as e:
+        return [f"director intent: the delivered cut cannot be checked ({e})"], []
     problems, verified = [], []
     for r in results:
         if r["strength"] == "hard" and r["status"] == "violated":
             where = "; ".join(f"{x['item']} at {x['timeline'][0]}-{x['timeline'][1]} s" for x in r["locations"][:3])
             problems.append(f"director requirement {r['id']} violated ({r['kind']}): {r['text']}" + (f" [{where}]" if where else ""))
         elif r["strength"] == "hard" and r["status"] == "unverified":
-            verified.append(f"WARNING: director requirement {r['id']} UNVERIFIED: " + "; ".join(dict.fromkeys(r["uncertain"])))
+            why = "; ".join(dict.fromkeys(r["uncertain"]))
+            if stage == "definitive":
+                problems.append(f"director requirement {r['id']} cannot be verified ({r['kind']}): {why} "
+                                "(make the sources readable, record lineage with intent.py lineage, or ask the director)")
+            else:
+                verified.append(f"WARNING: director requirement {r['id']} UNVERIFIED: {why}")
     ok_hard = sum(1 for r in results if r["strength"] == "hard" and r["status"] == "satisfied")
     verified.append(f"director intent checked at {level}: {ok_hard}/{len(hard)} hard requirement(s) satisfied; "
                     f"{len(items) - len(hard)} preference(s) left to creative review")
