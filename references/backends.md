@@ -152,8 +152,10 @@ is ready.
 
 Known limits of the independent route (as of 1.19):
 - Editor changes come back one way, by `import`; there is no live synchronisation, and unmapped edits refuse.
-- The final loudness step is Premiere's (`native_finish.py`). On this route `verify_export.py` measures the master and
-  warns, but nothing applies the gain: set clip, music and SFX `gain_db` in the production and rebuild.
+- The final loudness step is one static gain (`build --render --master`, below). Balance is not mastered: music masking
+  speech, abrupt jumps or one hot event are reported as advice and fixed in the production (music and SFX `gain_db`,
+  fades, ducks), then rebuilt. MLT has no per-clip gain for camera sound yet, and voice masking is measured only with
+  stems (`audio_qa.py --stems`).
 - Kdenlive is a render route: opening the generated `.kdenlive` in the Kdenlive GUI for hand editing is not verified,
   and MLT skips markers (recorded as skipped).
 - FableCut exports from original camera media are slow (3.5 fps measured); use `--proxies` for drafts and MLT for the
@@ -163,6 +165,8 @@ Commands:
 
     independent_build.py check --production P.json --sources DIR [--backend B] [--variant V]
     independent_build.py build --production P.json --sources DIR --project PROJ --artifacts DIR [--render] ...
+    independent_build.py build ... --backend kdenlive-mlt --render --master [--destination youtube|reel|square|none]
+                               [--target LUFS] [--tp dBTP] [--limiter] [--bitrate 192k]
 
 - **Backend choice is explicit.** Pass `--backend`, or record the choice with `backend_plan.py select`. A build that
   disagrees with the recorded choice is refused. Changing it requires `select --change-reason`.
@@ -179,6 +183,21 @@ Commands:
 - **Each step is a measured process.** Staging and rendering each run under `build_receipt.run`, and the render waits on
   the shared gate. The result, `ARTIFACTS/<name>-<time>/<name>.result.json`, records negotiation, staging readback,
   receipts and an ffprobe check of size and duration. Its pointer is `PROJ/.film-editor/independent/<name>.json`.
+- **The final audio master (`--master`, Kdenlive/MLT only, `scripts/audio_master.py`).** After the render check, a
+  separate measured step (`master.receipt.json`) measures the render (integrated, short-term maximum, LRA, true peak,
+  sample peak and clipped samples, layout, A/V durations), applies one static gain toward the destination's target
+  (delivery-qa.md: YouTube −16.5, Reel and square −16; true peak ≤ −2 dBTP; `--target`/`--tp` override), copies the
+  video bit-exact (packet MD5 compared) and encodes the audio once (AAC 48 kHz stereo). When the gain would pass the
+  true-peak ceiling it is reduced and the shortfall reported; nothing limits unless `--limiter` is given, and that
+  limiter is reported and refused when the loudness range moves by more than 1 LU. The delivered file is measured again
+  and only those numbers are recorded. The unmastered render stays as `<name>.unmastered.mp4`; `<name>.mp4` is the
+  deliverable and `<name>.master.json` its record (input and output sha256, before, parameters, ffmpeg commands, after,
+  tool versions, and `audio_qa.py` balance advice). The result records `render.master_audio`; a refused or rejected
+  master fails the build (exit 1), a delivered master outside the accepted range exits 6. Digital silence, more than
+  two channels, a failed measurement or a duration change beyond one AAC frame are refused or rejected. `--master` with
+  FableCut or `--proxies` is refused: a draft is never a master. Status: synthetic-tested (`tests/test_audio_master.py`)
+  and exercised once end to end on a 16 s synthetic production through melt: −26.6 → −16.6 LUFS, LRA 2.6 → 2.5 LU,
+  true peak −14.3 → −4.2 dBTP, video packets identical. Measured by automated analysis; nobody has listened.
 - **Editing proxies (FableCut only, `scripts/proxies.py`).** `build --proxies DIR` stages the editor with
   constant-frame-rate H.264/AAC proxies (at most 1080p, GOP 15, `yuv420p`, audio kept) of the camera video. Proxies sit
   in `DIR/<source sha256>/` and are reused, never copied twice. The canonical production still names the originals. The

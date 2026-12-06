@@ -78,6 +78,16 @@ The numbers reported are the delivered file's. If the offset would push true pea
 offset and report the shortfall instead of adding a limiter. A per-clip Hard Limiter placed at build time
 (Maximum Amplitude is normalised: 1.0 = 0 dB, linear in dB to 0 = −100 dB, so −2.5 dB is 0.975) is a safety
 ceiling only. Check the loudness range against the previous version: a sharp drop means something is limiting.
+
+### Finishing loudness on the independent route
+
+A Kdenlive/MLT master gets the same final step from `independent_build.py build --render --master --destination
+youtube|reel` (or `audio_master.py master RENDER --out FINAL` on any rendered file): one static gain from the measured
+render, reduced with the shortfall reported when true peak would pass the ceiling, the video stream copied bit-exact,
+the delivered file measured again (`references/backends.md` § Independent adapters). A limiter only with `--limiter`,
+reported, and refused if the loudness range moves by more than 1 LU. When the report's advice names a balance problem
+(a hot event blocking the gain, an abrupt rise, music over a voice), fix it in the production (music and SFX `gain_db`,
+fades, ducks) and rebuild; the master never fixes balance.
 Measured is not heard: the director's listening verdict still decides.
 
 ## 6. Editable Premiere audio via FCP XML (verified in production)

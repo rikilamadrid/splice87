@@ -10,6 +10,8 @@
   independent_build.py build --production P.json --sources DIR --project PROJ --artifacts DIR [--backend B]
                              [--variant V] [--name N] [--render] [--fablecut-app DIR] [--melt PATH]
                              [--proxies DIR [--proxy-height H] [--proxy-gop N]]
+                             [--master [--destination youtube|reel|square|none] [--target LUFS] [--tp dBTP]
+                              [--limiter] [--bitrate 192k]]
       construct the editable project (FableCut: import, save, restart, reopen, read back; MLT: write the
       .kdenlive project and read it back), then optionally render it. Each step runs as its own measured
       process with a build receipt (build_receipt /2). The result record goes to ARTIFACTS/<name>.result.json
@@ -22,8 +24,14 @@ backend cannot represent stop the build before anything is written; nothing is d
 --proxies DIR (FableCut only) stages the editor with constant-frame-rate proxies of the camera video (made by
 proxies.py, kept in DIR keyed by source sha256) so editing and draft exports are practical. The canonical
 production is unchanged and the result record says "media": "proxy" with the source->proxy mapping. A proxy is
-never a master: the MLT path refuses --proxies, and final renders read the original media. Exit codes: 0 ok,
-1 build or verification failed, 2 usage, 3 unsupported (with the reason)."""
+never a master: the MLT path refuses --proxies, and final renders read the original media.
+
+--master (Kdenlive/MLT with --render only) adds the final audio step after the render check, as its own measured
+process (audio_master.py): one static gain to the destination's loudness target, reduced rather than limited when
+true peak would pass the ceiling (--limiter opts in to a reported limiter), video copied bit-exact, the delivered
+file measured again. The unmastered render stays as <name>.unmastered.mp4; the mastered <name>.mp4 is the deliverable
+and <name>.master.json its record. Exit codes: 0 ok, 1 build or verification failed, 2 usage, 3 unsupported (with
+the reason), 6 mastered and delivered but the measured loudness or true peak is outside the destination's range."""
 
 import argparse
 import hashlib
@@ -295,6 +303,12 @@ def cmd_check(a):
 
 
 def cmd_build(a):
+    if a.master and not a.render:
+        print("--master masters the render: pass --render with it", file=sys.stderr)
+        return 2
+    if not a.master and (a.destination or a.target is not None or a.tp is not None or a.limiter):
+        print("--destination, --target, --tp and --limiter belong to --master", file=sys.stderr)
+        return 2
     production = json.loads(Path(a.production).read_text())
     backend, why = resolve_backend(a.backend, a.project)
     if not backend:
@@ -311,6 +325,10 @@ def cmd_build(a):
         return 3
     if not report["ok"]:
         print(json.dumps(report["refused"], indent=2), file=sys.stderr)
+        return 3
+    if a.master and (a.proxies or backend != "kdenlive-mlt"):
+        print("--master is for the Kdenlive/MLT master from the original media: a FableCut export or a draft from "
+              "proxies is never a master", file=sys.stderr)
         return 3
     if a.proxies and backend != "fablecut":
         print(f"--proxies is for the FableCut editing path only: {backend} renders masters, and a master is never "
@@ -364,7 +382,7 @@ def cmd_build(a):
               "production_sha256": hashlib.sha256(Path(a.production).read_bytes()).hexdigest(),
               "status": "synthetic-tested" if stage.get("ok") else "failed", "render": None}
     if stage.get("ok") and a.render:
-        output = folder / f"{name}.mp4"
+        output = folder / (f"{name}.unmastered.mp4" if a.master else f"{name}.mp4")
         if backend == "fablecut":
             rcmd = [sys.executable, str(Path(__file__).resolve()), "_fablecut-render", "--fablecut-app",
                     str(Path(app).resolve()), "--data", stage["editor_data"], "--project-id", stage["project_id"],
@@ -383,20 +401,85 @@ def cmd_build(a):
         # a draft from proxies is validated as a draft, never with the word a master earns
         record["status"] = ("draft-validated" if record["media"] == "proxy" else "render-validated") if check["ok"] \
             else "failed"
+        if a.master and check["ok"]:
+            master_audio = master_step(a, backend, folder, name, output, production, version)
+            record["receipts"].append(master_audio.pop("receipt"))
+            record["render"]["master_audio"] = master_audio
+            if master_audio["delivered"]:
+                record["render"]["unmastered"] = str(output)
+                record["render"]["output"] = master_audio["output"]
+            else:
+                record["status"] = "failed"     # mastering was asked for and nothing was delivered
     record["master"] = record["media"] != "proxy" and bool(record["render"]) and record["status"] == "render-validated"
     record["ok"] = record["status"] != "failed"
+    master_audio = (record["render"] or {}).get("master_audio")
     (folder / f"{name}.result.json").write_text(json.dumps(record, indent=2, default=str) + "\n")
     pointer = Path(a.project) / ".film-editor" / "independent" / f"{name}.json"
     pointer.parent.mkdir(parents=True, exist_ok=True)
     pointer.write_text(json.dumps({"result": str(folder / f"{name}.result.json"), "status": record["status"],
-                                   "media": record["media"], "master": record["master"], "backend": backend, "at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}, indent=2) + "\n")
+                                   "media": record["media"], "master": record["master"], "backend": backend,
+                                   "master_audio": master_audio and master_audio["status"],
+                                   "at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}, indent=2) + "\n")
     summary = f"{backend} {name}: {record['status']}; project {', '.join(stage.get('artifacts') or [])}"
     if record["render"]:
         summary += f"; render {record['render']['output']} " + ("ok" if record["render"]["ok"] else str(record["render"]))
+    if master_audio:
+        summary += "; master audio " + master_audio["status"]
+        if master_audio.get("measured_after"):
+            m = master_audio["measured_after"]
+            summary += (f" (measured {m['integrated_lufs']} LUFS, LRA {m['lra_lu']} LU, TP {m['true_peak_dbtp']} dBTP)")
+        summary += "".join(f"\n  {p}" for p in master_audio.get("problems") or [])
+        summary += "".join(f"\n  advice: {x}" for x in master_audio.get("advice") or [])
     if not stage.get("ok"):
         summary += f"; {stage.get('unsupported') or stage.get('reason') or stage.get('readback')}"
     print(summary)
+    if record["ok"] and master_audio and master_audio["status"] == "mastered-outside-target":
+        return 6
     return 0 if record["ok"] else 1
+
+
+def master_step(a, backend, folder, name, unmastered, production, version):
+    """Run audio_master.py on the checked render as its own measured process; summarise its record."""
+    final = folder / f"{name}.mp4"
+    record_path = folder / f"{name}.master.json"
+    mcmd = [sys.executable, str(SCRIPTS / "audio_master.py"), "master", str(unmastered), "--out", str(final),
+            "--record", str(record_path), "--bitrate", a.bitrate]
+    if a.destination:
+        mcmd += ["--destination", a.destination]
+    if a.target is not None:
+        mcmd += ["--target", str(a.target)]
+    if a.tp is not None:
+        mcmd += ["--tp", str(a.tp)]
+    if a.limiter:
+        mcmd.append("--limiter")
+    receipt, receipt_path = measured(mcmd, backend, "master", folder, outputs=[final], version=version)
+    rec = {}
+    if record_path.is_file():
+        try:
+            rec = json.loads(record_path.read_text())
+        except ValueError:
+            rec = {}
+    delivered = receipt.get("exit_code") in (0, 6) and final.is_file() and bool(rec.get("result"))
+    status = rec.get("status") or "failed"
+    out = {"status": status if delivered or status in ("refused", "rejected") else "failed",
+           "delivered": delivered, "record": str(record_path), "receipt": str(receipt_path),
+           "exit_code": receipt.get("exit_code"), "parameters": rec.get("parameters"),
+           "problems": rec.get("problems") or ([] if rec else [receipt.get("error") or "audio_master wrote no record"]),
+           "notes": rec.get("notes") or [], "advice": (rec.get("advice") or {}).get("advice", []),
+           "note": rec.get("note")}
+    before = ((rec.get("before") or {}).get("loudness") or {})
+    out["measured_before"] = {k: before.get(k) for k in ("integrated_lufs", "lra_lu", "true_peak_dbtp",
+                                                         "short_term_max_lufs")} if before else None
+    out["measured_after"] = rec.get("result")
+    out["video_bit_exact"] = (rec.get("checks") or {}).get("video_bit_exact")
+    if delivered:
+        out["output"] = str(final)
+        out["output_sha256"] = rec["output"].get("sha256")
+        check = check_render(final, expected_output(production, a.variant))
+        out["render_check"] = check
+        if not check["ok"]:
+            out.update(delivered=False, status="failed", problems=out["problems"] + check.get("problems", []))
+    return out
 
 
 def saved_project_file(data, project_id):
@@ -467,6 +550,14 @@ def main(argv=None):
     b.add_argument("--proxies", help="FableCut only: directory of editing proxies (generated on demand)")
     b.add_argument("--proxy-height", type=int, default=1080)
     b.add_argument("--proxy-gop", type=int, default=15)
+    b.add_argument("--master", action="store_true",
+                   help="Kdenlive/MLT --render only: final audio master (audio_master.py) after the render check")
+    b.add_argument("--destination", choices=("youtube", "reel", "square", "none"),
+                   help="--master loudness preset (delivery-qa.md targets)")
+    b.add_argument("--target", type=float, help="--master integrated LUFS (overrides --destination)")
+    b.add_argument("--tp", type=float, help="--master true-peak ceiling, dBTP (default -2)")
+    b.add_argument("--limiter", action="store_true", help="--master: opt in to a reported true-peak limiter")
+    b.add_argument("--bitrate", default="192k", help="--master AAC bitrate")
     im = sub.add_parser("import", help="read a saved FableCut project back into a canonical revision")
     im.add_argument("--production", required=True)
     im.add_argument("--result", required=True, help="the build's <name>.result.json")

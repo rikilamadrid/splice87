@@ -187,6 +187,7 @@ From one personal production (Premiere 26.3, macOS), director-approved; the code
 | Native gain-only finish (`native_finish.py`), Hard Limiter and Level scales (`premiere_levels.py`) | **Tested** (scales **verified** in production) | conversions tested; export/measure/offset loop tested with a fake export |
 | Required export audio measurements (`verify_export.py`, `native_finish.py`) | **Tested offline** | synthetic export QA and failure injection; native gain and publication guards exercised with the fake Premiere connector |
 | HLG through XML import needs SDR Conform | **Verified** | measured on the export before and after |
+| Independent final audio master (`independent_build.py --master`, `audio_master.py`) | **Tested offline**, one synthetic end-to-end run | static gain, true-peak shortfall, opt-in limiter, refusals and bit-exact video on ffmpeg fixtures; one 16 s melt render mastered −26.6 → −16.6 LUFS; never on a real film yet |
 | Audio-only pre-mix measurement (`export_audio` + `audio_qa.py`) | **Demonstrated** | located the clips over −2 dBTP before the picture render |
 
 ## Media intelligence
