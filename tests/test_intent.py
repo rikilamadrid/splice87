@@ -163,6 +163,45 @@ class Intent(unittest.TestCase):
         rep = json.loads(out[out.index("{"):])
         self.assertEqual(rep["requirements"][0]["locations"][0]["timeline"], [1.0, 3.0])
 
+    def test_matching_render_receipt_does_not_verify_director_compliance(self):
+        self.add("--kind", "exclusion", "--hard", "--text", "no beach", "--media", str(self.media / "beach.mov"))
+        prod = self.root / "editing" / "production.json"
+        prod.write_text(json.dumps({
+            "width": 640, "height": 360, "rate": {"numerator": 30, "denominator": 1},
+            "tracks": [{"id": "V1", "kind": "video"}],
+            "media": [{"id": "m", "file": "media/market.mov", "kind": "video",
+                       "sha256": hashlib.sha256((self.media / "market.mov").read_bytes()).hexdigest()}],
+            "clips": [{"id": "c1", "track": "V1", "media": "m", "start_frame": 0, "duration_frames": 60,
+                       "in_frame": 0}],
+        }))
+        receipt = self.root / "editing" / "result.json"
+        receipt.write_text(json.dumps({"production_sha256": hashlib.sha256(prod.read_bytes()).hexdigest(),
+                                      "render": {"ok": True}}))
+        argv = ("check", "--project", str(self.root), "--production", str(prod), "--sources", str(self.root),
+                "--render", str(receipt), "--json")
+        code, out = run(*argv)
+        self.assertEqual(code, 0, out)
+        planned = json.loads(out)
+        self.assertIn("matches the production SHA-256", planned["render_note"])
+        self.assertEqual(planned["level"], "planned")
+        self.assertEqual(planned["requirements"][0]["level"], "planned")
+
+        readback = self.plan([self.clip(self.media / "market.mov", 0, 2)])
+        code, out = run(*argv, "--readback", str(readback))
+        self.assertEqual(code, 0, out)
+        self.assertEqual(json.loads(out)["level"], "readback-verified")
+
+        doc = json.loads(prod.read_text())
+        doc["media"][0].update(file="media/beach.mov",
+                               sha256=hashlib.sha256((self.media / "beach.mov").read_bytes()).hexdigest())
+        prod.write_text(json.dumps(doc))
+        code, out = run(*argv)
+        self.assertEqual(code, 2, out)
+        changed = json.loads(out)
+        self.assertEqual(changed["level"], "planned")
+        self.assertIn("does not establish", changed["render_note"])
+        self.assertEqual(changed["hard_violations"], ["R1"])
+
     def test_a_resumed_session_sees_the_hard_requirements(self):
         self.add("--kind", "exclusion", "--hard", "--text", "no beach", "--media", str(self.media / "beach.mov"))
         self.add("--kind", "tone", "--text", "warm")

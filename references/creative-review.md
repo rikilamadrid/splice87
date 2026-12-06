@@ -105,7 +105,8 @@ Before a revision is shown, report every active requirement in the ledger (`inte
 1. **planned**: the plan or production does it.
 2. **implemented**: the build ran.
 3. **readback-verified**: the editor's timeline readback (`--readback`) does it.
-4. **render-verified**: a build result bound to this production's SHA-256 (`--render`) does it.
+4. **render-verified** requires direct evidence from the exported artifact for that requirement. A successful build
+   receipt from `--render` corroborates execution and leaves the checklist at its plan or readback level.
 5. **creatively reviewed**: the independent reviewer saw it in the export and wrote so in `creative-review-vNN.md`.
 6. **director-approved**: only the director's word.
 

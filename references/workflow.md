@@ -117,7 +117,7 @@ Conventions:
 - **Output:** `editing/review-notes.md` and the requirements ledger (`intent.py list`).
 - **Second opinion:** when the director wants one, and by default before picture lock, run an independent creative review of the export (`references/creative-review.md`). The director decides which of its notes to take.
 - **Gate:** the director confirms the action list.
-- **Verify before showing the revision:** `intent.py check --project ROOT --plan PLAN.json` (or `--production`) must report no hard violation. Then check again against what the editor actually holds (`--readback` timeline, or `--render` with the build result). Report each note as planned, readback-verified or render-verified, with its timeline location. A note is not done because the plan meant to do it. Builders refuse hard violations before touching an editor, and a definitive delivery is blocked by one.
+- **Verify before showing the revision:** `intent.py check --project ROOT --plan PLAN.json` (or `--production`) must report no hard violation. Then verify what the editor actually holds with `--readback` where available, and inspect the relevant picture or sound in the export. Attach the build result with `--render` as execution evidence. Report each note at the level its direct evidence supports, with its timeline location. A note is not done because the plan meant to do it. Builders refuse hard violations before touching an editor, and a definitive delivery is blocked by one.
 - **Load:** `references/craft.md` as needed; `references/creative-review.md` for the review.
 
 ## 9. Fine cut

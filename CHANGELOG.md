@@ -6,6 +6,12 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 - **MINOR**: new backward-compatible capabilities and integrations.
 - **MAJOR**: breaking changes, with migration instructions.
 
+## Unreleased
+
+### Fixed
+
+- A successful build receipt corroborates the render step. Director compliance reports retain the plan or readback evidence level until the actual exported picture or sound has been checked.
+
 ## 1.21.0 — 2026-12-06
 
 ### Fixed

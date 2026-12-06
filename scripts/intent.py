@@ -28,8 +28,8 @@ through lineage: Motion Kit manifests, native freeze frames, proxy maps and `int
 file that looks derived but has no lineage is reported as UNVERIFIED, never as clean.
 
 `check` reports each active requirement as violated, satisfied, unverified or advisory, with the timeline location,
-the evidence level (planned: the plan; readback-verified: the editor's saved timeline; render-verified: the
-rendered master was built from the checked production) and what remains uncertain. Hard violations exit 2.
+the evidence level (planned or verified against the editor's saved timeline) and what remains uncertain. A build
+receipt can corroborate the render step. The exported picture and sound require separate review. Hard violations exit 2.
 Private participant data stays in the production (.film-editor/participants.json), never in the skill repository.
 Original media is never deleted or moved because it was excluded.
 """
@@ -49,7 +49,6 @@ KINDS = ("objective", "protagonist", "participant", "treatment", "exclusion", "i
 MEDIA_KINDS = ("exclusion", "inclusion")
 DERIVED_DIRS = ("stills", "graphics", "renders", "proxies", "proxy", "composites", "freeze", "exports")
 IMAGE = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".heic", ".webp", ".psd"}
-LEVELS = ("planned", "readback-verified", "render-verified")
 
 
 def now():
@@ -587,6 +586,16 @@ def cmd_check(a):
         raise SystemExit(f"intent check: {e}") from None
 
 
+def render_receipt_note(production, receipt):
+    """Describe the build receipt without treating it as evidence about the picture or sound."""
+    record = json.loads(Path(receipt).read_text())
+    render = record.get("render") if isinstance(record, dict) else None
+    if (production and isinstance(render, dict) and render.get("ok") is True
+            and record.get("production_sha256") == hashlib.sha256(Path(production).read_bytes()).hexdigest()):
+        return "The successful render receipt matches the production SHA-256. Review the export for director compliance."
+    return "The render receipt does not establish a successful render of the checked production."
+
+
 def _check_inputs(a, root, items, hashes, participants, level):
     if a.plan:
         uses = uses_from_plan(json.loads(Path(a.plan).read_text()), Path(a.plan).resolve().parent, a.media_root)
@@ -597,20 +606,15 @@ def _check_inputs(a, root, items, hashes, participants, level):
     if a.readback:
         uses = uses_from_plan(json.loads(Path(a.readback).read_text()), Path(a.readback).resolve().parent, a.media_root)
         level = "readback-verified"
-    if a.render:
-        rec = json.loads(Path(a.render).read_text())
-        if a.production and not a.plan and not a.readback and rec.get("production_sha256") == hashlib.sha256(Path(a.production).read_bytes()).hexdigest() \
-                and (rec.get("render") or {}).get("ok"):
-            level = "render-verified"
-        else:
-            print("note: the render record is not of this exact production (or did not pass its check); "
-                  "the result stays at the plan level", file=sys.stderr)
+    render_note = render_receipt_note(a.production if not a.plan else None, a.render) if a.render else None
     results = check(root, uses, items, hashes, participants, level)
     hard = [r for r in results if r["strength"] == "hard" and r["status"] == "violated"]
     report = {"schema": "splice87.intent-check/1", "at": now(), "level": level, "requirements": results,
               "hard_violations": [r["id"] for r in hard],
               "hard_unverified": [r["id"] for r in results if r["strength"] == "hard" and r["status"] == "unverified"],
               "ok": not hard}
+    if render_note:
+        report["render_note"] = render_note
     if a.out:
         Path(a.out).write_text(json.dumps(report, indent=1) + "\n")
     if a.json:
@@ -622,6 +626,8 @@ def _check_inputs(a, root, items, hashes, participants, level):
             print(f"{r['status'].upper():<10} {r['id']} {r['strength']:<10} {r['kind']:<11} {r['text']}"
                   + (f"\n           at: {where}" if where else "")
                   + "".join(f"\n           uncertain: {u}" for u in dict.fromkeys(r["uncertain"])))
+        if render_note:
+            print(render_note)
         print(f"evidence level: {level}; " + (f"HARD VIOLATIONS: {', '.join(report['hard_violations'])}" if hard
                                               else "no hard requirement is violated"))
     return 2 if hard else 0

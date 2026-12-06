@@ -664,11 +664,9 @@ def director_intent_gate(root, di, stage, path):
             sources = (root / di["sources"]) if di.get("sources") else files["production"].parent
             uses = intent.uses_from_production(json.loads(files["production"].read_text()), sources.resolve())
             level = "planned"
-            if files["render"]:                  # the level rises only when the production itself was checked
-                rec = json.loads(files["render"].read_text())
-                if rec.get("production_sha256") == hashlib.sha256(files["production"].read_bytes()).hexdigest() \
-                        and (rec.get("render") or {}).get("ok"):
-                    level = "render-verified"
+        receipt_note = intent.render_receipt_note(
+            files["production"] if not files["plan"] else None, files["render"]
+        ) if files["render"] else None
         results = intent.check(root, uses, items, hashes, participants, level)
     except (OSError, ValueError, SystemExit) as e:
         return [f"director intent: the delivered cut cannot be checked ({e})"], []
@@ -684,6 +682,8 @@ def director_intent_gate(root, di, stage, path):
                                 "(make the sources readable, record lineage with intent.py lineage, or ask the director)")
             else:
                 verified.append(f"WARNING: director requirement {r['id']} UNVERIFIED: {why}")
+    if receipt_note:
+        verified.append(receipt_note)
     ok_hard = sum(1 for r in results if r["strength"] == "hard" and r["status"] == "satisfied")
     verified.append(f"director intent checked at {level}: {ok_hard}/{len(hard)} hard requirement(s) satisfied; "
                     f"{len(items) - len(hard)} preference(s) left to creative review")

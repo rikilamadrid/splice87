@@ -230,6 +230,43 @@ class PackageCheck(Base):
         self.assertTrue(r["ok"], text)
         self.assertTrue(any("director intent checked at planned: 1/1" in v for v in r["verified"]))
 
+    def test_delivery_does_not_upgrade_intent_from_render_receipt(self):
+        import hashlib
+        import intent
+        import splice
+
+        splice.save_brief(self.root, splice.new_brief(self.root, "director"))
+        media = self.root / "footage"
+        media.mkdir(exist_ok=True)
+        excluded = media / "excluded.mov"
+        excluded.write_bytes(b"excluded")
+        source = media / "original.mov"
+        source.write_bytes(b"original")
+        self.assertEqual(intent.main(["add", "--project", str(self.root), "--kind", "exclusion", "--hard",
+                                      "--text", "exclude that shot", "--media", str(excluded)]), 0)
+        prod = self.root / "editing" / "production.json"
+        prod.write_text(json.dumps({
+            "width": 640, "height": 360, "rate": {"numerator": 30, "denominator": 1},
+            "tracks": [{"id": "V1", "kind": "video"}],
+            "media": [{"id": "m", "file": "footage/original.mov", "kind": "video",
+                       "sha256": hashlib.sha256(source.read_bytes()).hexdigest()}],
+            "clips": [{"id": "c1", "track": "V1", "media": "m", "start_frame": 0, "duration_frames": 60,
+                       "in_frame": 0}],
+        }))
+        receipt = self.root / "editing" / "result.json"
+        receipt.write_text(json.dumps({"production_sha256": hashlib.sha256(prod.read_bytes()).hexdigest(),
+                                      "render": {"ok": True}}))
+        package = self.pkg()
+        package["director_intent"] = {"production": "editing/production.json", "sources": ".",
+                                      "render": "editing/result.json"}
+        self.write(package)
+
+        problems, report = self.problems()
+        self.assertTrue(report["ok"], problems)
+        self.assertTrue(any("matches the production SHA-256" in note for note in report["verified"]))
+        self.assertTrue(any("director intent checked at planned: 1/1" in note for note in report["verified"]))
+        self.assertFalse(any("render-verified" in note for note in report["verified"]))
+
     def test_factual_integrity_contradictions_unresolved_evidence_and_exceptions(self):
         plan = {"video": [{"kind": "clip", "id": "a", "src": "a.mp4", "t0": 0, "t1": 2,
                            "claims": [{"kind": "date", "value": "2025-08-01"}]}]}

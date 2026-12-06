@@ -152,6 +152,11 @@ is ready.
 
 Known limits of the independent route (as of 1.19):
 - Editor changes come back one way, by `import`; there is no live synchronisation, and unmapped edits refuse.
+- For edited VFR archive footage, check the selected source window and inspect the actual rendered boundary frames.
+  In a disposable MLT fixture, the approved time window passed source inspection and a structurally valid render still
+  included one picture from the adjacent shot. Trimming to the checked source PTS before cadence conversion resolved
+  that video-only fixture. Keep the original and register derivative lineage. An audio-bearing conform needs its own
+  sync and sound evidence before use.
 - The final loudness step is one static gain (`build --render --master`, below). Balance is not mastered: music masking
   speech, abrupt jumps or one hot event are reported as advice and fixed in the production (music and SFX `gain_db`,
   fades, ducks), then rebuilt. MLT has no per-clip gain for camera sound yet, and voice masking is measured only with
