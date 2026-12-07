@@ -445,13 +445,21 @@ def check(root, package=None):
 
     master_info = video(pkg.get("master"), "final master")
     master_duration = float((master_info or {}).get("format", {}).get("duration") or 0)
+    artifact_durations = {"film": [(pkg.get("master"), master_duration)]}
     exports = pkg.get("exports") or []
+    for entry in exports:
+        if entry.get("platform") not in platforms:
+            # Keep undeclared files visible to the cap gate. An omitted platform cannot bypass its cap.
+            artifact_durations.setdefault(f"edition:{entry.get('platform')}", []).append((entry.get("file"), None))
     for plat in sorted(platforms):
+        edition = artifact_durations.setdefault(f"edition:{plat}", [])
         ex = [e for e in exports if e.get("platform") == plat]
         if not ex:
             problems.append(f"no platform export for {plat}")
         for e in ex:
-            if video(e.get("file"), f"{plat} export") is None:
+            info = video(e.get("file"), f"{plat} export")
+            edition.append((e.get("file"), float(info["format"]["duration"]) if info else None))
+            if not info:
                 continue
             q = path(e.get("qa"), f"{plat} export technical QA")
             if q:
@@ -628,7 +636,7 @@ def check(root, package=None):
                     verified.append("factual integrity checked: " + ", ".join(f"{n} {c}" for c, n in kinds.items()))
     # director intent: the director's hard requirements (intent.py ledger in editing/brief.json) hold in the cut
     problems_di, verified_di = director_intent_gate(
-        Path(root), pkg.get("director_intent"), stage, path, verified_review, master_duration
+        Path(root), pkg.get("director_intent"), stage, path, verified_review, master_duration, artifact_durations
     )
     problems += problems_di
     verified += verified_di
@@ -636,25 +644,56 @@ def check(root, package=None):
             "stage": stage, "exceptions": exceptions}
 
 
-def director_intent_gate(root, di, stage, path, verified_review=None, export_duration=None):
+def duration_cap_evidence(items, artifact_durations):
+    import intent
+
+    problems, verified = [], []
+    for item in items:
+        maximum = item["target"]["max_duration_seconds"]
+        scope = item.get("scope") or "film"
+        label = f"director requirement {item['id']} ({scope} runtime cap)"
+        if (item.get("malformed") or item["kind"] != "format" or item["strength"] != "hard"
+                or not intent.duration_scope(scope) or type(maximum) not in (int, float)
+                or not 0 < maximum < float("inf")):
+            problems.append(f"{label}: invalid hard runtime cap in the brief")
+            continue
+        if scope not in artifact_durations:
+            continue  # a separately packaged edition is checked when that edition is delivered
+        artifacts = artifact_durations[scope]
+        if not artifacts or any(not duration or not 0 < duration < float("inf") for _, duration in artifacts):
+            problems.append(f"{label}: actual duration was not measured for every applicable file. Check the package platforms and exports")
+            continue
+        for file, duration in artifacts:
+            message = f"{label}: {file} measured {duration:.12g} s (maximum {maximum:.12g} s)"
+            if duration > maximum:
+                problems.append(message)
+            else:
+                verified.append(message)
+    return problems, verified
+
+
+def director_intent_gate(root, di, stage, path, verified_review=None, export_duration=None, artifact_durations=None):
     """Hard director requirements block delivery when violated, and at the definitive stage also when unverified."""
     import intent
     try:
         items = intent.load_items(root)
     except Exception as e:  # noqa: BLE001 - an unreadable brief is a problem to report, not to skip
         return [f"director intent: the brief cannot be read ({e})"], []
+    cap_problems, cap_verified = duration_cap_evidence([i for i in items if intent.duration_cap(i)],
+                                                       artifact_durations or {})
+    items = [i for i in items if not intent.duration_cap(i)]
     hard = [i for i in items if i["strength"] == "hard"]
     if not items:
-        return [], []
+        return cap_problems, cap_verified
     if not isinstance(di, dict):
         if stage == "definitive" and hard:
-            return [f"the brief holds {len(hard)} hard director requirement(s): a definitive delivery needs "
-                    "director_intent: {plan | production [, sources, readback, render]} (checked by intent.py)"], []
-        return [], [f"WARNING: {len(items)} director requirement(s) recorded but not checked (no director_intent block)"]
+            return cap_problems + [f"the brief holds {len(hard)} hard director requirement(s): a definitive delivery needs "
+                                   "director_intent: {plan | production [, sources, readback, render]} (checked by intent.py)"], cap_verified
+        return cap_problems, cap_verified + [f"WARNING: {len(items)} director requirement(s) recorded but not checked (no director_intent block)"]
     files = {k: path(di.get(k), f"director intent {k}") if di.get(k) else None
              for k in ("plan", "production", "readback", "render")}
     if not (files["plan"] or files["production"]):
-        return ["director_intent: name the plan or the production that was delivered"], []
+        return cap_problems + ["director_intent: name the plan or the production that was delivered"], cap_verified
     media_root = (root / di["media_root"]) if di.get("media_root") else None    # as native_build --media-root
     hashes = intent.Hashes(root)
     participants = intent._jload(intent.meta_dir(root) / "participants.json", {"participants": {}})["participants"]
@@ -677,8 +716,9 @@ def director_intent_gate(root, di, stage, path, verified_review=None, export_dur
             root, results, items, verified_review, files["plan"] or files["production"], export_duration
         ) if verified_review is not None else []
     except (OSError, ValueError, SystemExit) as e:
-        return [f"director intent: the delivered cut cannot be checked ({e})"], []
-    verified = []
+        return cap_problems + [f"director intent: the delivered cut cannot be checked ({e})"], cap_verified
+    problems = cap_problems + problems
+    verified = cap_verified
     for r in results:
         if r["strength"] == "hard" and r["status"] == "violated":
             review = r.get("creative_review")

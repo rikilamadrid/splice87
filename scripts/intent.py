@@ -9,6 +9,7 @@ every session reads the same file. Writes go through splice.update_brief (sessio
     intent.py add --project ROOT --kind exclusion --hard --text "no more of the beach clip"
                   [--media FILE] [--range 12.0-31.5] [--said-by director] [--source "review of v03"]
                   [--scope film|opening|edition:portrait] [--supersedes R3] [--person P2]
+    For a hard format cap, give --max-duration SECONDS with film, edition:youtube or edition:instagram scope.
     intent.py supersede --project ROOT ID --text "..." [...]   newer explicit feedback replaces ID (kept in history)
     intent.py withdraw --project ROOT ID --reason "..."          the director lifted it (kept in history)
     intent.py list --project ROOT [--all] [--json]
@@ -148,6 +149,15 @@ def _parse_range(text):
     return [lo, hi]
 
 
+def duration_scope(scope):
+    return scope in ("film", "edition:youtube", "edition:instagram")
+
+
+def duration_cap(item):
+    target = item.get("target")
+    return isinstance(target, dict) and "max_duration_seconds" in target
+
+
 def _target(a, root):
     t = {}
     if getattr(a, "media", None):
@@ -165,6 +175,13 @@ def _target(a, root):
         t["range"] = _parse_range(a.range)
     if getattr(a, "person", None):
         t["person"] = a.person
+    maximum = getattr(a, "max_duration", None)
+    if maximum is not None:
+        if a.kind != "format" or not a.hard or t or not duration_scope(a.scope or "film"):
+            raise SystemExit("--max-duration requires --kind format --hard and scope film, edition:youtube or edition:instagram")
+        if not 0 < maximum < float("inf"):
+            raise SystemExit("--max-duration needs a positive finite number of seconds")
+        t["max_duration_seconds"] = maximum
     return t or None
 
 
@@ -197,6 +214,11 @@ def cmd_add(a, supersedes=None):
                 raise SystemExit(f"{old_id}: no such requirement")
             if old["status"] != "active":
                 raise SystemExit(f"{old_id} is already {old['status']}")
+            if duration_cap(old):
+                if not duration_cap(it):
+                    raise SystemExit(f"{old_id} is a runtime cap. Supply the new --max-duration.")
+                if a.scope is None:
+                    it["scope"] = old.get("scope") or "film"
             old["status"] = "superseded"
             old["superseded_by"] = it["id"]
             old["history"].append({"at": now(), "event": "superseded", "by": it["id"], "said_by": a.said_by})
@@ -520,6 +542,9 @@ def check(root, uses, items, hashes, participants, level="planned"):
             r["status"] = "unverified"
             r["uncertain"].append("this ledger entry was hand-edited into a shape intent.py cannot check: "
                                   "re-record it with intent.py add or supersede")
+        elif duration_cap(it):
+            r["status"] = "unverified"
+            r["uncertain"].append("measure the exact applicable media files with delivery.py check")
         elif it["kind"] in MEDIA_KINDS and "media" in tgt and not valid_digest(tgt["media"].get("sha256")):
             r["status"] = "unverified" if it["kind"] == "exclusion" else "violated"
             r["uncertain"].append("the requirement's media has no recorded identity (size + SHA-256): re-record it "
@@ -741,6 +766,7 @@ def main(argv=None):
             p.add_argument("--range")
             p.add_argument("--person")
             p.add_argument("--scope")
+            p.add_argument("--max-duration", type=float, help="hard format runtime cap in seconds")
             p.add_argument("--said-by", default="director")
             p.add_argument("--source", help="where it was said (a review of v03, a message)")
 

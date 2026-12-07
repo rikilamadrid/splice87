@@ -230,6 +230,42 @@ class PackageCheck(Base):
         self.assertTrue(r["ok"], text)
         self.assertTrue(any("director intent checked at planned: 1/1" in v for v in r["verified"]))
 
+    def test_edition_runtime_cap_is_measured_on_each_exact_export(self):
+        import intent
+        import splice
+
+        splice.save_brief(self.root, splice.new_brief(self.root, "director"))
+        package = self.pkg()
+        reel = next(row for row in package["exports"] if row["platform"] == "instagram")
+        youtube = next(row for row in package["exports"] if row["platform"] == "youtube")
+        for entry in (reel, youtube):
+            ff("-f", "lavfi", "-i", "testsrc2=size=128x72:rate=30:duration=1.2", "-c:v", "libx264",
+               self.root / entry["file"])
+        args = ["--project", str(self.root), "--kind", "format", "--hard", "--text", "Portrait runtime",
+                "--scope", "edition:instagram"]
+        self.assertEqual(intent.main(["add", *args, "--max-duration", "1.19"]), 0)
+        text, report = self.problems()
+        self.assertFalse(report["ok"])
+        self.assertIn(f"{reel['file']} measured 1.2 s (maximum 1.19 s)", text)
+        self.assertNotIn(youtube["file"], text)
+        package["platforms"] = ["youtube"]
+        self.write(package)
+        text, report = self.problems()
+        self.assertFalse(report["ok"])
+        self.assertIn("actual duration was not measured for every applicable file", text)
+        package["platforms"].append("instagram")
+        self.write(package)
+        with self.assertRaisesRegex(SystemExit, "edition:youtube or edition:instagram"):
+            intent.main(["add", *args[:-2], "--scope", "edition:portrait", "--max-duration", "1.19"])
+        with self.assertRaisesRegex(SystemExit, "Supply the new --max-duration"):
+            intent.main(["supersede", "R1", *args])
+        without_scope = args[:-2]
+        self.assertEqual(intent.main(["supersede", "R1", *without_scope, "--max-duration", "1.2"]), 0)
+        text, report = self.problems()
+        self.assertTrue(report["ok"], text)
+        self.assertTrue(any(f"{reel['file']} measured 1.2 s (maximum 1.2 s)" in row for row in report["verified"]))
+        self.assertFalse(any(f"{youtube['file']} measured" in row for row in report["verified"]))
+
     def test_delivery_does_not_upgrade_intent_from_render_receipt(self):
         import hashlib
         import intent
