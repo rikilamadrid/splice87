@@ -7,6 +7,7 @@ Adobe application, nothing outside temp folders.
 
     python3 tests/test_backend_safety.py
 """
+import argparse
 import contextlib
 import copy
 import io
@@ -197,7 +198,10 @@ class Leases(unittest.TestCase):
                    "config_dir": "c", "account": "a", "thread_id": None, "server_pid": None,
                    "workstation": os.uname().nodename}
         self.premiere = self.tmp / "premiere-lease.json"
+        self.register = self.tmp / "environments.json"
+        self.authorise()
         patches = [mock.patch.object(S, "environment", lambda override=None: self.me),
+                   mock.patch.object(S, "REGISTER", self.register),
                    mock.patch.object(S, "PREMIERE_LEASE", self.premiere),
                    mock.patch.object(S, "DATA", self.tmp),
                    mock.patch.object(S, "OUTSTANDING", self.tmp / "outstanding.json")]
@@ -205,6 +209,11 @@ class Leases(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
         self.ms = manifests()
+
+    def authorise(self, authorised=True):
+        self.register.write_text(json.dumps({"environments": [
+            {"harness": self.me["harness"], "config_dir": self.me["config_dir"], "account": self.me["account"],
+             "label": "test", "basis": "scratch test"}] if authorised else []}))
 
     def hold(self, bid="fablecut", **kw):
         return safety.hold(self.ms[bid], self.proj, **kw)
@@ -240,6 +249,112 @@ class Leases(unittest.TestCase):
             with self.hold() as report:
                 self.assertEqual([x["action"] for x in report["leases"]], ["already-held"])
         self.assertTrue(self.lease.exists(), "a lease the operator claimed is not ours to release")
+
+    # ---- the gates of `session.py claim` apply to hold() too (one shared claim_gates)
+    def test_an_unauthorised_environment_cannot_hold_and_nothing_is_written(self):
+        self.authorise(False)
+        with self.quiet(), self.assertRaises(safety.LeaseRefused) as cm:
+            with self.hold():
+                self.fail("the body must not run")
+        self.assertIn("not-registered", str(cm.exception))
+        self.assertFalse(self.lease.exists())
+        self.assertEqual(self.events(), [])
+
+    def test_another_session_open_in_the_project_blocks_the_hold(self):
+        with mock.patch.object(S, "other_sessions", lambda project, env, strict=False: [
+                {"pid": 4242, "harness": "codex", "cwd": str(self.proj)}]), \
+                self.quiet(), self.assertRaises(safety.LeaseRefused) as cm:
+            with self.hold():
+                self.fail("the body must not run")
+        self.assertIn("another session is open in this project", str(cm.exception))
+        self.assertIn("pid 4242", str(cm.exception))
+        self.assertFalse(self.lease.exists())
+
+    def test_handoff_leftovers_block_until_cleared_and_clearing_is_logged(self):
+        left = {"agents": [{"text": "a sub-agent", "from": {"pid": 1}, "at": "t", "old_format": False}],
+                "continuations": []}
+        patches = (mock.patch.object(S, "leftovers", lambda project: left),
+                   mock.patch.object(S, "assess_leftovers", lambda l: (["agents: a sub-agent may still run"], None, "")),
+                   mock.patch.object(S, "other_sessions", lambda project, env, strict=False: []))
+        with patches[0], patches[1], patches[2], self.quiet():
+            with self.assertRaises(safety.LeaseRefused) as cm:
+                with self.hold():
+                    self.fail("the body must not run")
+            self.assertIn("handoffs left work running", str(cm.exception))
+            self.assertFalse(self.lease.exists())
+            with self.hold(outstanding_cleared=True) as report:
+                self.assertEqual([x["action"] for x in report["leases"]], ["claimed"])
+        self.assertIn("outstanding-cleared", [e["event"] for e in self.events()])
+
+    def test_claim_and_hold_share_one_gate_function(self):
+        calls = []
+        (self.proj / "CLAUDE.md").write_text("a film project root")
+
+        def gates(env, project, outstanding_cleared=False):
+            calls.append(outstanding_cleared)
+            return None, "BLOCKED: the shared gate said no"
+        with mock.patch.object(S, "claim_gates", gates), self.quiet():
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                ns = argparse.Namespace(harness=None, project=str(self.proj), outstanding_cleared=True, premiere=False,
+                                        note="n", acknowledge_inflight=False)
+                self.assertEqual(S.cmd_claim(ns), 2)
+            self.assertIn("the shared gate said no", out.getvalue())
+            with self.assertRaises(safety.LeaseRefused) as cm:
+                with self.hold():
+                    self.fail("the body must not run")
+            self.assertIn("the shared gate said no", str(cm.exception))
+        self.assertEqual(calls, [True, False])
+        self.assertFalse(self.lease.exists())
+
+    def test_a_lease_this_session_already_holds_needs_no_new_gate(self):
+        with self.quiet():
+            self.assertIsNotNone(S.claim_one(self.lease, self.me, self.proj, "operator"))
+            self.authorise(False)
+            with self.hold() as report:
+                self.assertEqual([x["action"] for x in report["leases"]], ["already-held"])
+
+    # ---- two builds of one session do not drop each other's lease
+    def test_overlapping_holds_of_one_session_release_only_when_the_last_leaves(self):
+        with self.quiet():
+            first, second = self.hold(), self.hold()
+            first.__enter__()
+            report = second.__enter__()
+            self.assertEqual([x["action"] for x in report["leases"]], ["already-held"])
+            first.__exit__(None, None, None)
+            self.assertTrue(self.lease.exists(), "the second build is still running under it")
+            self.assertEqual(json.loads(self.lease.read_text())["holder"]["pid"], self.me["pid"])
+            second.__exit__(None, None, None)
+            self.assertFalse(self.lease.exists(), "the last one out released what the first took")
+            self.assertEqual([e["event"] for e in self.events()].count("release"), 1)
+            self.assertFalse((self.proj / ".film-editor" / "lease.holds").exists(), "no residue is left behind")
+
+    def test_a_hold_that_died_does_not_keep_the_lease_forever(self):
+        with self.quiet():
+            with self.hold():
+                holds = self.proj / ".film-editor" / "lease.holds"
+                (holds / "deadbeef.hold").write_text(json.dumps({"pid": gone_pid()}))
+            self.assertFalse(self.lease.exists(), "a crashed build's registration is ignored and pruned")
+
+    def test_a_lease_the_operator_took_is_never_released_by_an_overlapping_hold(self):
+        with self.quiet():
+            self.assertIsNotNone(S.claim_one(self.lease, self.me, self.proj, "operator"))
+            first, second = self.hold(), self.hold()
+            first.__enter__()
+            second.__enter__()
+            first.__exit__(None, None, None)
+            second.__exit__(None, None, None)
+            self.assertTrue(self.lease.exists())
+
+    def test_the_project_is_resolved_so_a_relative_or_linked_path_names_one_lease(self):
+        link = self.tmp / "link-to-film"
+        link.symlink_to(self.proj)
+        with self.quiet(), safety.hold(self.ms["fablecut"], link) as report:
+            self.assertEqual([x["action"] for x in report["leases"]], ["claimed"])
+            self.assertTrue(self.lease.exists())
+            with safety.hold(self.ms["fablecut"], self.proj) as again:
+                self.assertEqual([x["action"] for x in again["leases"]], ["already-held"])
+        self.assertFalse(self.lease.exists())
 
     def test_a_live_holder_blocks_the_build_and_nothing_changes(self):
         other = subprocess.Popen(["sleep", "60"])
@@ -347,6 +462,9 @@ class Build(unittest.TestCase):
         self.me = {"pid": self.me_proc.pid, "pid_started": started(self.me_proc.pid), "harness": "claude-code",
                    "config_dir": "c", "account": "a", "thread_id": None, "server_pid": None,
                    "workstation": os.uname().nodename}
+        self.register = self.tmp / "environments.json"
+        self.register.write_text(json.dumps({"environments": [
+            {"harness": "claude-code", "config_dir": "c", "account": "a", "label": "test", "basis": "scratch test"}]}))
 
     def build(self, *extra):
         melt = self.tmp / "melt"
@@ -360,6 +478,8 @@ class Build(unittest.TestCase):
         argv = ["build", "--production", str(self.production), "--sources", str(self.src), "--project", str(self.project),
                 "--artifacts", str(self.out), "--backend", "kdenlive-mlt", "--melt", str(melt), *extra]
         with mock.patch.object(S, "environment", lambda override=None: self.me), \
+                mock.patch.object(S, "REGISTER", self.register), mock.patch.object(S, "DATA", self.tmp), \
+                mock.patch.object(S, "OUTSTANDING", self.tmp / "outstanding.json"), \
                 mock.patch.object(ib, "measured", measured), mock.patch.object(ib, "find_melt", return_value=str(melt)), \
                 mock.patch.object(ib, "melt_versions", return_value=("26.08.3", "7.43.0")), \
                 mock.patch.object(ib, "intent_refusals", return_value=([], [])), \

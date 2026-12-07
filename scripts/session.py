@@ -58,6 +58,7 @@ import argparse
 import contextlib
 import datetime as dt
 import hashlib
+import io
 import json
 import os
 import re
@@ -991,15 +992,61 @@ def cmd_authorise(a):
     return 0
 
 
-def require_authorised(env):
+def authorisation_problem(env):
+    """Why this environment may not take a lease, or None."""
     auth, _ = authorisation(env)
     if auth not in ("authorised", "authorised-unverifiable"):
-        print(f"BLOCKED: environment is {auth}. Ask the director; record their answer with `session.py authorise --label ... --basis ...`.")
-        return False
+        return f"environment is {auth}. Ask the director; record their answer with `session.py authorise --label ... --basis ...`."
     if not env["pid"]:
-        print("BLOCKED: could not find the harness process that owns this shell; leases need it.")
+        return "could not find the harness process that owns this shell; leases need it."
+    return None
+
+
+def require_authorised(env):
+    problem = authorisation_problem(env)
+    if problem:
+        print(f"BLOCKED: {problem}")
         return False
     return True
+
+
+def claim_gates(env, project, outstanding_cleared=False):
+    """The checks every claim of a project lease passes before any lease is touched: the environment is authorised,
+    no other session is open in the project, and no handoff left work running that nobody cleared. Shared by
+    `claim` and by anything that takes the project lease for a build (backends.safety.hold), so none of them can
+    skip one. -> ({"others", "left", "blocking", "auto", "auto_text"}, None) or (None, the refusal text)."""
+    said = io.StringIO()
+    with contextlib.redirect_stdout(said):         # require_authorised speaks for itself; hand its words back
+        authorised = require_authorised(env)
+    if not authorised:
+        return None, said.getvalue().strip()
+    others = other_sessions(project, env)
+    if others:
+        return None, "BLOCKED: another session is open in this project: " + ", ".join(
+            f"pid {o['pid']} ({o['harness']})" for o in others)
+    left = leftovers(project)
+    blocking, auto, auto_text = assess_leftovers(left)
+    if blocking and not outstanding_cleared:
+        return None, ("BLOCKED: handoffs left work running: " + "; ".join(blocking)
+                      + ". Ask the director; once it is stopped, claim again with --outstanding-cleared.")
+    return {"others": others, "left": left, "blocking": blocking, "auto": auto, "auto_text": auto_text}, None
+
+
+def claim_aftermath(project, env, gates):
+    """What a successful claim records: the handoff leftovers it cleared, and the machine index. -> a note or None."""
+    left, blocking, auto = gates["left"], gates["blocking"], gates["auto"]
+    note = None
+    if blocking:
+        log_event(project, {"event": "outstanding-cleared", "by": env, "items": blocking
+                            + [f"agents: {g['text']}" for g in left["agents"] if gone(g["from"])]})
+    elif auto:
+        ats = [g["at"] for g in left["agents"]]
+        log_event(project, {"event": "agents-cleared", "by": env, "items": [f"agents: {g['text']}" for g in left["agents"]],
+                            "reason": f"outgoing process gone: {auto}", "handoff_at": ats[0] if len(ats) == 1 else ats,
+                            "old_format": any(g["old_format"] for g in left["agents"])})
+        note = f"note: {gates['auto_text']}. Logged as agents-cleared."
+    index_outstanding(project, clear=bool(blocking))       # known to the machine index; its continuations cleared
+    return note
 
 
 def lease_flight_project(path, lease, project):
@@ -1085,18 +1132,11 @@ def claim_one(path, env, project, note, acknowledge_inflight=False, *, already_l
 def cmd_claim(a):
     env = environment(a.harness)
     project = project_dir(a.project)
-    if not require_authorised(env):
+    gates, refusal = claim_gates(env, project, a.outstanding_cleared)
+    if refusal:
+        print(refusal)
         return 2
-    others = other_sessions(project, env)
-    if others:
-        print("BLOCKED: another session is open in this project: " + ", ".join(f"pid {o['pid']} ({o['harness']})" for o in others))
-        return 2
-    left = leftovers(project)
-    blocking, auto, auto_text = assess_leftovers(left)
-    if blocking and not a.outstanding_cleared:
-        print("BLOCKED: handoffs left work running: " + "; ".join(blocking)
-              + ". Ask the director; once it is stopped, claim again with --outstanding-cleared.")
-        return 2
+    others, blocking = gates["others"], gates["blocking"]
     if a.premiere:
         # Premiere first: if it is busy or unsafe, nothing has been claimed yet.
         elsewhere = outstanding_elsewhere(project, prune=True)
@@ -1145,16 +1185,9 @@ def cmd_claim(a):
         gen = claim_one(project_lease, env, project, a.note, ack)
         if gen is None:
             return 2
-    if blocking:
-        log_event(project, {"event": "outstanding-cleared", "by": env, "items": blocking
-                            + [f"agents: {g['text']}" for g in left["agents"] if gone(g["from"])]})
-    elif auto:
-        ats = [g["at"] for g in left["agents"]]
-        log_event(project, {"event": "agents-cleared", "by": env, "items": [f"agents: {g['text']}" for g in left["agents"]],
-                            "reason": f"outgoing process gone: {auto}", "handoff_at": ats[0] if len(ats) == 1 else ats,
-                            "old_format": any(g["old_format"] for g in left["agents"])})
-        print(f"note: {auto_text}. Logged as agents-cleared.")
-    index_outstanding(project, clear=bool(blocking))       # known to the machine index; its continuations cleared
+    note = claim_aftermath(project, env, gates)
+    if note:
+        print(note)
     print(f"claimed: project (generation {gen})" + (f" + premiere (generation {pgen})" if pgen else "")
           + f" for {env['harness']} · {env['config_dir']}")
     print(f"After any pause (usage limit, wake-up, resumed conversation) run "

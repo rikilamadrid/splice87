@@ -8,12 +8,17 @@ retention it offers, and that a project-only backend (FableCut, Kdenlive/MLT, th
 
   contract(manifest)                 the validated safety block (ContractMissing when absent)
   lease_requirements(manifest, root) the lease files this backend needs for one production
-  hold(manifest, root)               context manager: take the project lease when the backend needs it, verify (never
-                                     take) an application lease, release only what it took
+  hold(manifest, root)               context manager: take the project lease when the backend needs it (through the
+                                     same gates as `session.py claim`), verify (never take) an application lease,
+                                     release only what it took and only when no other hold of the session still uses it
   retention_keeps(root)              what the production's backend says must be kept (the hook for retention code)
 """
 import contextlib
+import fcntl
+import json
+import os
 import sys
+import uuid
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parents[1]
@@ -57,47 +62,136 @@ def _refusal(name, path, env, project, state):
                         f"{project}` shows why and whether it is safely recoverable. Nothing was taken or stopped.")
 
 
+class _Holds:
+    """The builds of one session that are using a project lease at once. A lease taken by the first is not given up
+    while another is still running: each hold registers a nonce next to the lease, and the lease taken by a hold is
+    released by the last one to leave (a nonce whose process is gone is ignored and pruned)."""
+
+    def __init__(self, lease):
+        self.dir = lease.parent / (lease.stem + ".holds")
+        self.nonce = uuid.uuid4().hex
+
+    @contextlib.contextmanager
+    def locked(self):
+        self.dir.mkdir(parents=True, exist_ok=True)
+        with open(self.dir / ".lock", "a") as lock:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+            yield
+
+    @staticmethod
+    def _alive(pid):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except OSError:
+            return True
+        return True
+
+    def register(self):
+        (self.dir / f"{self.nonce}.hold").write_text(json.dumps({"pid": os.getpid()}))
+
+    def others(self):
+        live = []
+        for f in sorted(self.dir.glob("*.hold")):
+            if f.stem == self.nonce:
+                continue
+            try:
+                pid = json.loads(f.read_text()).get("pid")
+            except (OSError, ValueError):
+                pid = None
+            if isinstance(pid, int) and self._alive(pid):
+                live.append(f.stem)
+            else:
+                f.unlink(missing_ok=True)          # its process is gone: not a user of the lease any more
+        return live
+
+    @property
+    def took(self):
+        return (self.dir / "took").exists()
+
+    def mark_took(self):
+        (self.dir / "took").write_text(self.nonce)
+
+    def leave(self):
+        """Unregister; True when this was the last live hold of a lease a hold took (so it is to be released)."""
+        (self.dir / f"{self.nonce}.hold").unlink(missing_ok=True)
+        last = not self.others()
+        release = last and self.took
+        if last:
+            (self.dir / "took").unlink(missing_ok=True)
+        return release
+
+    def tidy(self):
+        """Remove the registry folder when nothing is registered (called with the lock held)."""
+        try:
+            if not any(x.name != ".lock" for x in self.dir.iterdir()):
+                (self.dir / ".lock").unlink(missing_ok=True)
+                self.dir.rmdir()
+        except OSError:
+            pass
+
+
 @contextlib.contextmanager
-def hold(manifest, project, *, harness=None, note="independent build", acknowledge_inflight=False):
+def hold(manifest, project, *, harness=None, note="independent build", acknowledge_inflight=False,
+         outstanding_cleared=False):
     """Hold the leases the backend's manifest requires for the duration of a build; yield a report of what was done.
 
-    The project lease is claimed through session.claim_one (so a live holder blocks, a stale or zombie holder is
-    taken over by the recovery path, and unconfirmed native operations hold the claim back) and released afterwards
-    only when this call took it. An application lease is only verified: the operator claims it, native_build keeps
+    The project lease is claimed through the same gates as `session.py claim` (an authorised environment, no other
+    session open in the project, no uncleared handoff leftovers: session.claim_gates) and then session.claim_one (so a
+    live holder blocks, a stale or zombie holder is taken over by the recovery path, and unconfirmed native operations
+    hold the claim back). It is released afterwards only when this call took it and no other hold of the same
+    session is still using it. An application lease is only verified: the operator claims it, native_build keeps
     re-checking it. Without an identifiable harness session nothing can own a lease, so none is written: a free
     lease passes (reported as checked-only), a held or stale one refuses."""
-    project = Path(project)
+    project = Path(project).resolve()
     needs = lease_requirements(manifest, project)
     report = {"backend": manifest["id"], "recovery": contract(manifest)["lease"].get("recovery"), "leases": []}
     if not needs:
         yield report
         return
     env = session.environment(harness)
-    taken = []
+    registered = []                                  # (holds, path) of every project lease this hold is using
     try:
         for need in needs:
             name, path = need["name"], need["path"]
-            state, _ = session.lease_state(path, env)
             if need["scope"] == "application":
+                state, _ = session.lease_state(path, env)
                 if state != "mine":
                     raise _refusal(name, path, env, project, state if state != "free" else "not held by this session")
                 report["leases"].append({"lease": name, "action": "verified-held"})
-            elif state == "mine":
-                report["leases"].append({"lease": name, "action": "already-held"})
-            elif not env.get("pid"):
-                if state != "free":
-                    raise _refusal(name, path, env, project, state)
-                report["leases"].append({"lease": name, "action": "checked-only",
-                                         "why": "no harness session was identified, so no lease can be owned or written"})
-            else:
-                if session.claim_one(path, env, project, note, acknowledge_inflight) is None:
-                    raise _refusal(name, path, env, project, state)
-                taken.append(path)
-                report["leases"].append({"lease": name, "action": "claimed" if state == "free" else "taken-over-stale"})
+                continue
+            session.refuse_real_state(path)
+            holds = _Holds(path) if env.get("pid") else None
+            with (holds.locked() if holds else contextlib.nullcontext()):
+                state, _ = session.lease_state(path, env)
+                if state == "mine":
+                    report["leases"].append({"lease": name, "action": "already-held"})
+                elif not env.get("pid"):
+                    if state != "free":
+                        raise _refusal(name, path, env, project, state)
+                    report["leases"].append({"lease": name, "action": "checked-only",
+                                             "why": "no harness session was identified, so no lease can be owned or written"})
+                    continue
+                else:
+                    gates, refusal = session.claim_gates(env, project, outstanding_cleared)
+                    if refusal:
+                        raise LeaseRefused(refusal + " Nothing was taken.")
+                    if session.claim_one(path, env, project, note, acknowledge_inflight) is None:
+                        raise _refusal(name, path, env, project, state)
+                    holds.mark_took()
+                    session.claim_aftermath(project, env, gates)
+                    report["leases"].append({"lease": name, "action": "claimed" if state == "free" else "taken-over-stale"})
+                if holds:
+                    holds.register()
+                    registered.append((holds, path))
         yield report
     finally:
-        for path in reversed(taken):
-            session.release_one(path, env, project)
+        for holds, path in reversed(registered):
+            with holds.locked():
+                if holds.leave():
+                    session.release_one(path, env, project)
+                holds.tidy()
 
 
 def retention_keeps(project):
