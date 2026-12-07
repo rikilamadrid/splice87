@@ -17,7 +17,7 @@ import uuid
 from pathlib import Path
 
 from adobe_common import AdobeError, atomic_json, storage_check
-from splice_home import data_home
+from splice_home import data_home, refuse_real_state
 
 TEMPLATE = Path(__file__).resolve().parents[1] / 'assets/adobe/ame-uxp'
 FILES = ('manifest.json', 'index.html', 'controller.js', 'panel.js', 'sha256.js')
@@ -112,6 +112,7 @@ def arm(folder):
     storage_check(root, reserve=reserve)
     storage_check('/', reserve=reserve)
     leases = data_home() / 'leases'
+    refuse_real_state(leases)      # before anything is created: a test never takes a real application lease (#70)
     leases.mkdir(parents=True, exist_ok=True)
     path = leases / 'media-encoder.json'
     with (leases / 'media-encoder.operation.lock').open('a') as lock:

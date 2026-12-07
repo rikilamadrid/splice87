@@ -85,6 +85,17 @@ class Preparation(unittest.TestCase):
         self.assertEqual(before, lease.read_bytes())
         self.assertFalse((self.job / 'ame-authorization.json').exists())
 
+    def test_arm_refuses_a_real_data_home_before_creating_a_folder_or_a_lock(self):
+        import splice_home
+        self.prepare()
+        fake = self.root / 'fakehome'
+        with patch.object(splice_home, 'real_homes', return_value=[fake / '.splice87', fake / '.film-editor']), \
+                patch.object(A, 'data_home', return_value=fake / '.splice87'):
+            with self.assertRaises(RuntimeError):
+                A.arm(self.job)
+        self.assertFalse(fake.exists(), 'nothing may be created under the real home, not even the lock')
+        self.assertFalse((self.job / 'ame-authorization.json').exists())
+
     def test_unregistered_operator_does_not_arm(self):
         self.prepare()
         with patch.object(session, 'require_authorised', return_value=False):
