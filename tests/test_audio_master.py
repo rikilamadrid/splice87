@@ -321,6 +321,7 @@ class BuildMasterWiring(unittest.TestCase):
                 patch.object(ib, "measured", side_effect=fake):
             code = ib.main(["build", "--production", str(self.home / "p.json"), "--sources", str(self.home),
                             "--project", str(self.home), "--artifacts", str(self.artifacts), "--backend", backend,
+                            "--conform", "off",      # these cases cover mastering; source conform has its own suite
                             *extra])
         return code, labels
 

@@ -152,11 +152,11 @@ is ready.
 
 Known limits of the independent route (as of 1.19):
 - Editor changes come back one way, by `import`; there is no live synchronisation, and unmapped edits refuse.
-- For edited VFR archive footage, check the selected source window and inspect the actual rendered boundary frames.
-  In a disposable MLT fixture, the approved time window passed source inspection and a structurally valid render still
-  included one picture from the adjacent shot. Trimming to the checked source PTS before cadence conversion resolved
-  that video-only fixture. Keep the original and register derivative lineage. An audio-bearing conform needs its own
-  sync and sound evidence before use.
+- Source boundaries are conformed from the decoded stream, not trusted from frame arithmetic (below). The MLT route
+  alone, on the disposable VFR fixture, leaked one picture from the adjacent shot at the end of a clip while its
+  structural render check passed. The conform removes that leak on synthetic media. It is `synthetic-tested` and
+  `render-validated` on generated files only; nothing about real camera files, editing lists beyond ffmpeg's reading of
+  them, or a listening review is claimed. Retimed ranges, 10-bit-or-higher intermediates and FableCut are the stated limits.
 - The final loudness step is one static gain (`build --render --master`, below). Balance is not mastered: music masking
   speech, abrupt jumps or one hot event are reported as advice and fixed in the production (music and SFX `gain_db`,
   fades, ducks), then rebuilt. MLT has no per-clip gain for camera sound yet, and voice masking is measured only with
@@ -170,6 +170,7 @@ Commands:
 
     independent_build.py check --production P.json --sources DIR [--backend B] [--variant V]
     independent_build.py build --production P.json --sources DIR --project PROJ --artifacts DIR [--render] ...
+    independent_build.py build ... [--conform auto|off] [--conform-spec SPEC.json]
     independent_build.py build ... --backend kdenlive-mlt --render --master [--destination youtube|reel|square|none]
                                [--target LUFS] [--tp dBTP] [--short-term-max LUFS] [--limiter] [--bitrate 192k]
 
@@ -185,6 +186,39 @@ Commands:
   V1 clips (fit or cover for video, animated stills), V2 titles with slide-up and fade, crossfades, music with
   fades and ducking, SFX, and rendered overlays on V3 (alpha ProRes and other alpha movies from the Creative Lab engines, each keeping its `editable_source`). Entries that would overlap in one lane are an error, never shifted. Markers are recorded as skipped: this route renders and has no verified editable GUI
   workflow. `--render` uses the `melt` bundled with Kdenlive (or `--melt`/`SPLICE87_MELT`).
+- **Source conform (`scripts/source_conform.py`, on by default for every video clip).** A backend that trims by
+  frame number over frame rate can pick the wrong picture when the source has a non-zero stream start, an audio stream
+  that starts apart from the picture, a variable cadence or a rate unlike the timeline. The conform reads the decoded
+  picture timestamps (`analyze_footage.py picture_table`, the same evidence as `source-window`) and decides:
+  1. Source time 0 is the first presented picture; audio is placed against that origin, so audio that starts earlier or
+     later than the picture is measured, never assumed.
+  2. The unit is the picture displayed at an instant (last timestamp at or before it). A trim within one tick of the
+     video timebase of a picture is that picture; a trim between pictures is ambiguous and the build is refused with both
+     neighbours and the millisecond distances. `--conform-spec` can record the explicit choice `between_frames: display`.
+  3. A range whose first or last picture lies outside a `confirmed_shot` is refused unless the spec records
+     `allow_cross_shot: true` with a `reason` (the v1.21.0 intentional cross-shot mechanism, kept verbatim in the evidence).
+  4. Retimed ranges (`speed`, `reverse`, `freeze`, remap, hold) are refused with the reason and alternatives, not approximated.
+  5. VFR and mixed-rate sources map slot by slot (timeline slot k shows the picture displayed at in + k/rate); repeated
+     and skipped source pictures are counted in the evidence.
+  A clip whose source is already constant-rate at the timeline rate with zero origins passes through unchanged. Any
+  other clip is rendered as an all-intra constant-rate segment (video re-encoded at CRF 8, audio PCM) holding exactly the
+  intended pictures and `frames x sample rate / rate` audio samples with both streams starting at zero. The segment is
+  checked against the source (picture by picture, sample count, timestamps) before use. The canonical production is not
+  edited: the build reads a derived production in the artifacts folder that swaps only those clips' media, and keeps the
+  original digests. Evidence goes to `<name>.conform.json`. `check` lists the plan and refusals without writing.
+  `--conform off` skips all of this and records `{"mode": "off"}`; drafts from `--proxies` are not conformed.
+  After `--render`, the export is read back (`<name>.conform-verify.json`): the export must be constant at the timeline
+  rate; the first and last picture of every clip (inward past titles, overlays and transitions, with the offset recorded;
+  a fully covered clip is reported unverified) must match the intended decoded source picture and be nearer to it than to the
+  pictures just outside the range (reduced 32x18 RGB signature; neighbours that look identical are flagged
+  `indistinguishable_neighbours`, which proves nothing about a one-picture slip); and camera-sound clips must correlate with the source
+  audio envelope within the stated tolerance (default one timeline frame; `source_conform.py verify --audio-tolerance-ms`,
+  1 ms resolution, windows too quiet or mixed with music or SFX are reported unverified, not passed). A mismatch fails
+  the build (exit 1, status `failed`). Measured on generated media through the real MLT 7.43 render: the raw route's last
+  picture of a VFR clip was the next shot's first picture; the conformed route delivered exactly the intended pictures
+  (one-for-one against the fixture's own picture numbers), a 0 ms audio lag at 1 ms resolution, and AAC audio running
+  about 18 ms beyond the picture. Status `synthetic-tested` and `render-validated` on synthetic files only
+  (`tests/test_source_conform.py`). Stand-alone: `source_conform.py range|analyze|verify`.
 - **Each step is a measured process.** Staging and rendering each run under `build_receipt.run`, and the render waits on
   the shared gate. The result, `ARTIFACTS/<name>-<time>/<name>.result.json`, records negotiation, staging readback,
   receipts and an ffprobe check of size and duration. Its pointer is `PROJ/.film-editor/independent/<name>.json`.

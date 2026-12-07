@@ -135,6 +135,8 @@ jobs:
           python3 splice87/tests/test_production_model.py
           python3 splice87/tests/test_backend_plan.py
           python3 splice87/tests/test_audio_master.py
+      - name: Source conform (generated frame-numbered ffmpeg fixtures; the MLT cases skip without melt)
+        run: python3 splice87/tests/test_source_conform.py
       - name: Release gate logic
         run: python3 splice87/tests/test_release_gate.py
       - name: Whole suite in one process (test isolation)

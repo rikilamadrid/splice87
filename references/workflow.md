@@ -109,8 +109,12 @@ Conventions:
   Pass `--confirmed-shot START END` using verified shot boundaries from the source. It reports exact source PTS
   for the selected first and last frames and their neighbors. It refuses to pass a range outside the confirmed
   shot unless an intentional cross-shot excerpt was explicitly selected with `--allow-cross-shot`.
-  Preserve the source hash and JSON in the production evidence. Check actual backend media trims and the
-  exported boundary frames separately. The source probe alone cannot verify either.
+  Preserve the source hash and JSON in the production evidence. The independent build (`independent_build.py`) now
+  conforms each clip's range from the same decoded timestamps (`source_conform.py`, `references/backends.md`): it
+  refuses an ambiguous trim or retimed range with evidence, accepts an intentional cross-shot excerpt only with a
+  recorded reason (`--conform-spec`), and after `--render` reads the export back for the first and last intended
+  picture and the audio offset. Other routes still need their backend trims and exported boundary frames checked
+  separately; the source probe alone cannot verify either.
 - **Verify derivatives.** Motion Kit records the named movie's digest and source identities. A render beside a
   manifest, a legacy movie without a recorded digest, or an intermediate with missing lineage is unverified.
   Rebuild it from known sources or register verified lineage before using it with a hard exclusion.

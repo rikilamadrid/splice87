@@ -21,6 +21,14 @@ The backend is never chosen silently: --backend, or the choice recorded by `back
 are given they must agree (a migration is a `backend_plan.py select --change-reason` decision). Elements the
 backend cannot represent stop the build before anything is written; nothing is dropped.
 
+Source conform (source_conform.py) runs by default on every video clip before anything is written: exact picture
+boundaries come from the decoded stream (stream origins, VFR, mixed rates, trims between pictures), an ambiguous or
+retimed range is refused with its evidence, and a clip whose source needs it is built from a conformed constant-rate
+segment instead of the raw file. After --render the export is read back: the first and last intended picture of every clip
+and the audio offset are checked against the source, and a mismatch fails the build. --conform off records that none of
+this ran; --conform-spec FILE carries confirmed shots, intentional cross-shot excerpts (with their reason) and explicit
+between-pictures choices per clip. Drafts from --proxies are not conformed (recorded as such).
+
 --proxies DIR (FableCut only) stages the editor with constant-frame-rate proxies of the camera video (made by
 proxies.py, kept in DIR keyed by source sha256) so editing and draft exports are practical. The canonical
 production is unchanged and the result record says "media": "proxy" with the source->proxy mapping. A proxy is
@@ -49,6 +57,7 @@ SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
 import build_receipt  # noqa: E402
 import production_model as pm  # noqa: E402
+import source_conform  # noqa: E402
 from backend_plan import PlanError, read_choice  # noqa: E402
 from backends import Unsupported  # noqa: E402
 
@@ -257,6 +266,38 @@ def step_fablecut_render(a):
     return 0
 
 
+def conform_plan(production, sources, variant, spec):
+    """Per-clip conform analysis (ffprobe only). Returns {clips, refused} or raises ConformRefused-free dict."""
+    result = source_conform.analyze_production(production, sources, variant, spec)
+    result.pop("tables", None)
+    return result
+
+
+def conform_summary(analysis):
+    rows = [{"clip": cid, "action": "conformed" if ev["needs_conform"] else "passthrough", "reasons": ev["reasons"],
+             "first_pts": ev["first"]["pts"], "last_pts": ev["last"]["pts"], "cadence": ev["cadence"]["kind"],
+             "intentional_cross_shot": ev["cross_shot"]["intentional"]}
+            for cid, ev in analysis["clips"].items()]
+    return {"clips": rows, "needs_conform": sum(r["action"] == "conformed" for r in rows),
+            "refused": [{"key": r["key"], "reason": r["reason"]} for r in analysis["refused"]]}
+
+
+def step_conform(a):
+    production = json.loads(Path(a.production).read_text())
+    spec = json.loads(Path(a.spec).read_text()) if a.spec else None
+    try:
+        derived, media_root, record = source_conform.conform_production(production, a.sources, Path(a.folder), a.variant, spec)
+    except (source_conform.ConformRefused, OSError, ValueError, KeyError) as error:
+        record, derived, media_root = {"ok": False, "refused": [{"key": None, "reason": str(error)}]}, None, None
+    out = {"ok": bool(derived), "record": record, "media_root": media_root}
+    if derived is not None:
+        derived_path = Path(a.folder) / "production.conformed.json"
+        derived_path.write_text(json.dumps(derived, indent=1) + "\n")
+        out["production"] = str(derived_path)
+    Path(a.out).write_text(json.dumps(out, indent=2, default=str) + "\n")
+    return 0 if out["ok"] else 1
+
+
 # ------------------------------------------------------------------ commands
 
 def intent_refusals(production_path, project, sources):
@@ -281,6 +322,10 @@ def intent_refusals(production_path, project, sources):
     return refused, warnings
 
 
+def load_spec(path):
+    return json.loads(Path(path).read_text()) if path else None
+
+
 def cmd_check(a):
     production = json.loads(Path(a.production).read_text())
     backend, why = resolve_backend(a.backend, a.project)
@@ -293,6 +338,13 @@ def cmd_check(a):
         report["refused"] += refused
         report["warnings"] += cautions
         report["ok"] = report["ok"] and not refused
+        if report["ok"] and a.sources and a.conform == "auto":
+            analysis = conform_plan(production, a.sources, a.variant, load_spec(a.conform_spec))
+            report["conform"] = conform_summary(analysis)
+            report["refused"] += [{"key": r["key"], "reason": r["reason"], "alternatives": r["alternatives"],
+                                   "evidence": r["evidence"]}
+                                  for r in analysis["refused"]]
+            report["ok"] = not analysis["refused"]
     except pm.ProductionError as e:
         print(f"the production is not valid: {e}", file=sys.stderr)
         return 3
@@ -339,6 +391,18 @@ def cmd_build(a):
         print(f"--proxies is for the FableCut editing path only: {backend} renders masters, and a master is never "
               "made from proxies", file=sys.stderr)
         return 3
+    spec = load_spec(a.conform_spec)
+    analysis = None
+    if a.conform == "auto" and not a.proxies:
+        try:
+            analysis = conform_plan(production, a.sources, a.variant, spec)
+        except (source_conform.ConformRefused, OSError, ValueError, KeyError) as error:
+            print(f"source conform could not read the sources: {error}", file=sys.stderr)
+            return 3
+        if analysis["refused"]:
+            print(json.dumps([{k: r[k] for k in ("key", "reason", "alternatives", "evidence")} for r in analysis["refused"]],
+                             indent=2), file=sys.stderr)
+            return 3
     name = a.name or f"{production.get('name') or 'production'}-{a.variant}".replace("/", "-")
     folder = Path(a.artifacts).resolve() / f"{name}-{time.strftime('%Y%m%dT%H%M%S')}"
     folder.mkdir(parents=True)
@@ -379,12 +443,44 @@ def cmd_build(a):
             print("proxy generation failed; see " + str(proxy_receipt_path), file=sys.stderr)
             return 1
         cmd += ["--proxy-map", str(map_out)]
+    conform = {"mode": a.conform, "applied": False}
+    if a.proxies:
+        conform["note"] = "drafts from proxies are not conformed; a master renders from the original media"
+    if analysis is not None:
+        conform.update(summary=conform_summary(analysis))
+        if conform["summary"]["needs_conform"]:
+            conform_out = folder / "conform.json"
+            ccmd = [sys.executable, str(Path(__file__).resolve()), "_conform", "--production",
+                    str(Path(a.production).resolve()), "--sources", str(Path(a.sources).resolve()), "--folder",
+                    str(folder), "--variant", a.variant, "--out", str(conform_out)]
+            if a.conform_spec:
+                ccmd += ["--spec", str(Path(a.conform_spec).resolve())]
+            conform_receipt, conform_receipt_path = measured(ccmd, backend, "conform", folder, version=version)
+            receipts.append(str(conform_receipt_path))
+            made = json.loads(conform_out.read_text()) if conform_out.is_file() else {"ok": False}
+            if conform_receipt.get("exit_code") != 0 or not made.get("ok"):
+                print("source conform failed: " + json.dumps((made.get("record") or {}).get("refused") or
+                      conform_receipt.get("error")), file=sys.stderr)
+                return 1
+            cmd[cmd.index("--production") + 1] = made["production"]
+            cmd[cmd.index("--sources") + 1] = made["media_root"]
+            conform["applied"] = True
+            conform["media_root"] = made["media_root"]
+            conform_record = made["record"]
+        else:
+            conform_record = {"schema": source_conform.SCHEMA, "variant": a.variant, "clips": analysis["clips"],
+                              "refused": [], "applied": False, "ok": True}
+        conform_record["clips"] = {cid: ev for cid, ev in conform_record["clips"].items()}
+        evidence_path = folder / f"{name}.conform.json"
+        evidence_path.write_text(json.dumps(conform_record, indent=2, default=str) + "\n")
+        conform["evidence"] = str(evidence_path)
     stage_receipt, stage_receipt_path = measured(cmd, backend, "stage", folder, version=version)
     stage = json.loads(stage_out.read_text()) if stage_out.is_file() else {"ok": False, "reason": "stage wrote nothing"}
     record = {"schema": "splice87.independent-build/1", "backend": backend, "variant": a.variant, "name": name,
               "negotiation": report, "stage": stage, "receipts": receipts + [str(stage_receipt_path)],
               "media": stage.get("media", "proxy" if a.proxies else "original"), "proxies": stage.get("proxies"),
               "production_sha256": hashlib.sha256(Path(a.production).read_bytes()).hexdigest(),
+              "conform": conform,
               "status": "synthetic-tested" if stage.get("ok") else "failed", "render": None}
     if stage.get("ok") and a.render:
         output = folder / (f"{name}.unmastered.mp4" if a.master else f"{name}.mp4")
@@ -406,6 +502,11 @@ def cmd_build(a):
         # a draft from proxies is validated as a draft, never with the word a master earns
         record["status"] = ("draft-validated" if record["media"] == "proxy" else "render-validated") if check["ok"] \
             else "failed"
+        if check["ok"] and conform.get("evidence") and a.render:
+            readback = conform_readback(production, a, conform["evidence"], output, folder, name)
+            record["render"]["conform_check"] = readback
+            if not readback["ok"]:
+                record["status"] = "failed"      # the picture or sound at a clip boundary is not what was planned
         if a.master and check["ok"]:
             master_audio = master_step(a, backend, folder, name, output, production, version)
             record["receipts"].append(master_audio.pop("receipt"))
@@ -441,6 +542,20 @@ def cmd_build(a):
     if record["ok"] and master_audio and master_audio["status"] == "mastered-outside-target":
         return 6
     return 0 if record["ok"] else 1
+
+
+def conform_readback(production, a, evidence_path, output, folder, name):
+    """Read the actual export back against the conform evidence; the full report is kept beside the render."""
+    try:
+        report = source_conform.verify_export(json.loads(Path(evidence_path).read_text()), production, a.sources,
+                                              output, a.variant)
+    except (source_conform.ConformRefused, OSError, ValueError, KeyError) as error:
+        report = {"ok": False, "problems": [f"export readback failed: {error}"], "clips": []}
+    path = folder / f"{name}.conform-verify.json"
+    path.write_text(json.dumps(report, indent=2, default=str) + "\n")
+    return {"ok": report["ok"], "report": str(path), "problems": report["problems"],
+            "audio_tolerance_ms": report.get("audio_tolerance_ms"),
+            "evidence_level": report.get("evidence_level")}
 
 
 def master_step(a, backend, folder, name, unmastered, production, version):
@@ -546,6 +661,9 @@ def main(argv=None):
         p.add_argument("--backend", choices=BACKENDS)
         p.add_argument("--variant", default="default")
         p.add_argument("--project", required=(name == "build"))
+        p.add_argument("--conform", choices=("auto", "off"), default="auto",
+                       help="source conform (exact picture boundaries from the decoded stream); off is recorded")
+        p.add_argument("--conform-spec", help="JSON: per clip confirmed shot, cross-shot reason, between-frames choice")
         p.set_defaults(f=cmd_check if name == "check" else cmd_build)
     sub.choices["check"].add_argument("--json", action="store_true")
     b = sub.choices["build"]
@@ -576,6 +694,11 @@ def main(argv=None):
               "kdenlive-version", "mlt-version", "proxy-map"):
         s.add_argument("--" + k)
     s.set_defaults(f=step_stage)
+    cf = sub.add_parser("_conform")
+    for k in ("production", "sources", "folder", "variant", "out"):
+        cf.add_argument("--" + k, required=True)
+    cf.add_argument("--spec")
+    cf.set_defaults(f=step_conform)
     pr = sub.add_parser("_proxies")
     for k in ("production", "sources", "proxies", "variant", "proxy-height", "proxy-gop", "out"):
         pr.add_argument("--" + k, required=True)
