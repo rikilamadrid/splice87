@@ -34,8 +34,11 @@ def run(cmd, binary=False):
     return p.stdout if binary else (p.stdout.decode(errors="replace"), p.stderr.decode(errors="replace"))
 
 
-def inspect_source_window(source, start, end, shot=None, allow_cross_shot=False, timeout=120):
-    """Report the exact displayed frame interval relative to the first decoded picture."""
+def picture_table(source, timeout=120):
+    """Decoded picture timestamps of the first video stream, in presentation order, from ffprobe -show_frames.
+
+    The table is the single decoded-stream truth shared by `source-window` and the source conform
+    (source_conform.py). Times are exact Fractions of seconds; `origin` is the first presented picture."""
     source = Path(source).resolve(strict=True)
     if not source.is_file():
         raise ValueError("source-window requires a local video file")
@@ -64,6 +67,19 @@ def inspect_source_window(source, start, end, shot=None, allow_cross_shot=False,
     video_end = times[-1] + frame_duration * time_base if frame_duration else None
     if video_end is None and streams[0].get("duration_ts") and streams[0].get("start_pts") is not None:
         video_end = (int(streams[0]["start_pts"]) + int(streams[0]["duration_ts"]) - origin) * time_base
+    with source.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    after = source.stat()
+    stamp = lambda stat: (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+    if stamp(before) != stamp(after):
+        raise ValueError("source changed during the picture probe")
+    return {"source_sha256": digest, "time_base": time_base, "origin": origin, "ticks": ticks, "times": times,
+            "video_end": video_end, "stream_start_pts": streams[0].get("start_pts")}
+
+
+def window_report(table, start, end, shot=None, allow_cross_shot=False):
+    """Exact half-open displayed-frame window [start, end) over a picture_table, with its neighbours."""
+    times, ticks, video_end = table["times"], table["ticks"], table["video_end"]
     if not 0 <= start < end or (end > times[-1] and (video_end is None or end > video_end)):
         raise ValueError("requested source range is outside the verified picture duration")
 
@@ -80,13 +96,8 @@ def inspect_source_window(source, start, end, shot=None, allow_cross_shot=False,
         if not (lower in times and (upper in times or upper == video_end) and lower < upper):
             raise ValueError("confirmed shot bounds must be exact decoded frame boundaries")
         crosses = times[first] < lower or times[last] >= upper
-    with source.open("rb") as stream:
-        digest = hashlib.file_digest(stream, "sha256").hexdigest()
-    after = source.stat()
-    stamp = lambda stat: (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
-    if stamp(before) != stamp(after):
-        raise ValueError("source changed during the picture probe")
-    return {"source_sha256": digest, "time_base": str(time_base), "origin_pts": origin,
+    return {"source_sha256": table["source_sha256"], "time_base": str(table["time_base"]),
+            "origin_pts": table["origin"],
             "range": [str(start), str(end)], "frame_count": last - first + 1,
             "before": frame(first - 1), "first": frame(first), "last": frame(last), "after": frame(last + 1),
             "confirmed_shot": [str(t) for t in shot] if shot else None,
@@ -94,6 +105,11 @@ def inspect_source_window(source, start, end, shot=None, allow_cross_shot=False,
             "ok": not crosses or allow_cross_shot,
             "basis": "decoded source video, relative to its first presented frame",
             "limit": "verify backend trims and sampled render frames separately"}
+
+
+def inspect_source_window(source, start, end, shot=None, allow_cross_shot=False, timeout=120):
+    """Report the exact displayed frame interval relative to the first decoded picture."""
+    return window_report(picture_table(source, timeout), start, end, shot, allow_cross_shot)
 
 
 def source_window_command(argv):
