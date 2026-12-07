@@ -6,6 +6,16 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 - **MINOR**: new backward-compatible capabilities and integrations.
 - **MAJOR**: breaking changes, with migration instructions.
 
+## 1.24.0 — 2026-12-07
+
+### Added
+
+- Record a hard runtime cap in director intent for the film master, YouTube or Instagram. Delivery independently measures each applicable file and refuses over-limit and unmeasured exports.
+
+### Changed
+
+- Use the existing local visual index for director screenshots. Confirm the original moving source and its exact decoded boundaries before placing it in the revision.
+
 ## 1.23.1 — 2026-12-07
 
 ### Fixed
