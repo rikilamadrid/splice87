@@ -230,7 +230,7 @@ def palette(name, fam):
 # how loud the map is, never what it says: views, borders' positions, names, places and routes are untouched.
 # key -> (type, low, high). A value outside its range, an unknown key or a knob the treatment cannot use is refused.
 OPTIONS = {"highlight_alpha": (float, 0.0, 1.0), "highlight_width": (float, 0.0, 8.0), "border_alpha": (float, 0.0, 1.0),
-           "glow": (bool, None, None), "glow_radius": (float, 0.0, 40.0), "glow_intensity": (float, 0.0, 2.0), "graticule": (bool, None, None),
+           "glow": (bool, None, None), "glow_radius": (float, 0.0, 40.0), "glow_intensity": (float, 0.0, 2.0), "label_scale": (float, 0.5, 3.0), "graticule": (bool, None, None),
            "graticule_alpha": (float, 0.0, 1.0), "relief_brightness": (float, -0.5, 0.5), "relief_contrast": (float, 0.5, 2.0),
            "relief_saturation": (float, 0.0, 2.0), "relief_tint": (str, None, None), "relief_steps": (int, 3, 12)}
 

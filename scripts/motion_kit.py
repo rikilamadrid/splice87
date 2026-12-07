@@ -2786,6 +2786,9 @@ def label_style(k):
         ls = {"role": "label", "size": 40, "case": k.tcase("label"), "tracking": 6, "sub_size": 32}
     if m.get("label_font") and ls["role"] == "label":
         ls["font"] = m["label_font"]
+    if m.get("label_scale"):                             # the treatment option: names and their sub-lines, any orientation
+        ls["size"] *= float(m["label_scale"])
+        ls["sub_size"] *= float(m["label_scale"])
     if k.vertical and m.get("vertical"):                 # 9:16 is composed on its own: bigger names, stacked sides first
         ls["vscale"] = float(m["vertical"].get("label_scale", 1.08))
         ls["sides"] = list(m["vertical"].get("sides") or [])

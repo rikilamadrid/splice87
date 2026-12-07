@@ -383,6 +383,20 @@ class TreatmentOptions(unittest.TestCase):
         with self.assertRaises(mk.KitError):
             self.spec("documentary", {"glow_intensity": 3}, comp="region_highlight", content=region)
 
+    def test_label_scale_scales_the_place_names_in_both_orientations_and_is_range_checked(self):
+        def size(spec):
+            return next(L["size"] for L in spec["layers"] if L["type"] == "text" and L["id"].startswith("place") and not L["id"].startswith("place-sub"))
+        for orient, dims in (("h", (640, 360)), ("v", (360, 640))):
+            st = treatment_style("documentary")
+            ct = dict(tmt.ROUTE)
+            ct["treatment_options"] = {"label_scale": 2.0}
+            s0 = size(build("route_map", dict(tmt.ROUTE), st, dims)[1])
+            s1 = size(build("route_map", ct, st, dims)[1])
+            self.assertAlmostEqual(s1 / s0, 2.0, delta=0.05, msg=f"{orient}: {s0} -> {s1}")
+        for bad in (0.1, 5):
+            with self.assertRaises(mk.KitError):
+                self.spec("documentary", {"label_scale": bad})
+
     def test_unknown_and_out_of_range_options_are_refused(self):
         for bad, text in (({"loudness": 1}, "unknown treatment option"), ({"highlight_alpha": 1.5}, "between"), ({"glow": "yes"}, "true or false"),
                           ({"relief_tint": "blue"}, "#rrggbb"), ({"relief_steps": 2}, "between"), ({"highlight_width": True}, "must be a number")):
