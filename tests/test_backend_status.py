@@ -207,13 +207,36 @@ class Receipts(unittest.TestCase):
         low = self.run_receipt(code=3, status="researched")
         self.assertEqual(low["status"], "researched", "capping never raises")
 
+    def test_an_asserted_status_is_capped_at_what_the_backend_capability_record_supports(self):
+        """`build_receipt.py run --status production-proven` cannot raise a receipt above its manifest."""
+        r = self.run_receipt(status="production-proven")
+        self.assertEqual(r["status"], "render-validated", "fablecut's manifest supports render-validated")
+        self.assertIn("capped", r["status_basis"])
+        self.assertIn("capability record", r["status_basis"])
+        native = br.run([sys.executable, "-c", "pass"], "premiere-native", interval=0.05, sample=lambda: {},
+                        tree=lambda pid: None, free_pct=lambda: None, group=lambda pid: [], status="production-proven")
+        self.assertEqual(native["status"], "native-tested")
+        unknown = br.run([sys.executable, "-c", "pass"], "no-such-backend", interval=0.05, sample=lambda: {},
+                         tree=lambda pid: None, free_pct=lambda: None, group=lambda pid: [], status="render-validated")
+        self.assertEqual(unknown["status"], backends.LOWEST, "a backend with no manifest supports nothing")
+        low = self.run_receipt(status="implemented")
+        self.assertEqual((low["status"], low["status_basis"]), ("implemented", "caller-asserted"))
+
+    def test_the_command_line_cannot_upgrade_either(self):
+        out = self.tmp / "up.json"
+        r = subprocess.run([sys.executable, str(SKILL / "scripts" / "build_receipt.py"), "run", "--backend", "resolve-import",
+                            "--out", str(out), "--status", "production-proven", "--", sys.executable, "-c", "pass"],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(out.read_text())["status"], "researched")
+
     def test_an_unknown_status_is_refused_before_anything_runs(self):
         with self.assertRaises(backends.StatusError):
             self.run_receipt(status="draft-validated")
 
     def test_the_command_line_only_accepts_the_vocabulary(self):
         out = self.tmp / "r.json"
-        cmd = [sys.executable, str(SKILL / "scripts" / "build_receipt.py"), "run", "--backend", "x", "--out", str(out)]
+        cmd = [sys.executable, str(SKILL / "scripts" / "build_receipt.py"), "run", "--backend", "fablecut", "--out", str(out)]
         bad = subprocess.run(cmd + ["--status", "verified", "--", sys.executable, "-c", "pass"],
                              capture_output=True, text=True)
         self.assertEqual(bad.returncode, 2)

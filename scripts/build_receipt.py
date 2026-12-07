@@ -369,12 +369,24 @@ class _Signals:
             signal.signal(sig, old)
 
 
+def manifest_status(backend):
+    """The overall status the backend's manifest supports: the ceiling of any status a caller asserts for a run.
+    A backend with no manifest (or one that cannot be read) supports nothing: the lowest status, in doubt."""
+    try:
+        import backend_plan
+        manifest = backend_plan.load_manifests().get(backend)
+        return backend_plan._overall(manifest) if manifest else backends.LOWEST
+    except Exception:                                   # noqa: BLE001 - doubt downgrades, it never raises a status
+        return backends.LOWEST
+
+
 def run(cmd, backend, label=None, watch=(), apps=(), journals=(), interval=0.5, sample=None, tree=tree_stats,
         gate=None, gate_sampler=None, sleep=time.sleep, version=None, deps=None, probes=(), probe_timeout=10.0,
         reported=None, events_file=None, outputs=(), free_pct=host_free_pct, poll=0.05, group=process_group,
         status=None, provenance=None):
     """Run cmd and return the receipt. gate: None or {min_free_pct, timeout_s, poll_s, processes}.
-    status: the status word the caller's evidence supports (backends.TECHNICAL_STATUS); None asserts nothing.
+    status: the status word the caller's evidence supports (backends.TECHNICAL_STATUS); None asserts nothing. It is
+    capped at the backend's manifest status, so `--status production-proven` cannot upgrade a backend's receipt.
     provenance: the licence and provenance block of the build (licences.build_provenance), kept as given."""
     if status is not None:
         backends.check_status(status)
@@ -406,6 +418,10 @@ def run(cmd, backend, label=None, watch=(), apps=(), journals=(), interval=0.5, 
                started_at=time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(started)))
     rec["not_measured"] = _not_measured(rec, bench, interval)
     word, basis = (status, "caller-asserted") if status is not None else (backends.LOWEST, "default-not-asserted")
+    if status is not None:       # a caller's word never outranks the backend's own capability record
+        ceiling = manifest_status(backend)
+        if backends.RANK[ceiling] < backends.RANK[word]:
+            word, basis = ceiling, f"caller-asserted; capped: the {backend} capability record supports {ceiling}"
     if not rec.get("ran") or rec.get("exit_code") != 0:
         word, basis = backends.cap(word, backends.FAILED_CEILING), basis + "; capped: the command did not succeed"
     backends.stamp(rec, word, basis)
