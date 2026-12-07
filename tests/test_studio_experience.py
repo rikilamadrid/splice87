@@ -340,6 +340,18 @@ class StatusResume(Base):
         self.assertIn("native sequences (report", out)
         self.assertIn("3 planned", out)
 
+    def test_status_shows_the_files_of_the_last_checkpoint_and_how_to_restore(self):
+        self.run_splice("start", "a", "trip")
+        rec = self.proj / ".film-editor" / "retention"
+        rec.mkdir(parents=True, exist_ok=True)
+        (rec / "native-last.json").write_text(json.dumps(dict(
+            at="2026-12-05T10:00:00", mode="apply", trigger="build", planned_removals=2, removed=2, kept=4, ambiguous=[],
+            blockers=[], exit=0, files=dict(mode="apply", candidates=3, held=3, refused=None))))
+        out = self.run_splice("status")
+        self.assertIn("2 planned, 2 removed", out)
+        self.assertIn("3 held of 3 candidate(s)", out)
+        self.assertIn("retention.py restore", out)
+
     def complete_autopilot_brief(self):
         self.run_splice("start", "--mode", "autopilot", "a", "trip")
         self.run_splice("skip", "sources")

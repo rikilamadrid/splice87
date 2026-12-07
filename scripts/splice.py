@@ -1070,8 +1070,8 @@ def native_retention_of(root):
         last = native_retention.last_run(root)
     except Exception:                                   # noqa: BLE001  status must never fail on retention
         return None
-    return {k: last.get(k) for k in ("at", "mode", "planned_removals", "removed", "kept", "ambiguous", "blockers", "backup",
-                                     "exit", "error", "next")} if last else None
+    return {k: last.get(k) for k in ("at", "mode", "trigger", "planned_removals", "removed", "kept", "ambiguous", "blockers",
+                                     "backup", "exit", "error", "next", "files")} if last else None
 
 
 def retention_of(root):
@@ -1274,6 +1274,11 @@ def cmd_status(a):
               f"{nat['kept']} kept" + (f", {len(nat['ambiguous'])} ambiguous kept" if nat.get("ambiguous") else "")
               + (f"; exit {nat['exit']}: {nat['error']}" if nat.get("exit") else "")
               + (f"; to apply: {nat['next']}" if nat.get("next") else ""))
+        files = nat.get("files") or {}
+        if files.get("candidates") or files.get("held") or files.get("refused") or files.get("skipped"):
+            print(f"  files at that checkpoint: {files.get('held', 0)} held of {files.get('candidates', 0)} candidate(s)"
+                  + (f"; {files['refused']}" if files.get("refused") else "") + (f"; {files['skipped']}" if files.get("skipped") else "")
+                  + ("; restore with retention.py restore" if files.get("held") else ""))
     for b in d["blockers"]:
         print(f"BLOCKED: {b}")
     print(f"Next: {d['next']}")
