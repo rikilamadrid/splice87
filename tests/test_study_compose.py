@@ -142,6 +142,12 @@ class Render(unittest.TestCase):
         edit = [a for a in self.rec["audio"] if a["id"] == "blue-snd"][0]["split_edit"]
         self.assertEqual(edit["lead_frames"], 15)
 
+    def test_the_export_is_fully_tagged_bt709_so_delivery_qa_has_nothing_to_guess(self):
+        r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=color_range,color_space,color_transfer,color_primaries",
+                            "-of", "json", str(self.out)], capture_output=True, text=True)
+        st = json.loads(r.stdout)["streams"][0]
+        self.assertEqual((st["color_range"], st["color_space"], st["color_transfer"], st["color_primaries"]), ("tv", "bt709", "bt709", "bt709"))
+
     def test_the_record_lists_commands_sound_events_and_makes_no_listening_claim(self):
         self.assertTrue(self.rec["commands"])
         self.assertEqual([e["id"] for e in self.rec["timeline"]["events"]], ["tick"])

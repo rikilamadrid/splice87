@@ -376,6 +376,16 @@ class Components(unittest.TestCase):
             build("type_behind", self.content(faces=[face], text_y=face_frame_y, align="center"))
         self.assertIn("face", str(e.exception))
 
+    def test_an_object_subject_declared_without_faces_gets_no_assumed_face_region(self):
+        k0, _ = build("type_behind", self.content())
+        self.assertIn("assumed", k0.meta["honesty"]["subject"]["face_region"], "by default the top quarter of the subject box is protected")
+        y0 = k0.meta["text_block"]["y"]
+        k, spec = build("type_behind", self.content(faces="none", text_y=y0, align="center"))     # pinned where the assumed zone would refuse
+        h = k.meta["honesty"]["subject"]
+        self.assertIn("declared-none", h["face_source"])
+        self.assertIn("object subject", h["face_region"])
+        self.assertEqual(h["faces"], 0)
+
     def test_faces_from_a_detections_file(self):
         det = WORK["tmp"] / "dets.jsonl"
         det.write_text(json.dumps({"clip": "a", "t": 0, "w": 480, "h": 320, "faces": [[0.45, 0.15, 0.1, 0.2, 0.9]], "humans": []}) + "\n")

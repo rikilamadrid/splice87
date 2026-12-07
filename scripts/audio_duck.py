@@ -18,6 +18,10 @@
       their difference in dB, and the same outside every dip (should be 0 dB). Exit 0, 1 when a region is not ducked
       to within 1.5 dB of the largest depth in the file or the bed outside the dips changed by more than 0.5 dB.
 
+  audio_duck.py levels FILE [--from S] [--to S] [--step 0.25] [--json]
+      the RMS level (dBFS) of any audio file in consecutive windows: the evidence for a sound bridge (one stem fading
+      out while the next comes up) or a duck, per stem or on the finished export.
+
 DECISIONS. The envelope is a deterministic function of the dialogue stem and four numbers; nothing is learned or
 sidechain-compressed, so the dip can be inspected, edited (`regions` is plain JSON) and reproduced. A duck is a mix
 decision, not a technical verdict: these tools measure that it happened, not whether it sounds right. Listening
@@ -80,6 +84,9 @@ def _percentile(values, q):
     return s[min(len(s) - 1, max(0, int(q * (len(s) - 1))))]
 
 
+DIGITAL_SILENCE_DB = -100.0
+
+
 def regions_from_levels(levels, hop_s=HOP_S, threshold_db=None, margin_db=None, min_speech_s=None, min_gap_s=None,
                         hangover_s=None):
     """-> (regions [[t0, t1], ...], info). Speech is on above floor + margin (never below the absolute threshold), held
@@ -92,7 +99,11 @@ def regions_from_levels(levels, hop_s=HOP_S, threshold_db=None, margin_db=None, 
     hangover_s = d["hangover_s"] if hangover_s is None else hangover_s
     if not levels:
         return [], {"floor_db": None, "on_db": None}
-    floor = _percentile(levels, 0.10)
+    # Padding is not a noise floor: a stem placed on a timeline is mostly zeros. Measure the floor on the live frames when
+    # they hold both a floor and speech (a spread of at least the margin); if everything live is speech, there is no floor.
+    live = [v for v in levels if v > DIGITAL_SILENCE_DB]
+    has_floor = bool(live) and _percentile(live, 0.90) - _percentile(live, 0.10) >= margin_db
+    floor = _percentile(live if has_floor else levels, 0.10)
     on_db = max(threshold_db, floor + margin_db)
     off_db = on_db - 4.0                                    # hysteresis: stays on slightly below the on level
     hang = int(round(hangover_s / hop_s))
@@ -269,6 +280,18 @@ def verdict(res, spread_db=1.5, outside_db=0.5):
     return problems
 
 
+def window_levels(path, t0=0.0, t1=None, step_s=0.25, rate=VAD_RATE):
+    """[(window start s, RMS dBFS)] of `path` in consecutive `step_s` windows between t0 and t1 (no high-pass)."""
+    x = decode_mono(path, rate, highpass=0)
+    n = int(step_s * rate)
+    lo = int(max(0.0, t0) * rate)
+    hi = len(x) if t1 is None else min(len(x), int(t1 * rate))
+    out = []
+    for i in range(lo, hi - n + 1, n):
+        out.append((round(i / rate, 3), _rms_db(x[i:i + n])))
+    return out
+
+
 def _vad_kwargs(a):
     return {"threshold_db": a.threshold_db, "margin_db": a.margin_db, "min_speech_s": a.min_speech, "min_gap_s": a.min_gap}
 
@@ -309,8 +332,22 @@ def main(argv=None):
     m.add_argument("--regions", default=None, help="a regions JSON from `envelope --json` (default: found in --dialogue)")
     m.add_argument("--json", dest="json_out", default=None)
     add_vad(m)
+    lv = sub.add_parser("levels")
+    lv.add_argument("file")
+    lv.add_argument("--from", dest="t0", type=float, default=0.0)
+    lv.add_argument("--to", dest="t1", type=float, default=None)
+    lv.add_argument("--step", type=float, default=0.25)
+    lv.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
     try:
+        if a.cmd == "levels":
+            rows = window_levels(a.file, a.t0, a.t1, a.step)
+            if a.json:
+                print(json.dumps({"file": str(a.file), "step_s": a.step, "levels": rows}))
+            else:
+                for t, db in rows:
+                    print(f"{t:7.3f}  {db:7.2f} dBFS")
+            return 0
         if a.cmd == "regions":
             regions, info = find_regions(a.dialogue, **_vad_kwargs(a))
             if a.json:

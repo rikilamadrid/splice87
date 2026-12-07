@@ -129,6 +129,23 @@ class EndToEnd(unittest.TestCase):
         self.assertAlmostEqual(res["depth_db"]["mean"], 10.0, delta=0.2)
         self.assertEqual(ad.main(["regions", str(d / "missing.wav")]), 2)
 
+    def test_window_levels_read_the_voice_on_and_off(self):
+        rows = dict(ad.window_levels(W["dia"], 0.0, 3.0, 0.5))
+        self.assertGreater(rows[1.0], -20.0, "0.3 amplitude sine is about -13 dBFS")
+        self.assertLess(rows[2.5], -50.0, "after the phrase only the noise floor remains")
+        self.assertEqual(ad.main(["levels", str(W["dia"]), "--from", "0", "--to", "2", "--step", "0.5", "--json"]), 0)
+
+    def test_digital_silence_padding_does_not_become_the_noise_floor(self):
+        # a stem placed on a timeline: zeros, then two phrases separated by room noise, then zeros
+        d = W["dir"]
+        gate = "between(t,2,3.5)+between(t,4.5,6)"
+        p = d / "padded.wav"
+        expr = f"(0.3*sin(2*PI*220*t)*({gate})+0.003*(random(0)-0.5)*between(t,1.5,6.5))"
+        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", f"aevalsrc='{expr}':s=48000:d=8:c=mono", "-c:a", "pcm_s16le", str(p)], check=True)
+        regions, info = ad.find_regions(p)
+        self.assertEqual(len(regions), 2, f"the pause between the phrases is room noise, not speech: {regions} {info}")
+        self.assertGreater(info["floor_db"], -100.0)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)

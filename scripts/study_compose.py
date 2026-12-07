@@ -19,7 +19,7 @@ SPEC (seconds; paths relative to the spec file):
                 {"id": "hit", "role": "sfx", "src": "tick.wav", "anchor_s": 4.2, "onset_in_src_s": 0.0}],
    "duck":   {"under": "dialogue", "targets": ["music", "ambience"], "depth_db": 12, "attack_s": 0.18, "release_s": 0.6,
               "hold_s": 0.25, "lead_s": 0.0},
-   "master": {"target_lufs": -16.0, "true_peak_dbtp": -1.5}}
+   "master": {"target_lufs": -16.0, "true_peak_dbtp": -2.0}}
 
 RULES.
 - Every source range is checked against its file (a clip too short, a negative source start, a missing file stop the
@@ -340,7 +340,7 @@ def mix_and_master(stems, p, out_wav, commands, work):
     if rc:
         raise RenderError(f"mix failed: {err.strip()[-300:]}")
     before = measure_loudness(str(raw))
-    target, tp = master.get("target_lufs"), master.get("true_peak_dbtp", -1.5)
+    target, tp = master.get("target_lufs"), master.get("true_peak_dbtp", -2.0)
     if target is None:
         shutil.copy(raw, out_wav)
         return {"before": before, "after": before, "gain_db": 0.0, "limited": False, "target_lufs": None, "true_peak_ceiling_dbtp": None, "shortfall_lu": None}
@@ -455,7 +455,8 @@ def render(spec_path, out, keep_stems=None, no_video=False):
                 cmd += ["-map", f"{ain}:a"]
             W, H = p["size"]
             cmd += ["-c:v", "libx264", "-preset", "medium", "-crf", "15", "-pix_fmt", "yuv420p", "-profile:v", "high", "-r", f"{p['fps']:g}",
-                    "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-movflags", "+faststart", "-t", f"{p['duration_s']:.4f}"]
+                    "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
+                    "-x264-params", "colorprim=bt709:transfer=bt709:colormatrix=bt709:range=tv", "-movflags", "+faststart", "-t", f"{p['duration_s']:.4f}"]
             if role_stem:
                 cmd += ["-c:a", "aac", "-b:a", "192k", "-ar", str(SR)]
             cmd += ["-y", str(out)]

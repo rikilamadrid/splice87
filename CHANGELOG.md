@@ -24,6 +24,8 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 - Map treatments accept whitelisted options (`treatment_options`, `style --map-option`): highlight, border, glow, graticule and relief tuning, range-checked and recorded in the manifest.
 - `study_compose.py` video `scrim`: a black gradient under type on footage, whose strength and start are in the record.
 - `map_window` handoff `ease` (default an in-out bezier): the style's `enter` curve front-loaded the iris so it filled the frame in about half its declared time.
+- `type_behind` accepts `faces: "none"` for an object subject (a building, a ship): no face region is assumed and the manifest says so; detected faces still count.
+- `audio_duck.py levels`: windowed RMS of any file, as evidence for a sound bridge or a duck.
 - `commons_fetch.py adopt`: copies files from a fixture set after checking their sha256 against the fixture's own `PROVENANCE.json`, and carries the records over.
 - `commons_fetch.py`: fetches Wikimedia Commons media only after reading CC0 or public domain from the live file page, and records url, licence, author, sha256 and date in `PROVENANCE.json`.
 
@@ -36,6 +38,7 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 - Source conform readback: a plain clip whose export picture resembles nothing in the source (a late, early or other-shot window, a black frame) now fails instead of reading as unverified; `unverified` is kept for look-alike neighbours and clips that declare a transform, blend or effect. `intent.py` no longer calls a render receipt successful when its conform readback left boundaries unverified.
 - Source conform reads packet picture times only when the earliest packet in presentation order is a keyframe; an open-GOP stream copy-cut (HEVC into MPEG-TS lists 122 packets for 120 decoded pictures) falls back to the decoder's pictures instead of taking its origin from dropped leading pictures.
 - The build receipt's render gate fails closed with its own outcome, `sweep_unavailable`, after two consecutive polls with no readable process list (for example a sandbox that refuses `ps`), instead of waiting out the whole timeout; the gate record carries the reason and `build_receipt.py run` exits 127.
+- `audio_duck.py` no longer takes the digital silence around a placed stem for its noise floor, which had merged two phrases separated by room noise into one region; `study_compose.py` tags its exports fully bt709 and defaults the true-peak ceiling to -2 dBTP, the delivery gate's limit.
 - A single-place map with a `locator` no longer reserves a route beat it does not draw.
 - Renderer: an `image` layer's `x`/`y` offset was applied to its window and again to the picture. The window is now fixed and the picture moves once; the cut-out depth component writes the full offset.
 

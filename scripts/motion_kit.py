@@ -3456,7 +3456,8 @@ def subject_faces(ct, rep):
     """Face boxes (image fractions): content `faces`, the faces of a vision_dense.swift detections file (`detections`,
     the reframe input), and the faces the subject helper found. Boxes are evidence of where faces are, never of who."""
     faces, src = [], []
-    for f in ct.get("faces") or []:
+    declared_none = ct.get("faces") == "none"
+    for f in ([] if declared_none else ct.get("faces") or []):
         if not (isinstance(f, (list, tuple)) and len(f) >= 4 and all(isinstance(v, (int, float)) for v in f[:4])):
             raise KitError("faces must be [[x, y, w, h], ...] fractions of the image")
         faces.append([float(v) for v in f[:4]])
@@ -3484,6 +3485,8 @@ def subject_faces(ct, rep):
     if rf:
         faces += rf
         src.append("vision")
+    if declared_none and not faces:
+        src.append("declared-none")     # an object subject (a building, a ship): no face region is assumed. Detected faces still count.
     return faces, src
 
 
@@ -3658,6 +3661,9 @@ def c_type_behind(k, ct):
     if faces:
         zones = [cov.rect(f, (1.0, 1.0 + push), pad=0.15) for f in faces]
         hon["face_region"] = "faces (" + ", ".join(face_src) + ")"
+    elif "declared-none" in face_src:
+        zones = []
+        hon["face_region"] = 'none: the content declares an object subject ("faces": "none") and no face was detected'
     else:
         x, y, w, h = rep["bbox"]
         zones = [cov.rect([x, y, w, h * 0.25], (1.0, 1.0 + push), pad=0.05)]
@@ -4055,7 +4061,7 @@ COMPONENTS = {
     "type_behind": {"fn": c_type_behind, "opaque": True, "job": "set a title behind the subject of a photograph", "schema": {
         "text": "the title (short: two lines at most, three vertical)", "image": "the photograph (Apple Vision isolates its subject unless subject or cutout is given)",
         "subject?": "a subject_mask.py report (photo + cut-out + measurements)", "cutout?": "an RGBA cut-out of image, same pixel size (mask source: supplied)",
-        "faces?": "[[x, y, w, h], ...] image fractions the text must never cover", "detections?": "vision_dense.swift JSONL (the reframe input): the faces of the frame nearest detections_t",
+        "faces?": "[[x, y, w, h], ...] image fractions the text must never cover, or \"none\" for an object subject (a building, a ship): then no face region is assumed (faces the detector finds are still kept)", "detections?": "vision_dense.swift JSONL (the reframe input): the faces of the frame nearest detections_t",
         "detections_t?": "seconds: required when the JSONL has more than one frame", "detections_clip?": "keep only this clip's lines",
         "position?": "auto | upper | middle | lower", "align?": "auto | center | left | right", "text_y?": "fixed block centre (fraction); refused if it covers a face or under 35 % stays readable",
         "depth?": "0.025: extra scale of the cut-out over its photograph (0-0.08)", "push?": "0.04: the photograph's slow push", "reveal?": "mask-up | type | tracking | stagger-words",
