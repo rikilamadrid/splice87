@@ -277,9 +277,10 @@ def main(argv=None):
             lease()
         with prc.open_client(a.project, a.timeout) as s:
             connected, _ = s.status(wait=15)
-            outcome = NR.at_checkpoint(s, a.project, a.expect_project, mode, lease=lease, protect=[a.sequence, sq["id"]]) if connected \
+            outcome = NR.at_checkpoint(s, a.project, a.expect_project, mode, lease=lease, protect=[a.sequence, sq["id"]],
+                                    trigger="review-export") if connected \
                 else dict(mode=mode, exit=5, error="the connector is not connected: retention not run")
-        print(json.dumps({"retention": {k: outcome.get(k) for k in ("mode", "planned_removals", "removed", "backup", "error", "exit")}}))
+        print(json.dumps({"retention": {k: outcome.get(k) for k in ("mode", "planned_removals", "removed", "backup", "error", "exit", "files")}}))
         return outcome.get("exit", 0) if mode == "apply" else 0
     except (BuildError, prc.ClientError, OSError) as e:
         print(f"native_finish: {e}", file=sys.stderr)

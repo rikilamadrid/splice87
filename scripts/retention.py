@@ -153,16 +153,47 @@ def validate(root, film, version, master, by, now=None):
         os.replace(tmp, p)
     rec = dict(rec, auto=None)
     if (doc.get("retention") or {}).get("auto") == "hold":       # automatic: validation supersedes older versions
-        try:
-            plan = SP.make_plan(root, film=film, now=now)
-            if plan["hold"]:
-                SP.write_plan(plan)
-                rec["auto"] = SP.apply_hold(root, plan["plan_id"], yes=True, now=now)
-            else:
-                rec["auto"] = dict(held=0)
-        except (Refused, ValueError) as e:
-            rec["auto"] = dict(held=0, refused=str(e))              # validation stands; the hold waits for a clear path
+        rec["auto"] = hold_superseded(root, film, now)
     return rec
+
+
+def hold_superseded(root, film=None, now=None, limit=None):
+    """Plan and hold what the engine releases, in one step: the automatic path of `validate` and of the native
+    checkpoint. Reversible (`restore`); never deletes. `limit` bounds the files moved in one run (the rest waits for
+    the next checkpoint). A refusal, for example another session's lease or an unmounted volume, holds nothing and is
+    returned, not raised."""
+    try:
+        plan = SP.make_plan(root, film=film, now=now)
+        if limit and len(plan["hold"]) > limit:
+            plan["hold"] = plan["hold"][:limit]
+            plan["bytes"] = sum(h["bytes"] for h in plan["hold"])
+        if not plan["hold"]:
+            return dict(held=0, blockers=plan["blockers"])
+        SP.write_plan(plan)
+        return SP.apply_hold(root, plan["plan_id"], yes=True, now=now)
+    except (Refused, ValueError, OSError) as e:
+        return dict(held=0, refused=str(e))
+
+
+def checkpoint(root, apply, film=None, limit=100):
+    """The file side of an automatic checkpoint (a build that passed readback and was saved, a review export that
+    passed QA): `apply` holds the superseded files through the one reversible store, otherwise only counts what a
+    hold would release. Never raises; any refusal or blocker leaves every file where it is."""
+    out = dict(mode="apply" if apply else "report", candidates=0, bytes=0, held=0, plan_id=None, refused=None, blockers=[])
+    try:
+        rep = SP.retention_report(root, film=film)
+    except (Refused, ValueError, OSError) as e:
+        return dict(out, refused=f"retention not evaluated: {e}")
+    cands = rep.get("candidates") or []
+    out.update(candidates=len(cands), bytes=sum(int(c.get("bytes") or 0) for c in cands),
+               blockers=list(rep.get("dependency_blockers") or []))
+    if not apply or not cands:
+        return out
+    if out["blockers"]:
+        return dict(out, refused="dependency blockers: nothing is held")
+    held = hold_superseded(root, film, limit=limit)
+    return dict(out, held=held.get("held", 0), plan_id=held.get("plan_id"), refused=held.get("refused"),
+                bounded=bool(limit and len(cands) > limit))
 
 
 def main(argv=None):

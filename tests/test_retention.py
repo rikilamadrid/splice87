@@ -449,6 +449,40 @@ class Hold(Base):
         self.assertIn("another session holds", rec["auto"]["refused"])
         self.assertTrue((self.root / "exports" / "Film v04.mp4").exists(), "a refused hold moves nothing")
 
+    def test_checkpoint_reports_without_moving_and_applies_through_the_one_store(self):
+        before = sorted(p.name for p in (self.root / "exports").iterdir())
+        rep = R.checkpoint(self.root, apply=False)
+        self.assertEqual((rep["mode"], rep["candidates"], rep["held"], rep["plan_id"]), ("report", 2, 0, None))
+        self.assertEqual(sorted(p.name for p in (self.root / "exports").iterdir()), before)
+        self.assertFalse((self.root / SP.HOLDING).exists())
+        rep = R.checkpoint(self.root, apply=True)
+        self.assertEqual((rep["mode"], rep["candidates"], rep["held"]), ("apply", 2, 2))
+        self.assertTrue(rep["plan_id"] and not rep["refused"])
+        self.assertEqual(SP.restore_held(self.root), {"restored": 2, "blocked": 0})
+        self.assertEqual(sorted(p.name for p in (self.root / "exports").iterdir()), before)
+
+    def test_checkpoint_is_bounded_and_a_second_checkpoint_takes_the_rest(self):
+        rep = R.checkpoint(self.root, apply=True, limit=1)
+        self.assertEqual((rep["candidates"], rep["held"], rep["bounded"]), (2, 1, True))
+        rep = R.checkpoint(self.root, apply=True, limit=1)
+        self.assertEqual((rep["candidates"], rep["held"], rep["bounded"]), (1, 1, False))
+        rep = R.checkpoint(self.root, apply=True)                      # nothing left: a no-op that writes no plan
+        self.assertEqual((rep["candidates"], rep["held"], rep["plan_id"]), (0, 0, None))
+
+    def test_checkpoint_with_a_blocker_or_another_sessions_lease_holds_nothing(self):
+        (self.root / "exports" / "delivery.json").write_text("{not json")
+        rep = R.checkpoint(self.root, apply=True)
+        self.assertEqual(rep["held"], 0)
+        self.assertTrue(rep["blockers"])                               # the engine releases nothing past a blocker
+        (self.root / "exports" / "delivery.json").unlink()
+        import session
+        (self.root / ".film-editor" / "lease.json").write_text(
+            json.dumps({"holder": {"pid": os.getpid(), "pid_started": session.proc(os.getpid())[1]}}))
+        rep = R.checkpoint(self.root, apply=True)
+        self.assertEqual(rep["held"], 0)
+        self.assertIn("another session holds", rep["refused"])
+        self.assertTrue((self.root / "exports" / "Film v01.mp4").exists())
+
 
 @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg")
 class Purge(Base):

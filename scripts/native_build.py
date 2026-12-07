@@ -2843,7 +2843,7 @@ def main(argv=None):
                 import native_retention as NR
                 mode = NR.resolve_mode(a.project, a.retention)
                 report["retention"] = NR.at_checkpoint(client, a.project, a.expect_project, mode, lease=lease,
-                                                       protect=[target, a.name, str(b.seqid)])
+                                                       protect=[target, a.name, str(b.seqid)], trigger="build")
                 retention_exit = report["retention"].get("exit", 0) if mode == "apply" else 0
         volumes.check()
         if report.get("paused") and out.exists():

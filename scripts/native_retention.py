@@ -8,8 +8,11 @@ kind, a read included, checks it first). Drives Premiere through scripts/premier
   native_retention.py apply  --project ROOT --expect-project "Film.prproj" [--film F] [--keep 2] [--max-ops N]
   native_retention.py status --project ROOT                                 the last run, no Premiere
 
+  native_retention.py recover --project ROOT [--run ID]                    verify a pre-retention copy, no Premiere
+
 `plan` is the default and changes nothing. `apply` (or `native_build.py --retention apply`, or the automatic checkpoint path
-in Autopilot) removes sequences.
+in Autopilot) removes sequences. `recover` is read-only: it verifies the pre-retention project copy and says which removed
+sequences it holds and whether the live saved project has them (again) with the media the copy gives them.
 
 POLICY. ONE version authority: `storage_plan.retention_kept` (latest validated version plus one verified rollback per film,
 approved/final/keep/delivered versions, in-flight versions). A sequence is removed only when its version is in ITS film's
@@ -37,7 +40,14 @@ journaled intent/done (.film-editor/retention/native.jsonl; a re-run reconciles 
 never deletes twice), the lease re-checked for each deletion, the host memory gate and --max-ops between them ->
 verified save -> readback: the removed are gone, every other sequence is present with the same id, and the kept sequences
 reference exactly the media they did before. Any failure stops with the backup in place and the reason in the report.
-Media files are NOT touched here; file retention stays with retention.py / storage_plan.py.
+Media files are NOT touched here. At an automatic checkpoint (`at_checkpoint`) the same trigger then runs the FILE side
+through the one existing engine (retention.checkpoint: storage_plan plan + hold, reversible with `retention.py restore`), only
+when the native step ended clean (no blocker, no pause, exit 0), bounded to 100 files, and in the same journal record.
+
+STORAGE. A recorded storage pause (`.film-editor/storage-pause.json`), an unusable configured production root, or a drive
+that is not mounted as registered refuses the run before any deletion; a drive lost mid-run stops it with exit 8 before the
+next request (an intent already journaled is reconciled by the next run, never repeated). EVERY run, report and no-op
+included, appends one `audit` record to `.film-editor/retention/native.jsonl`.
 
 Exit codes (as native_build): 0 done or nothing to remove, 1 usage, 2 refused or a tool failed, 3 connector not configured,
 4 Premiere timeout, 5 server/panel failure, 6 readback mismatch, 7 lease or project check failed, 8 paused (bound or host).
@@ -62,6 +72,7 @@ import host_memory  # noqa: E402
 import lifecycle as L  # noqa: E402
 import native_build as nb  # noqa: E402
 import premiere_client as prc  # noqa: E402
+import production_roots as production_storage  # noqa: E402
 import storage  # noqa: E402
 import storage_plan as SP  # noqa: E402
 
@@ -556,6 +567,8 @@ def run(conn, a):
             raise BuildError("native retention requires verified project and Premiere leases", 7)
         if a.keep < 2:
             raise BuildError("native retention needs the latest version and at least one rollback", 1)
+        volumes = storage_guard(a.project)
+        a.volumes = volumes
         # Approval and validation writers use this same versions.json lock.
         # Hold it through a bounded apply so the chosen keep set cannot change.
         with C.versions_locked(root) if a.apply else nullcontext():
@@ -563,13 +576,14 @@ def run(conn, a):
             project_file = info["path"]
             jpath = retention_dir(root) / JOURNAL
             rep["journal"] = str(jpath)
-            j = nb.Journal(jpath)
+            j = nb.Journal(jpath, storage_check=volumes.check)
             open_ = sorted(k for k, v in j.state.items() if "intent" in v and "done" not in v)
             rep["interrupted_intents"] = open_
             previous = verify_previous_run(root, project_file, seqs, j, open_) if a.apply else None
             plan = decide(root, seqs, active=active, project_file=project_file, keep=a.keep, film=a.film, protect=a.protect)
             if a.apply and not plan["blockers"] and (plan["remove"] or open_ or previous):
                 try:
+                    volumes.check("save")
                     rep["saved"] = nb.save_and_verify(conn, a.expect_project, a.project, before=lease, require_write=True)
                 except nb.SaveUnverified as e:
                     raise BuildError(f"refused: the project save could not be verified ({e.why}): nothing was removed", 2)
@@ -586,11 +600,54 @@ def run(conn, a):
                 raise BuildError("; ".join(plan["blockers"]), 2)
             if a.apply and (plan["remove"] or open_):
                 _apply(conn, a, root, rep, j, plan, seqs, project_file, open_)
+    except production_storage.Unavailable as e:
+        rep["paused"] = dict(reason="storage", detail=str(e))
+        rep["error"], rep["exit"] = ("storage became unavailable: " + str(e) + ". Nothing further was sent; a deletion already "
+                                     "requested is reconciled from the journal by the next run, never repeated"), 8
     except (BuildError, prc.ClientError, OSError, ValueError, KeyError, TypeError) as e:
         rep["error"], rep["exit"] = str(e), getattr(e, "code", 2)
     rep["exit"] = rep["exit"] or (8 if rep["paused"] else 0)
-    write_json(retention_dir(root) / LAST, summary(rep))
+    after = getattr(a, "after", None)
+    if after and not rep["exit"] and not rep["blockers"] and not rep["paused"]:
+        try:                                                     # the file side of the same checkpoint, only after a clean native step
+            rep["files"] = after(rep)
+        except Exception as e:  # noqa: BLE001 - a file step never fails the checkpoint it follows
+            rep["files"] = dict(refused=f"file retention failed: {type(e).__name__}: {e}")
+    elif after:
+        rep["files"] = dict(skipped="the native step did not end clean: no file was touched")
+    finish(root, rep, getattr(a, "trigger", "manual"))
     return rep
+
+
+def storage_guard(project):
+    """Refuse before any request when the production's storage cannot be trusted: a recorded pause, an unusable configured
+    root, a drive that is not the registered one. Returns the pinned volumes the run re-checks before each request."""
+    root = Path(project).resolve()
+    pauses = production_storage.storage_pauses(project)
+    if pauses:
+        raise BuildError("a storage pause is recorded for this production (" + ", ".join(map(str, pauses)) + "): nothing is "
+                         "removed. Verify the storage and clear the pause first (references/storage.md)", 2)
+    problems = production_storage.guard(str(project))
+    if problems:
+        raise BuildError("the production's storage is not usable: " + "; ".join(problems) + ". Nothing is removed", 2)
+    try:
+        return production_storage.MountedStorage(project, [root, retention_dir(root)])
+    except production_storage.Unavailable as e:
+        raise BuildError(f"the production's storage is not mounted as registered ({e}): nothing is removed", 2)
+
+
+def finish(root, rep, trigger):
+    """The one record of the run: native-last.json for `splice.py status`, and an `audit` line in the journal (every run,
+    report and no-op included). Best effort: a record that cannot be written never turns a clean run into a failure."""
+    doc = dict(summary(rep), trigger=trigger, files=rep.get("files"))
+    try:
+        write_json(retention_dir(root) / LAST, doc)
+        nb.Journal(retention_dir(root) / JOURNAL).append_unchecked(
+            ev="audit", trigger=trigger, mode=rep["mode"], plan=rep["plan_id"], planned=len(rep["remove"]),
+            removed=len(rep["removed"]), kept=len(rep["keep"]), blockers=rep["blockers"][:5], exit=rep["exit"],
+            error=rep["error"], backup=rep["backup"], paused=rep["paused"], files=rep.get("files"))
+    except OSError:
+        pass
 
 
 def verify_previous_run(root, project_file, seqs, journal, pending):
@@ -676,6 +733,8 @@ def _apply(call, a, root, rep, j, plan, seqs, project_file, open_):
             raise BuildError(f"{r['name']!r} became the active sequence since the plan: stopping", 2)
         key = f"rm:{r['id']}"
         j.intent(key, name=r["name"], id=r["id"], run=run_id, project=project_file)
+        if a.volumes:
+            a.volumes.check("send")                     # before the request: a lost or swapped drive sends nothing
         call("delete_sequence", sequence=r["id"])
         if lease:
             lease()
@@ -699,6 +758,8 @@ def _apply(call, a, root, rep, j, plan, seqs, project_file, open_):
             lease()
         if nb.check_open_project(call, a.expect_project, root)["path"] != project_file:
             raise BuildError("the open project path changed before the final save", 7)
+        if a.volumes:
+            a.volumes.check("save")
         rep["saved_after"] = nb.save_and_verify(call, a.expect_project, a.project, before=lease, require_write=True)
     except nb.SaveUnverified as e:
         stopped = BuildError(f"the save after the removals could not be verified ({e.why}); the pre-retention copy is "
@@ -756,6 +817,68 @@ def summary(rep):
                 if rep["remove"] and rep["mode"] == "report" else None)
 
 
+# ------------------------------------------------------------------ recovery from the pre-retention copy
+
+def backups(root):
+    """Manifests of the pre-retention project copies, oldest first (run ids sort by time)."""
+    base = retention_dir(root) / "backups"
+    return sorted(p for p in base.glob("*/manifest.json") if p.is_file() and not p.is_symlink()) if base.is_dir() else []
+
+
+def recovery_report(root, run=None):
+    """Verify a pre-retention project copy and say what recovering from it involves. Read-only, no Premiere. The copy is
+    a project file: recovery is the operator opening it in Premiere (a second project, the live one stays open) and
+    copying the removed sequence back; this report names what the copy holds and, run again afterwards on the saved live
+    project, proves the sequence is back with the media the copy gives it. Returns {ok, run, copy, problems, sequences,
+    steps}; never raises for a damaged copy (ok is False and says why)."""
+    root = Path(root).resolve()
+    rep = dict(ok=False, run=None, copy=None, sha256=None, live=None, problems=[], sequences=[], steps=[])
+    found = backups(root)
+    manifest = next((m for m in found if run and m.parent.name == run), None) if run else (found[-1] if found else None)
+    if manifest is None:
+        rep["problems"].append(f"no pre-retention copy{' for run ' + run if run else ''} under {retention_dir(root) / 'backups'}")
+        return rep
+    try:
+        doc = json.loads(manifest.read_text())
+        copy = Path(doc["copy"])
+        rep.update(run=doc["run"], copy=str(copy), sha256=doc["sha256"], live=doc["source"])
+        if doc.get("kind") != "splice87/native-retention-backup" or manifest.parent.name != doc["run"]:
+            rep["problems"].append("the manifest is not a native retention backup record of this run")
+        elif copy.parent != manifest.parent or copy.is_symlink() or not copy.is_file():
+            rep["problems"].append(f"the copy {copy} is missing or not a regular file next to its manifest")
+        elif not copy.resolve().is_relative_to(retention_dir(root).resolve()):
+            rep["problems"].append("the copy is outside the retention folder")
+        elif SP.digest_file(copy) != doc["sha256"]:
+            rep["problems"].append("the copy's sha256 differs from its manifest: it changed since the run; do not use it")
+        if rep["problems"]:
+            return rep
+        names = [r["name"] for r in doc.get("removes") or []]
+        in_copy = set(C.sequences_of(copy))
+        copy_media = media_of(copy, names)
+        live = Path(doc["source"])
+        try:
+            in_live = set(C.sequences_of(live)) if live.is_file() else None
+            live_media = media_of(live, [n for n in names if in_live and n in in_live]) if in_live else {}
+        except Exception as e:  # noqa: BLE001 - an unreadable live project proves nothing
+            in_live, live_media = None, {}
+            rep["problems"].append(f"the live saved project cannot be read ({type(e).__name__})")
+        for name in names:
+            row = dict(name=name, in_copy=name in in_copy, media=copy_media.get(name, []),
+                       media_online=all(os.path.exists(m) for m in copy_media.get(name, [])),
+                       in_live=None if in_live is None else name in in_live)
+            row["restored"] = bool(row["in_live"]) and live_media.get(name) == copy_media.get(name)
+            rep["sequences"].append(row)
+            if not row["in_copy"]:
+                rep["problems"].append(f"{name!r} is not in the copy")
+        rep["ok"] = not rep["problems"]
+        rep["steps"] = [f"open the verified copy {copy} in Premiere as a second project (the live project stays as it is)",
+                        "copy each sequence listed below back into the live project, with its media; save the live project",
+                        "run `native_retention.py recover` again: each sequence must read restored: true"]
+    except (OSError, ValueError, KeyError, TypeError, SyntaxError) as e:
+        rep["problems"].append(f"the copy cannot be read ({type(e).__name__}: {e})")
+    return rep
+
+
 # ------------------------------------------------------------------ checkpoint integration
 
 def resolve_mode(root, flag="auto"):
@@ -771,17 +894,21 @@ def resolve_mode(root, flag="auto"):
 
 
 def at_checkpoint(client, project, expect_project, mode, lease=None, protect=(), keep=2, film=None, max_ops=25,
-                  lease_every=1, storage_override=False):
-    """The automatic step at a validated checkpoint (an exact saved working version, or a verified review export), with
-    a client the caller already holds. Never raises. Returns the run's summary plus its exit code."""
+                  lease_every=1, storage_override=False, trigger="checkpoint", max_files=100):
+    """The automatic step at a validated checkpoint (a build that passed readback and was saved, or a review export that
+    passed QA), with a client the caller already holds. Native sequences first, then, only if that step ended clean, the
+    superseded files (retention.checkpoint: the same mode, bounded to `max_files`). Never raises. Returns the run's
+    summary plus its exit code."""
+    import retention as R
     ns = argparse.Namespace(project=str(project), expect_project=expect_project, apply=(mode == "apply"), keep=keep,
                             film=film, protect=list(protect), max_ops=max_ops, lease_every=lease_every, lease=lease,
-                            storage_override=storage_override, gate=_gate())
+                            storage_override=storage_override, gate=_gate(), trigger=trigger,
+                            after=lambda rep: R.checkpoint(Path(project).resolve(), mode == "apply", film=film, limit=max_files))
     try:
         rep = run(Conn(client), ns)
     except Exception as e:  # noqa: BLE001 - the checkpoint step must never take the build down with it
         return dict(mode=mode, exit=2, error=f"retention step failed: {type(e).__name__}: {e}")
-    return dict(summary(rep), report=str(retention_dir(project) / LAST))
+    return dict(summary(rep), trigger=trigger, files=rep.get("files"), report=str(retention_dir(project) / LAST))
 
 
 def _gate(swap_stop_gb=4.0):
@@ -800,7 +927,8 @@ def last_run(root):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("cmd", choices=("plan", "apply", "status"))
+    ap.add_argument("cmd", choices=("plan", "apply", "status", "recover"))
+    ap.add_argument("--run", help="recover: the run id of the copy (default: the latest)")
     ap.add_argument("--project", required=True)
     ap.add_argument("--expect-project", help="the open Premiere project's name, e.g. 'My Film.prproj'")
     ap.add_argument("--film", help="only this versions.json film key")
@@ -821,6 +949,19 @@ def main(argv=None):
             doc = last_run(a.project)
             print(json.dumps(doc, indent=1) if doc else "no native retention run recorded")
             return 0
+        if a.cmd == "recover":
+            rep = recovery_report(a.project, a.run)
+            if a.json:
+                print(json.dumps(rep, indent=1))
+            else:
+                print(f"pre-retention copy {rep['copy']}: {'verified' if rep['ok'] else 'NOT usable'}")
+                for row in rep["sequences"]:
+                    print(f"  {row['name']!r}: in copy {row['in_copy']}, in live project {row['in_live']}, restored {row['restored']}")
+                for x in rep["problems"]:
+                    print(f"  problem: {x}")
+                for i, x in enumerate(rep["steps"], 1):
+                    print(f"  {i}. {x}")
+            return 0 if rep["ok"] else 2
         if not a.expect_project:
             raise BuildError("--expect-project is required (the open project's name)", 1)
         if a.keep < 2:

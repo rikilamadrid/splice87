@@ -6,6 +6,7 @@
 Each regression below fails on a naive implementation (one that deletes by version number alone, without the
 per-film/per-format policy, the identity checks, the protections, the journal, the lease re-check or the readback).
 """
+import argparse
 import hashlib
 import json
 import os
@@ -15,12 +16,19 @@ import sys
 import tempfile
 import time
 import unittest
+import warnings
 from pathlib import Path
+from unittest import mock
 
 SKILL = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SKILL / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import cleanup as C  # noqa: E402
 import native_retention as NR  # noqa: E402
+import premiere_client as prc  # noqa: E402
+import production_roots  # noqa: E402
+import retention as R  # noqa: E402
+import storage_plan as SP  # noqa: E402
 from fe_testkit import ModuleEnv, permissive_storage_policy  # noqa: E402
 
 ENV = ModuleEnv(FILM_EDITOR_STORAGE_POLICY=None)
@@ -58,7 +66,7 @@ class Fake(unittest.TestCase):
     NAME = "Film"
 
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix="fe-nr-"))
+        self.tmp = Path(tempfile.mkdtemp(prefix="fe-nr-")).resolve()
         home = self.tmp / "home"
         home.mkdir()
         (home / "connector.json").write_text(json.dumps({"node": sys.executable, "server": str(FAKE)}))
@@ -596,6 +604,209 @@ class AtTheReviewExport(Fake):
         rc, out = self.finish("--retention", "apply", name="Film_v05b.wav")
         self.assertEqual(rc, 0, out)
         self.assertEqual(self.remaining(), ["Film v04", "Film v05"])
+
+
+class Storage(Fake):
+    """The storage pause and mount guards of main apply to native deletion: nothing is removed on a recorded pause, a stray
+    volume folder or a drive lost before a request; the next run reconciles and never repeats a deletion."""
+
+    def setUp(self):
+        super().setUp()
+        self.seed([f"Alpha v0{n}" for n in range(1, 6)])
+        self.versions({"Alpha": {"validated": [1, 2, 3, 4, 5]}})
+
+    def test_a_recorded_storage_pause_refuses_before_any_request(self):
+        marker = self.project / ".film-editor" / "storage-pause.json"
+        marker.write_text("{}")
+        for cmd in ("plan", "apply"):
+            rc, rep, err = self.cli(cmd)
+            self.assertEqual(rc, 2, err)
+            self.assertIn("storage pause", rep["error"])
+        self.assertEqual((self.calls("delete_sequence"), self.calls("save_project")), ([], []))
+        self.assertEqual(len(self.remaining()), 5)
+        marker.unlink()
+        rc, rep, err = self.cli("apply")
+        self.assertEqual(rc, 0, err)
+
+    def test_a_stray_volume_folder_is_refused_not_used(self):
+        # the production sits in a plain folder under the volumes folder: the drive it stands for is not mounted
+        rc, rep, err = self.cli("apply", env={"SPLICE87_VOLUMES_DIR": str(self.tmp)})
+        self.assertEqual(rc, 2, err)
+        self.assertIn("not mounted as registered", rep["error"])
+        self.assertEqual((self.calls("delete_sequence"), self.calls("save_project")), ([], []))
+
+    def test_a_drive_lost_before_a_request_pauses_and_the_resume_never_repeats(self):
+        class Lost:
+            """Volumes that fail the pre-request check from the second deletion on."""
+            sends = 0
+
+            def check(self, level=None):
+                if level == "send":
+                    Lost.sends += 1
+                    if Lost.sends > 1:
+                        raise production_roots.Unavailable("the registered drive is gone")
+        ns = argparse.Namespace(project=str(self.project), expect_project="Sandbox.prproj", apply=True, keep=2, film=None,
+                                protect=[], max_ops=0, lease_every=1, lease=None, storage_override=False, gate=None)
+        with mock.patch.dict(os.environ, self.env), mock.patch.object(NR, "storage_guard", return_value=Lost()), \
+                warnings.catch_warnings():
+            warnings.simplefilter("ignore", ResourceWarning)
+            with prc.open_client(str(self.project), 20) as client:
+                rep = NR.run(NR.Conn(client), ns)
+        self.assertEqual((rep["exit"], rep["paused"]["reason"]), (8, "storage"))
+        self.assertEqual(self.deleted(), ["Alpha v01"])                     # the second request was never sent
+        rc, rep, err = self.cli("apply")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(rep["interrupted_intents"], ["rm:s1"])             # journaled before the check, reconciled now
+        self.assertEqual(self.deleted(), ["Alpha v01", "Alpha v02", "Alpha v03"])
+        self.assertEqual(self.remaining(), ["Alpha v04", "Alpha v05"])
+
+
+class Audit(Fake):
+    def test_every_run_is_journaled_reports_no_ops_and_refusals_included(self):
+        self.seed([f"Alpha v0{n}" for n in range(1, 6)])
+        self.versions({"Alpha": {"validated": [1, 2, 3, 4, 5]}})
+        marker = self.project / ".film-editor" / "storage-pause.json"
+        self.cli("plan")
+        self.cli("apply")
+        self.cli("apply")                                                   # nothing left: a no-op
+        marker.write_text("{}")
+        self.cli("apply")                                                   # refused
+        records = [json.loads(line) for line in (self.project / ".film-editor" / "retention" / "native.jsonl").read_text().splitlines()]
+        audit = [r for r in records if r["ev"] == "audit"]
+        self.assertEqual([(r["mode"], r["planned"], r["removed"], r["exit"]) for r in audit],
+                         [("report", 3, 0, 0), ("apply", 3, 3, 0), ("apply", 0, 0, 0), ("apply", 0, 0, 2)])
+        self.assertTrue(all(r["trigger"] == "manual" and r["t"] for r in audit))
+        self.assertIn("storage pause", audit[-1]["error"])
+
+
+class FilesAtTheCheckpoint(Fake):
+    """The same trigger moves superseded FILES through the one existing reversible store, only after a clean native step."""
+    build = AtTheBuildCheckpoint.build
+
+    def setUp(self):
+        super().setUp()
+        self.seed([f"Test v0{n}" for n in range(1, 5)])
+        self.versions({"Test": {"validated": [1, 2, 3, 4, 5]}})
+        old = time.time() - 3 * 3600
+        for f in (self.project / "exports").iterdir():
+            os.utime(f, (old, old))
+
+    def autopilot(self):
+        p = subprocess.run([sys.executable, str(SKILL / "scripts" / "splice.py"), "start", "--project", str(self.project),
+                            "--mode", "autopilot", "a", "trip"], capture_output=True, text=True, env=self.env, timeout=60)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(json.loads((self.project / "editing" / "brief.json").read_text())["mode"], "autopilot")
+
+    def superseded(self):
+        return [self.project / "exports" / f"Test v0{n}.mp4" for n in (1, 2, 3)]
+
+    def test_autopilot_holds_the_superseded_files_and_restore_returns_them(self):
+        self.autopilot()
+        before = {f.name: f.read_bytes() for f in self.superseded()}
+        rc, report, out = self.build()
+        self.assertEqual(rc, 0, out)
+        r = report["retention"]
+        self.assertEqual((r["mode"], r["removed"], r["trigger"]), ("apply", 3, "build"))
+        self.assertEqual((r["files"]["mode"], r["files"]["candidates"], r["files"]["held"]), ("apply", 3, 3))
+        self.assertFalse(any(f.exists() for f in self.superseded()))
+        self.assertTrue((self.project / "exports" / "Test v04.mp4").exists())             # the rollback stays
+        with mock.patch.dict(os.environ, self.env):
+            self.assertEqual(SP.restore_held(self.project), {"restored": 3, "blocked": 0})
+        self.assertEqual({f.name: f.read_bytes() for f in self.superseded()}, before)
+        last = json.loads((self.project / ".film-editor" / "retention" / "native-last.json").read_text())
+        self.assertEqual((last["trigger"], last["files"]["held"]), ("build", 3))
+
+    def test_director_mode_only_reports_and_every_file_stays(self):
+        rc, report, out = self.build()
+        self.assertEqual(rc, 0, out)
+        files = report["retention"]["files"]
+        self.assertEqual((files["mode"], files["candidates"], files["held"]), ("report", 3, 0))
+        self.assertTrue(all(f.exists() for f in self.superseded()))
+        self.assertFalse((self.project / SP.HOLDING).exists())
+
+    def test_a_failed_native_step_touches_no_file(self):
+        self.autopilot()
+        rc, report, out = self.build(FAKE_DELETE_FAIL="Test v02")
+        self.assertEqual(rc, 2, out)
+        self.assertIn("no file was touched", report["retention"]["files"]["skipped"])
+        self.assertTrue(all(f.exists() for f in self.superseded()))
+
+    def test_nothing_to_remove_is_a_no_op(self):
+        self.autopilot()
+        self.seed(["Test v04"])
+        self.versions({"Test": {"validated": [4, 5]}})
+        rc, report, out = self.build()
+        self.assertEqual(rc, 0, out)
+        r = report["retention"]
+        self.assertEqual((r["planned_removals"], r["removed"], r["files"]["candidates"], r["files"]["held"]), (0, 0, 0, 0))
+        self.assertFalse((self.project / SP.HOLDING).exists())
+        self.assertFalse((self.project / ".film-editor" / "retention" / "backups").exists())
+
+    def test_the_review_export_trigger_applies_the_same_way(self):
+        self.autopilot()
+        self.seed([f"Film v0{n}" for n in range(1, 6)])
+        self.versions({"Film": {"validated": [1, 2, 3, 4, 5]}})
+        old = time.time() - 3 * 3600
+        for f in (self.project / "exports").iterdir():
+            os.utime(f, (old, old))
+        out = self.tmp / "exports2" / "Film_v05.wav"
+        p = subprocess.run([sys.executable, str(SKILL / "scripts" / "native_finish.py"), "--project", str(self.project),
+                            "--expect-project", "Sandbox.prproj", "--sequence", "Film v05", "--out", str(out), "--target", "-16.5",
+                            "--assume-lease", "--save", "--timeout", "60"], capture_output=True, text=True, env=self.env, timeout=180)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(self.remaining(), ["Film v04", "Film v05"])
+        last = json.loads((self.project / ".film-editor" / "retention" / "native-last.json").read_text())
+        self.assertEqual((last["trigger"], last["files"]["held"]), ("review-export", 3))
+
+
+class Recovery(Fake):
+    """Recovery from the pre-retention project copy: verified, named, and provable once the operator has restored."""
+
+    def run_apply(self):
+        self.seed([f"Alpha v0{n}" for n in range(1, 6)])
+        self.versions({"Alpha": {"validated": [1, 2, 3, 4, 5]}})
+        rc, rep, err = self.cli("apply")
+        self.assertEqual(rc, 0, err)
+        return rep
+
+    def test_the_copy_is_verified_and_holds_every_removed_sequence_with_its_media(self):
+        rep = self.run_apply()
+        self.assertEqual(self.remaining(), ["Alpha v04", "Alpha v05"])
+        rc, rec, err = self.cli("recover")
+        self.assertEqual(rc, 0, err)
+        self.assertTrue(rec["ok"])
+        self.assertEqual(rec["copy"], rep["backup"])
+        self.assertEqual(rec["sha256"], SP.digest_file(rep["backup"]))
+        self.assertEqual(sorted(set(C.sequences_of(rec["copy"]))), [f"Alpha v0{n}" for n in range(1, 6)])
+        rows = {r["name"]: r for r in rec["sequences"]}
+        self.assertEqual(sorted(rows), ["Alpha v01", "Alpha v02", "Alpha v03"])
+        for row in rows.values():
+            self.assertEqual((row["in_copy"], row["in_live"], row["restored"], row["media_online"]), (True, False, False, True))
+            self.assertEqual(row["media"], [str(self.clip)])
+        self.assertEqual(len(rec["steps"]), 3)
+
+    def test_restoration_is_proved_by_the_live_saved_project_and_never_by_the_copy_alone(self):
+        rep = self.run_apply()
+        # Stand-in for the operator's step (copy the sequences back in Premiere and save): the saved live project
+        # file now holds them again. The report must then read restored: true, and not before.
+        shutil.copy(rep["backup"], self.prproj)
+        rc, rec, err = self.cli("recover")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual([r["restored"] for r in rec["sequences"]], [True, True, True])
+
+    def test_a_changed_copy_is_not_offered_for_recovery(self):
+        rep = self.run_apply()
+        with open(rep["backup"], "ab") as f:
+            f.write(b"x")
+        rc, rec, err = self.cli("recover")
+        self.assertEqual((rc, rec["ok"]), (2, False))
+        self.assertIn("differs from its manifest", "; ".join(rec["problems"]))
+
+    def test_recover_without_a_run_says_so_and_changes_nothing(self):
+        self.seed(["Alpha v01"])
+        rc, rec, err = self.cli("recover")
+        self.assertEqual((rc, rec["ok"]), (2, False))
+        self.assertEqual((self.calls("delete_sequence"), self.calls("save_project")), ([], []))
 
 
 class Mode(Fake):
