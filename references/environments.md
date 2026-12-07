@@ -95,7 +95,7 @@ Taking over a stale lease has one gate, inside the claim itself: `claim`, `start
 
 ### Ended Codex turn on a live shared server
 
-Use the current skill in the receiving, authorised account. Begin with `python3 scripts/splice.py recover --project ROOT --premiere` to read the outgoing generations. If the original session can release normally, use the normal handoff. Otherwise confirm the outgoing turn ended, check subprocesses and scheduled work, and verify the saved project against its recorded SHA-256. A waiting approval, an idle server, elapsed time or a stale heartbeat cannot establish quiescence. Leave transfers blocked if any evidence is uncertain.
+Use the current skill in the receiving, authorised account. Begin with `python3 scripts/splice.py recover --project ROOT --premiere` to read the outgoing generations. If the original session can release normally, use the normal handoff. Otherwise confirm the outgoing turn ended, check subprocesses and scheduled work, and verify the saved project against its recorded SHA-256. A waiting approval, an idle server, elapsed time or a stale heartbeat cannot establish quiescence. For Premiere, the guarded recovery requires a verified free connector port before taking ownership. Let a known production connector close through its normal workflow. The shared Codex server itself can keep running. Leave transfers blocked if any evidence is uncertain.
 
 ```sh
 python3 scripts/splice.py recover --project ROOT --premiere --claim \

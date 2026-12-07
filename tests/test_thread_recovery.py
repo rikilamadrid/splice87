@@ -33,6 +33,24 @@ class PortOwnership(unittest.TestCase):
             ):
                 self.assertEqual(session.port_owner({"pid": 42})["state"], expected)
 
+    def test_macos_socket_census_finds_a_listener_lsof_might_hide(self):
+        header = "Proto Recv-Q Send-Q Local Address Foreign Address (state)\n"
+        for suffix, expected in (("", True), (f"tcp4 0 0 *. {session.PORT} LISTEN\n", False),
+                                 (f"tcp4 0 0 *.{session.PORT} *.* LISTEN\n", False)):
+            with self.subTest(suffix=suffix), patch.object(session.sys, "platform", "darwin"), patch.object(
+                session.subprocess, "run", return_value=CompletedProcess([], 0, header + suffix, "")
+            ):
+                self.assertEqual(session.connector_port_verified_free(), expected)
+
+    def test_linux_socket_census_checks_both_address_families(self):
+        header = "sl local_address rem_address st\n"
+        listener = f"0: 00000000000000000000000000000000:{session.PORT:04X} 0:0000 0A\n"
+        for ipv6, expected in ((header, True), (header + listener, False)):
+            with patch.object(session.sys, "platform", "linux"), patch.object(
+                Path, "read_text", side_effect=[header, ipv6]
+            ):
+                self.assertEqual(session.connector_port_verified_free(), expected)
+
     def test_another_listener_blocks_even_when_this_session_also_listens(self):
         with patch.object(session.subprocess, "run", return_value=CompletedProcess([], 0, "p20\np21\n", "")), \
                 patch.object(session, "harness_ancestor", side_effect=[(19, "start", "claude-code"), (42, "start", "codex")]):
@@ -70,7 +88,8 @@ class ThreadRecovery(unittest.TestCase):
         for key, value in {"PREMIERE_LEASE": self.app, "OUTSTANDING": home / "outstanding.json"}.items():
             stack.enter_context(patch.object(session, key, value))
         for key, value in {"proc_status": {"state": "alive", "why": "shared server running"}, "other_sessions": [],
-                           "require_authorised": True, "port_owner": {"state": "mine"}, "scheduled_jobs": [],
+                           "require_authorised": True, "port_owner": {"state": "none"}, "connector_port_verified_free": True,
+                           "scheduled_jobs": [],
                            "deny_rules": "fixture rules"}.items():
             stack.enter_context(patch.object(session, key, return_value=value))
 
@@ -139,6 +158,15 @@ class ThreadRecovery(unittest.TestCase):
         self.transcript.unlink()
         with self.assertRaisesRegex(ValueError, "rollout"):
             self.retire()
+        self.assertFalse(session.retirement_path(self.root).exists())
+
+    def test_transfer_refuses_a_shared_listener_or_unverified_socket_census(self):
+        with patch.object(session, "port_owner", return_value={"state": "mine"}):
+            with self.assertRaisesRegex(ValueError, "port must be verified free"):
+                self.retire()
+        with patch.object(session, "connector_port_verified_free", return_value=False):
+            with self.assertRaisesRegex(ValueError, "port must be verified free"):
+                self.retire()
         self.assertFalse(session.retirement_path(self.root).exists())
 
     def test_wrong_generation_save_and_ambiguous_workers_refuse(self):

@@ -737,6 +737,35 @@ def port_owner(env):
     return next((owner for owner in owners if owner["state"] == "other"), owners[0])
 
 
+def connector_port_verified_free():
+    """Independently verify that lsof's empty scan did not omit a listener."""
+    if sys.platform == "darwin":
+        try:
+            probe = subprocess.run(["netstat", "-an", "-p", "tcp"], capture_output=True, text=True,
+                                   timeout=15, env=STABLE_ENV)
+        except (OSError, subprocess.SubprocessError):
+            return False
+        rows = [line.split() for line in probe.stdout.splitlines()]
+        if probe.returncode or probe.stderr.strip() or not any(row[:2] == ["Proto", "Recv-Q"] for row in rows):
+            return False
+        listeners = [row for row in rows if row and row[0] in ("tcp", "tcp4", "tcp6") and row[-1] == "LISTEN"]
+        return all(len(row) >= 6 and row[3].rpartition(".")[2].isdecimal()
+                   and int(row[3].rpartition(".")[2]) != PORT for row in listeners)
+    if sys.platform.startswith("linux"):
+        try:
+            for table in (Path("/proc/net/tcp"), Path("/proc/net/tcp6")):
+                rows = [line.split() for line in table.read_text().splitlines()]
+                if not rows or rows[0][:2] != ["sl", "local_address"]:
+                    return False
+                if any(len(row) < 4 or (row[3] == "0A" and int(row[1].rpartition(":")[2], 16) == PORT)
+                       for row in rows[1:]):
+                    return False
+        except (OSError, ValueError):
+            return False
+        return True
+    return False
+
+
 def scheduled_jobs(project):
     """Cron lines and LaunchAgents that mention the project or the skill."""
     needles = [str(Path(project).resolve()), "film-editor"]
@@ -1415,8 +1444,7 @@ def retire_codex_thread(a, env, project):
         raise ValueError("the receiving session is not authorised")
     if other_sessions(project, env, strict=True) != [] or scheduled_jobs(project) or assess_leftovers(leftovers(project))[0]:
         raise ValueError("other sessions or surviving work could not be ruled out")
-    if a.premiere and (port_owner(env)["state"] not in ("none", "mine") or outstanding_elsewhere(project)
-                       or not deny_rules(env, project)):
+    if a.premiere and (outstanding_elsewhere(project) or not deny_rules(env, project)):
         raise ValueError("exclusive Premiere access or its safety configuration could not be established")
     if not a.saved_project or not re.fullmatch(r"[a-f0-9]{64}", a.saved_sha256 or ""):
         raise ValueError("transfer requires --saved-project and its independently verified --saved-sha256")
@@ -1443,6 +1471,9 @@ def retire_codex_thread(a, env, project):
         app = load_lease(PREMIERE_LEASE) or {}
         same_project = app.get("project") == str(project)
         if a.premiere:
+            if port_owner(env)["state"] != "none" or not connector_port_verified_free():
+                raise ValueError("the Premiere connector port must be verified free before transferring; "
+                                 "a listener on a shared server does not establish thread ownership")
             if (not same_project or not same_process(app.get("holder"), holder)
                     or type(app.get("generation")) is not int or app["generation"] != a.from_premiere_generation):
                 raise ValueError("the expected outgoing thread and generation do not match the Premiere lease")
