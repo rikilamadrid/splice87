@@ -502,7 +502,8 @@ def resolve(rows, manifests, avail, primary, min_validation="implemented"):
 
     def done(base, backend, placed_by, e, note):
         res.append({**base, "backend": backend, "placed_by": placed_by, "editability": e["editability"],
-                    "status": _st(e), "route": e.get("route"), "note": note, "warning": _warn(e)})
+                    "status": _st(e), "validation": _st(e),    # `validation`: deprecated alias of `status`, kept one release
+                    "route": e.get("route"), "note": note, "warning": _warn(e)})
 
     for r in rows:
         floor = pm.EDITABILITY_RANK.get(r["editability"]) if r["editability"] else None
@@ -640,7 +641,8 @@ def plan(doc, disc, manifests, prefer=None, recorded=None, change_reason=None, a
     safety = production_safety(manifests, used)
     return {"production": doc.get("name"), "warnings": warnings, "safety": safety,
             "primary": {"backend": primary, "source": source, "mode": mode,
-                        "status": _overall(manifests[primary])},
+                        "status": _overall(manifests[primary]),
+                        "validation": _overall(manifests[primary])},     # deprecated alias of `status`, one release
             "assumed": sorted(set(assume)), "min_validation": min_validation, "elements": res, "refused": refused,
             "skipped": skipped, "manual_interventions": manual,
             "summary": {"resolved": len(res), "refused": len(refused), "skipped": len(skipped),

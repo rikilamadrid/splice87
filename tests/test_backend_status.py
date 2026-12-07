@@ -133,7 +133,13 @@ class CapabilityRecords(unittest.TestCase):
         self.assertTrue(p["elements"])
         for e in p["elements"]:
             self.assertIn(e["status"], backends.TECHNICAL_STATUS)
-            self.assertNotIn("validation", e)
+            self.assertEqual(e["validation"], e["status"], "the old field name is an alias for one release")
+        self.assertEqual(p["primary"]["validation"], p["primary"]["status"])
+        out = json.loads(subprocess.run([sys.executable, str(SKILL / "scripts" / "backend_plan.py"), "plan", "--production",
+                                         str(SKILL / "tests" / "fixtures" / "benchmark001_edit.json"), "--assume",
+                                         "fablecut,kdenlive-mlt,premiere-native", "--json"],
+                                        capture_output=True, text=True, check=True).stdout)
+        self.assertTrue(all(e["validation"] == e["status"] for e in out["elements"]))
 
 
 class SelectionRecord(unittest.TestCase):

@@ -22,6 +22,8 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 - Add a machine-readable licence and provenance registry (`LICENSES/registry.json`, `scripts/licences.py check`). The check fails when a backend dependency, bundled asset or font has no entry. Entries that could not be verified are marked `unverified`. Per-production build receipts now record each asset's source, licence and provenance.
 - Add a `safety` contract to every backend manifest: lease, checkpoint, readback and retention, each with its own status. FableCut and Kdenlive/MLT builds hold a project-only lease through the existing session leases, with zombie-aware recovery. Premiere keeps its application leases. `plan` reports the leases and the weakest safety status.
 - Guard against tests taking real leases: lease and index writes refuse the real home under test.
+- Allow the documented hybrid workflow on one production: a FableCut production records `renderers: ["kdenlive-mlt"]`, so Kdenlive/MLT may render it (`build --render`, `check --render`) without a backend change. An MLT build that is not rendering stays a refused migration.
+- Refuse to bundle anything with an unknown or non-redistributable licence: `licences.py check` requires a verified or documented licence on the redistributable list for every `bundled` entry (CC-BY also needs its attribution).
 
 ### Fixed
 
@@ -33,7 +35,15 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 ### Changed
 
 - `analyze_footage.py` exposes `picture_table` and `window_report` so the source window and the conform share one decoded-timestamp implementation; `source-window` output is unchanged.
-- The first explicit independent build records its backend choice in `editing/backend.json`, and a production with existing Premiere work counts as Premiere until a backend is recorded, so a production never moves to another backend silently.
+- The first explicit independent build records its backend choice in `editing/backend.json`, only after its stage succeeded, and a production with existing Premiere work counts as Premiere until a backend is recorded, so a production never moves to another backend silently. The adapters' direct `build()` honours the same choice.
+- `build_receipt.py run --status` is capped at the backend's manifest status, so a caller cannot raise a receipt above what the capability record supports.
+- Holding a project lease for a build passes the same gates as `session.py claim` (shared `claim_gates`), and overlapping builds of one session keep the lease until the last one leaves.
+- The real-state guard is marked in child processes even when `FILM_EDITOR_HOME` is set, folds case on macOS, and `SPLICE87_ALLOW_REAL_HOME=1` is ignored under unittest unless `SPLICE87_NATIVE=1` is also set. Arming an AME lease checks the guard before creating anything.
+- Kdenlive is recorded as GPL per file (REUSE: GPL-2.0-only, GPL-3.0-only, GPL-3.0-or-later) and MLT as LGPL-2.1-or-later with some GPL modules.
+
+### Compatibility
+
+- `plan --json` and `backend_plan.plan()` name the status word `status` (per element and for the primary). The old `validation` key is kept as a deprecated alias for one release and then removed; manifests keep `validation` on disk.
 
 ## 1.24.0 — 2026-12-07
 

@@ -60,8 +60,8 @@ error), never guessed.
 |---|---|---|
 | Capability record (each op, `native_editing` and `rendering` entry, and the manifest overall) | `status` (the shipped manifests spell the per-capability word `validation`; both are read, and two that disagree are an error) | evidence in the manifest; `normalize_capabilities()` gives every record an explicit `status` |
 | Backend selection (`editing/backend.json`) | `status`, `status_basis: "manifest"` | what the selected backend's capability record supports when `select` ran; history entries keep theirs |
-| Plan output (`plan --json`) | `primary.status`, `elements[].status` | the capability record that resolved each element |
-| Build receipt (`splice87.build-receipt/2`) | `status`, `status_basis` | what the caller's evidence supports (`--status`, default none asserted = `researched`); a run that did not succeed is capped at `implemented` |
+| Plan output (`plan --json`) | `primary.status`, `elements[].status` | the capability record that resolved each element. The old field name `validation` stays in `plan --json` as a deprecated alias of `status` for one release |
+| Build receipt (`splice87.build-receipt/2`) | `status`, `status_basis` | what the caller's evidence supports (`--status`, default none asserted = `researched`), capped at the backend's manifest status (`--status production-proven` on a `render-validated` backend records `render-validated`; a backend with no manifest records `researched`); a run that did not succeed is capped at `implemented` |
 | Independent build result and pointer | `status`, `status_basis: "run-evidence"`, `outcome` | the weakest of what the run proved and the backend's manifest status. `outcome` keeps the old labels (`synthetic-tested`, `draft-validated`, `render-validated`, `failed`); a proxy draft is `synthetic-tested`, a failed run `implemented` |
 | Premiere adapter build | `status` | the adapter cannot tell a real application from a simulated connector, so it claims `fake-connector-tested` unless the caller passes `evidence="native-tested"` for a real, leased run; capped by the manifest and by failure |
 
@@ -111,6 +111,14 @@ python3 scripts/licences.py unverified   # the gaps, in plain words
 python3 scripts/licences.py assets --production EDIT.json [--backend ID]   # what a build would record
 ```
 
+`check` also refuses to bundle anything it cannot vouch for: an entry with `distribution: bundled` needs a
+`verified` or `documented` licence whose SPDX identifiers (`spdx`) are all on the redistributable list (MIT, Apache-2.0,
+BSD-2/3-Clause, ISC, 0BSD, Zlib, BSL-1.0, Unlicense, OFL-1.1, CC0-1.0, public domain, CC-BY with its `attribution`
+recorded); copyleft, proprietary, non-commercial and unverified licences stay `not-bundled` (the user installs them),
+and an asset the skill ships may not be covered by an entry that says it is not bundled. Kdenlive is recorded as GPL
+per file (REUSE: GPL-2.0-only, GPL-3.0-only, GPL-3.0-or-later) and MLT as LGPL-2.1-or-later with some GPL modules (the
+upstream licence folders and headers, read 2026-12-07); neither is bundled or linked.
+
 `check` fails when: a backend manifest has no entry for what it uses, or one of its `dependencies` is not covered; a
 file under `bundled_roots` (or any font, image, audio or video file anywhere) is covered by no entry, or by two; an
 `unverified` entry states a licence instead of saying so; a bundled font lacks its licence file. Adding a backend or a
@@ -140,8 +148,13 @@ Premiere uses the existing application leases (the machine-wide Premiere lease p
 Kdenlive/MLT use project-only leases. The engines declare the project lease and a checkpoint; `resolve-import` declares
 none and is `researched`. A manifest with no valid `safety` block fails validation and its backend cannot build.
 
-There is no second lease system. `backends.safety.hold(manifest, project)` takes the project lease through
-`session.claim_one` for the length of an independent build and releases only what it took. A live holder, or native
+There is no second lease system. `backends.safety.hold(manifest, project)` takes the project lease for the length of an
+independent build. It passes the same gates as `session.py claim` (`session.claim_gates`, called by both: an authorised
+environment, no other session open in the project, no uncleared handoff leftovers; `--outstanding-cleared` is
+`hold(outstanding_cleared=True)` and the clearing is logged by `session.claim_aftermath`), then `session.claim_one`. It
+releases only what it took, and only when no other build of the same session is still using the lease: each hold
+registers a nonce in `.film-editor/lease.holds/` and the last one to leave releases (a registration whose process is
+gone is ignored and pruned). The project path is resolved first, so a link or relative path names one lease. A live holder, or native
 operations in flight that nobody has confirmed, refuse it; a stale or zombie holder goes through the same recovery path
 as `session.py recover` (#69, #89). An application lease is verified, never claimed. Without a harness session no lease
 can be owned, so nothing is written: a free lease passes (reported `checked-only`) and a held one refuses. `plan`
@@ -153,7 +166,11 @@ existing Premiere work) and honour `keeps`.
 
 Tests never take a real lease (#70). Under test, `splice_home` isolates to a temporary home, and
 `splice_home.refuse_real_state(path)` (called by `session.py` and `adobe_common.py` before any lease or index write)
-raises if a write targets the real home. `SPLICE87_ALLOW_REAL_HOME=1` is the opt-out for a native session.
+raises if a write targets the real home (arming an AME lease checks it before creating anything). Being under test exports
+`SPLICE87_TEST_ISOLATION=1` whether or not `FILM_EDITOR_HOME` is set, so child processes of a test are guarded too. The
+comparison folds case on macOS and compares device and inode of the nearest existing ancestor, so `~/.Splice87/...`
+cannot slip through. An inherited `SPLICE87_ALLOW_REAL_HOME=1` is ignored under unittest; the opt-out for a native run
+needs `SPLICE87_NATIVE=1` as well.
 `tests/test_backend_safety.py` also lints lease-touching test modules for the isolation guard.
 
 ## Discovery and planning (`scripts/backend_plan.py`)
@@ -218,6 +235,15 @@ server that was already running needs separate evidence. `compare` accepts versi
 
 FableCut and Kdenlive/MLT build a canonical production directly. Each project is written as one structured file, with no
 per-clip calls.
+
+The recorded backend (`editing/backend.json`) is the production's editor. The record also lists the `renderers` that
+may build the same production without a change of backend: for FableCut, `kdenlive-mlt`, so the hybrid flow below
+(edit in FableCut, master from Kdenlive/MLT) needs no `--change-backend`. A renderer must be rendering (`build
+--render`, `check --render`): an MLT build with no render would be a second editable project, which is a migration and
+is refused. A renderer is never recorded as the production's backend, and the record is not rewritten. Kdenlive/MLT as
+the recorded backend has no renderers; Premiere productions (recorded, or implied by a `.prproj` or native build
+journal) have none. The record is written only after the stage succeeded, so a failed first build leaves the
+production unrecorded. The adapters' direct `build()` applies the same rule (including the implied Premiere choice).
 
 Which route for which job (the hybrid workflow validated on a 220 s real-media film):
 
