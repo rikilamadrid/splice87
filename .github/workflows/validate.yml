@@ -65,6 +65,10 @@ jobs:
         run: python3 splice87/tests/test_skill.py
       - name: "Studio Experience: router, onboarding, status and resume"
         run: python3 splice87/tests/test_studio_experience.py
+      - name: "Orchestration hand-off: approvals, modes, prechecks, retention surfacing (synthetic files)"
+        run: python3 splice87/tests/test_handoff.py
+      - name: "Orchestration hand-off, end to end: idea to archive on the independent route (synthetic media, melt stand-in, interrupted render and resume)"
+        run: python3 splice87/tests/test_handoff_e2e.py
       - name: End-to-end smoke test on synthetic media
         run: python3 splice87/tests/test_smoke.py
       - name: Audio scripts

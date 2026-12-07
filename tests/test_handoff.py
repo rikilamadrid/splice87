@@ -1,0 +1,282 @@
+#!/usr/bin/env python3
+"""Orchestration hand-off (scripts/handoff.py): the rules that need no render, no process identity and no ledger, so they
+run in a command sandbox. The whole chain, with a real ledger, an interrupted render and a resume, is
+tests/test_handoff_e2e.py (synthetic-tested, unsandboxed).
+
+    python3 tests/test_handoff.py
+"""
+import contextlib
+import io
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+SKILL = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(SKILL / "scripts"))
+sys.path.insert(0, str(SKILL / "tests"))
+import delivery as D  # noqa: E402
+import handoff as H  # noqa: E402
+import splice  # noqa: E402
+from fe_testkit import ModuleEnv, make_delivery_package  # noqa: E402
+
+ENV = ModuleEnv.temp_home(prefix="fe-handoff-home-", SPLICE87_OFFLINE="1")
+ENV.install(globals())
+H.bind(splice)
+
+
+def write(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+class Base(unittest.TestCase):
+    mode = "director"
+
+    def setUp(self):
+        t = Path(tempfile.mkdtemp(prefix="fe-handoff-")).resolve()
+        self.addCleanup(shutil.rmtree, t, ignore_errors=True)
+        self.root = t / "Summer Film"
+        (self.root / "editing").mkdir(parents=True)
+        self.brief({"complete": True, "mode": self.mode, "answers": {"story": {"value": "x", "source": "director"}}})
+
+    def brief(self, doc):
+        write(self.root / "editing" / "brief.json", json.dumps(doc))
+
+    def ctx(self, **opts):
+        return H.context(self.root, None, SimpleNamespace(**opts))
+
+    def snap(self):
+        return H.snapshot(self.root)
+
+    def row(self, key):
+        return next(r for r in self.snap()["phases"] if r["key"] == key)
+
+
+class Evidence(Base):
+    def test_a_ledger_phase_marked_done_is_not_evidence(self):
+        """The ledger says build is done; nothing on disk backs it: the chain does not call it done."""
+        write(self.root / ".film-editor" / "tasks.json", json.dumps({"tasks": {"handoff-build": {
+            "status": "done", "phase": {"evidence": {"exports/Summer Film v01.mp4": "0" * 64}, "runs": {}}}}}))
+        row = self.row("build")
+        self.assertFalse(row["done"])
+        self.assertIsNone(row["evidence"])
+        self.assertFalse(any(r["done"] for r in self.snap()["phases"][2:]))
+
+    def test_the_chain_is_in_order_and_the_first_open_phase_is_the_one_next_action(self):
+        self.assertEqual(H.KEYS, ("preflight", "discovery", "direction", "plan", "build", "review", "revision",
+                                  "export-qa", "delivery", "archive"))
+        snap = self.snap()
+        self.assertEqual(snap["open"]["key"], "preflight")
+        self.assertEqual(len([x for x in H.next_action(snap, self.root).splitlines() if x]), 1)
+
+    def test_a_later_phase_with_evidence_does_not_count_while_an_earlier_one_is_open(self):
+        write(self.root / "editing" / "paper-edit.md", "x" * 400)
+        write(self.root / "editing" / "creative-direction.md", "x")
+        phases = {r["key"]: r for r in self.snap()["phases"]}
+        self.assertFalse(phases["preflight"]["done"])
+        self.assertFalse(any(r["done"] for r in phases.values()))
+
+    def test_a_changed_production_reopens_the_build(self):
+        prod = self.root / "editing" / "production.json"
+        write(prod, "{}")
+        master = self.root / "exports" / "Summer Film v01.mp4"
+        write(master, "synthetic master")
+        result = self.root / "result.json"
+        write(result, json.dumps({"status": "render-validated", "ok": True, "backend": "fablecut"}))
+        v = {"n": 1, "master": "exports/Summer Film v01.mp4", "sha256": H.sha_file(master), "size": master.stat().st_size,
+             "mtime_ns": master.stat().st_mtime_ns, "production_sha256": H.sha_file(prod), "result": str(result)}
+        H.update_state(self.root, lambda d: d.update(backend="fablecut", versions=[v]))
+        label, note, subject = H.ev_build(self.ctx())
+        self.assertIn("render-validated", label)
+        self.assertEqual(subject, v["sha256"])
+        prod.write_text("{ }")
+        label, note, _ = H.ev_build(self.ctx())
+        self.assertIsNone(label)
+        self.assertIn("production changed after the build", note)
+
+
+class Approvals(Base):
+    def direction(self, text="a look"):
+        write(self.root / "editing" / "creative-direction.md", text)
+        write(self.root / "editing" / "art-direction.json", "{}")
+
+    def test_an_approval_covers_exactly_the_artifact_it_was_given_on(self):
+        self.direction()
+        with self.assertRaises(SystemExit) as nothing:
+            H.record_approval(self.root, "rough-cut", "Director", "synthetic: too early")
+        self.assertIn("nothing to approve", str(nothing.exception))
+        H.record_approval(self.root, "direction", "Director", "synthetic: I like it")
+        self.assertIsNotNone(H.approval_valid(self.ctx(), "direction")[0])
+        self.direction("a different look")
+        ok, why = H.approval_valid(self.ctx(), "direction")
+        self.assertIsNone(ok)
+        self.assertIn("changed since it was approved", why)
+
+    def test_an_approval_needs_a_name_and_the_directors_words(self):
+        self.direction()
+        for by, basis in (("", "synthetic: words here"), ("Director", "ok")):
+            with self.assertRaises(SystemExit):
+                H.record_approval(self.root, "direction", by, basis)
+        with self.assertRaises(SystemExit) as bad:
+            H.record_approval(self.root, "no-such-point", "Director", "synthetic: words here")
+        self.assertIn("unknown approval point", str(bad.exception))
+
+    def test_the_rough_cut_approval_survives_later_versions_of_the_same_production(self):
+        m1 = self.root / "exports" / "a v01.mp4"
+        write(m1, "one")
+        v1 = {"n": 1, "master": "exports/a v01.mp4", "sha256": H.sha_file(m1), "size": m1.stat().st_size,
+              "mtime_ns": m1.stat().st_mtime_ns}
+        H.update_state(self.root, lambda d: d.update(versions=[v1]))
+        H.record_approval(self.root, "rough-cut", "Director", "synthetic: the rough cut works")
+        m2 = self.root / "exports" / "a v02.mp4"
+        write(m2, "two")
+        v2 = {"n": 2, "master": "exports/a v02.mp4", "sha256": H.sha_file(m2), "size": m2.stat().st_size,
+              "mtime_ns": m2.stat().st_mtime_ns}
+        H.update_state(self.root, lambda d: d["versions"].append(v2))
+        self.assertIsNotNone(H.approval_valid(self.ctx(), "rough-cut")[0])        # not asked again for the fine cut
+        H.update_state(self.root, lambda d: d.update(versions=[v2]))               # an approval of a master that is not ours
+        self.assertIsNone(H.approval_valid(self.ctx(), "rough-cut")[0])
+
+    def test_the_final_film_approval_is_bound_to_the_master_and_the_delivery_package(self):
+        master = self.root / "exports" / "a v01.mp4"
+        write(master, "one")
+        v = {"n": 1, "master": "exports/a v01.mp4", "sha256": H.sha_file(master), "size": master.stat().st_size,
+             "mtime_ns": master.stat().st_mtime_ns}
+        H.update_state(self.root, lambda d: d.update(versions=[v]))
+        write(self.root / "exports" / "delivery.json", "{}")
+        H.record_approval(self.root, "final", "Director", "synthetic: this is the film")
+        self.assertIsNotNone(H.approval_valid(self.ctx(), "final")[0])
+        write(self.root / "exports" / "delivery.json", '{"changed": true}')
+        self.assertIsNone(H.approval_valid(self.ctx(), "final")[0])
+
+
+class Modes(unittest.TestCase):
+    def test_modes_change_the_approval_points_only(self):
+        points = {m: {p for ps in H.points_of(m).values() for p in ps} for m in splice.APPROVALS}
+        self.assertEqual(points["autopilot"], {"final"})
+        self.assertEqual(points["director"], {"direction", "rough-cut", "final"})
+        self.assertLess(points["autopilot"], points["director"])
+        self.assertLess(points["director"], points["expert"])
+        self.assertEqual(points["expert"], set(H.POINT_IDS))
+        for m in points:
+            self.assertIn("final", points[m], "no mode skips the director's approval of the final film")
+
+    def test_every_chain_phase_is_dispatched_by_the_existing_router_not_the_directors_choice(self):
+        import orchestrate_plan as op
+        for key, kind in H.KIND_OF.items():
+            self.assertIn(kind, {"mechanical", "research", "implement", "review", "test", "docs"}, key)
+        self.assertEqual(set(H.KIND_OF), set(H.KEYS))
+        self.assertTrue(hasattr(op, "dispatch") and hasattr(op, "begin_phase"))
+
+    def test_the_safety_gates_are_the_same_in_every_mode(self):
+        self.assertEqual(len(splice.SAFETY_GATES), 8)
+        self.assertIn("nothing is deleted without an approved plan", splice.SAFETY_GATES)
+
+
+class Prechecks(Base):
+    def test_no_editor_is_chosen_silently(self):
+        pre = H.precheck(self.ctx(), "preflight")
+        self.assertEqual(pre.kind, "decision")
+        self.assertIn("--backend", pre.message)
+        self.assertIsNone(H.precheck(self.ctx(backend="kdenlive-mlt"), "preflight"))
+
+    def test_the_archive_needs_a_folder_the_director_named_and_never_a_drive(self):
+        pre = H.precheck(self.ctx(), "archive")
+        self.assertEqual(pre.kind, "decision")
+        self.assertIn("--archive-to DIR", pre.message)
+        self.assertNotIn("/Volumes", pre.message)
+        self.assertNotIn("VAULT", pre.message.upper())
+        self.assertIsNone(H.precheck(self.ctx(archive_to="/somewhere"), "archive"))
+
+    def test_revise_comes_after_a_build_and_its_review(self):
+        with self.assertRaises(SystemExit) as e:
+            H.revise(self.root, True, None, "Director", "synthetic: nothing more")
+        self.assertIn("no current master", str(e.exception))
+
+
+class RetentionSurface(Base):
+    def test_status_shows_the_last_file_retention_checkpoint(self):
+        self.assertIsNone(splice.files_retention_of(self.root))
+        write(self.root / ".film-editor" / "retention" / "files-last.json", json.dumps({
+            "at": "2026-12-07T10:00:00+01:00", "trigger": "export-qa", "version": 2, "mode": "report", "candidates": 3,
+            "held": 0, "blockers": ["no Premiere project found in the production: its references are unknown"]}))
+        ret = splice.retention_of(self.root)
+        self.assertEqual((ret["files_last"]["trigger"], ret["files_last"]["version"]), ("export-qa", 2))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            splice.main(["status", "--project", str(self.root)])
+        self.assertIn("file retention (last checkpoint: export-qa v2", out.getvalue())
+        self.assertIn("kept everything: no Premiere project found", out.getvalue())
+
+    def test_retention_applies_at_an_autopilot_checkpoint_and_reports_otherwise(self):
+        import native_retention
+        self.brief({"complete": True, "mode": "autopilot"})
+        self.assertEqual(native_retention.resolve_mode(self.root, "auto"), "apply")
+        for mode in ("director", "expert"):
+            self.brief({"complete": True, "mode": mode})
+            self.assertEqual(native_retention.resolve_mode(self.root, "auto"), "report", mode)
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg is needed")
+    def test_the_checkpoint_records_what_it_did_and_keeps_what_it_cannot_trace(self):
+        """Independent route: no Premiere project to prove the superseded edition unreferenced, so #67's guard keeps
+        everything, says so, and the record shows it (never a silent no-op, never a deletion)."""
+        (self.root / "exports").mkdir(exist_ok=True)
+        for n, hz in ((1, 300), (2, 400)):
+            subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i",
+                            "testsrc2=size=64x48:rate=10:duration=1", "-f", "lavfi", "-i", f"sine=frequency={hz}:duration=1",
+                            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest",
+                            str(self.root / "exports" / f"Film v{n:02d}.mp4")], check=True)
+        for n in (1, 2):
+            rec = H.retention_checkpoint(SimpleNamespace(root=self.root), {"n": n}, self.root / "exports" / f"Film v{n:02d}.mp4")
+            self.assertEqual((rec["trigger"], rec["version"]), ("export-qa", n))
+        saved = json.loads((self.root / ".film-editor" / "retention" / "files-last.json").read_text())
+        self.assertEqual(saved["version"], 2)
+        self.assertEqual(saved["held"], 0)
+        self.assertTrue(saved["blockers"])
+        self.assertEqual(sorted(p.name for p in (self.root / "exports").iterdir()), ["Film v01.mp4", "Film v02.mp4"])
+
+
+class DeliveryEditableProject(unittest.TestCase):
+    """delivery.py accepts an editable .kdenlive or .prproj as the project the director can reopen (additive: the
+    premiere_project check is unchanged for Premiere productions)."""
+
+    def setUp(self):
+        t = Path(tempfile.mkdtemp(prefix="fe-handoff-del-")).resolve()
+        self.addCleanup(shutil.rmtree, t, ignore_errors=True)
+        self.root = t / "Film"
+        self.root.mkdir()
+        self.pkg_path = make_delivery_package(self.root, platforms=("youtube",))
+        self.pkg = json.loads(self.pkg_path.read_text())
+
+    def check(self, **change):
+        pkg = dict(self.pkg)
+        for k, v in change.items():
+            if v is None:
+                pkg.pop(k, None)
+            else:
+                pkg[k] = v
+        self.pkg_path.write_text(json.dumps(pkg))
+        return D.check(self.root)
+
+    def test_the_original_premiere_package_still_passes(self):
+        self.assertTrue(self.check()["ok"])
+
+    def test_an_editable_kdenlive_project_stands_for_the_premiere_project(self):
+        (self.root / "timeline.kdenlive").write_text("<mlt/>")
+        r = self.check(premiere_project=None, editable_project="timeline.kdenlive")
+        self.assertTrue(r["ok"], r)
+
+    def test_an_editable_project_must_exist_and_be_a_project_file(self):
+        (self.root / "notes.txt").write_text("x")
+        self.assertFalse(self.check(premiere_project=None, editable_project="notes.txt")["ok"])
+        self.assertFalse(self.check(premiere_project=None, editable_project="missing.kdenlive")["ok"])
+        self.assertFalse(self.check(premiere_project=None)["ok"])
+
+
+if __name__ == "__main__":
+    unittest.main()
