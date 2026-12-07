@@ -115,5 +115,39 @@ class Record(unittest.TestCase):
             shutil.rmtree(d, ignore_errors=True)
 
 
+class Adopt(unittest.TestCase):
+    def fixture(self, d, body=b"clip"):
+        fx = d / "fx"
+        (fx / "video").mkdir(parents=True)
+        (fx / "video" / "a.mp4").write_bytes(body)
+        row = {"path": "video/a.mp4", "sha256": hashlib.sha256(b"clip").hexdigest(), "licence": "CC0", "bytes": 4}
+        (fx / "PROVENANCE.json").write_text(json.dumps({"files": [row]}))
+        return fx
+
+    def test_adopt_copies_a_verified_file_and_carries_its_record(self):
+        d = Path(tempfile.mkdtemp())
+        try:
+            fx = self.fixture(d)
+            rows = cf.adopt(fx, ["video/a.mp4"], d / "media", provenance=d / "media" / "PROVENANCE.json")
+            self.assertEqual((d / "media" / "video" / "a.mp4").read_bytes(), b"clip")
+            self.assertEqual(rows[0]["licence"], "CC0")
+            self.assertEqual(rows[0]["adopted_from"], str(fx / "PROVENANCE.json"))
+            self.assertEqual(json.loads((d / "media" / "PROVENANCE.json").read_text())["files"][0]["sha256"], rows[0]["sha256"])
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_adopt_refuses_a_changed_or_unrecorded_file_and_copies_nothing(self):
+        d = Path(tempfile.mkdtemp())
+        try:
+            fx = self.fixture(d, body=b"edited")
+            with self.assertRaises(cf.Refused):
+                cf.adopt(fx, ["video/a.mp4"], d / "media")
+            with self.assertRaises(cf.Refused):
+                cf.adopt(fx, ["video/other.mp4"], d / "media")
+            self.assertFalse((d / "media").exists())
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

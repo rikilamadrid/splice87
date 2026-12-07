@@ -55,6 +55,35 @@ def tearDownModule():
     ENV.restore()
 
 
+_n = [0]
+
+
+def build(comp, content, st, size=(640, 360)):
+    _n[0] += 1
+    sp = WORK["tmp"] / f"tstyle{_n[0]}.json"
+    sp.write_text(json.dumps(st))
+    d = WORK["tmp"] / "scratch" / f"b{_n[0]}"
+    d.mkdir(parents=True, exist_ok=True)
+    k = mk.build(comp, mk.load_style(sp), content, size, 30, d)
+    return k, k.spec()
+
+
+def treatment_style(treatment):
+    st = mk.make_style("clean-editorial", 0, "film")
+    st["map"]["treatment"] = treatment
+    return st
+
+
+def geography(spec):
+    """What a map says about the world: views, data, highlighted names, routes and marker positions."""
+    out = []
+    for L in spec["layers"]:
+        if L["type"] == "geo":
+            out.append((tuple(L.get("view") or ()), tuple(L.get("highlight") or ()), json.dumps([r["points"] for r in L.get("routes", [])]),
+                        json.dumps([m["at"] for m in L.get("markers", [])])))
+    return sorted(set(out), key=str)
+
+
 def still(spec, frame, size):
     sp = WORK["tmp"] / "spec.json"
     sp.write_text(json.dumps(spec))
@@ -202,6 +231,58 @@ class MapHandoff(unittest.TestCase):
         with self.assertRaises(mk.KitError) as e:
             mk.render_component("map_window", st, c, WORK["tmp"] / "reg-out", size=(320, 180), do_preview=False, spec_only=True)
         self.assertIn("places", str(e.exception))
+
+
+class TreatmentOptions(unittest.TestCase):
+    """Knobs on a treatment change how loud the map is, never what it says."""
+
+    def spec(self, treatment, options=None, style_options=None, comp="route_map", content=None):
+        st = treatment_style(treatment)
+        if style_options:
+            st["map"]["options"] = style_options
+        ct = dict(content or tmt.ROUTE)
+        if options is not None:
+            ct["treatment_options"] = options
+        k, spec = build(comp, ct, st)
+        return k, spec
+
+    def highlight_alpha(self, spec):
+        vals = [int(L["highlightColor"][-2:], 16) / 255 for L in spec["layers"] if L["type"] == "geo" and L.get("highlight")]
+        return max(vals) if vals else None
+
+    def test_highlight_options_change_the_fill_and_nothing_about_the_geography(self):
+        k0, base = self.spec("documentary")
+        k1, quiet = self.spec("documentary", {"highlight_alpha": 0.1, "glow": False, "graticule": False})
+        a0, a1 = self.highlight_alpha(base), self.highlight_alpha(quiet)
+        self.assertGreater(a0, 0.25)
+        self.assertAlmostEqual(a1, 0.1, delta=0.01)
+        self.assertEqual(geography(base), geography(quiet))
+        self.assertEqual(k1.meta["map_treatment"]["options"], {"highlight_alpha": 0.1, "glow": False, "graticule": False})
+        self.assertEqual(k0.meta["map_treatment"]["options"], {})
+
+    def test_style_options_apply_first_and_a_graphics_own_options_win(self):
+        _, spec = self.spec("documentary", {"highlight_alpha": 0.5}, style_options={"highlight_alpha": 0.1, "border_alpha": 0.4})
+        self.assertAlmostEqual(self.highlight_alpha(spec), 0.5, delta=0.01)
+        k, _ = self.spec("documentary", {"highlight_alpha": 0.5}, style_options={"highlight_alpha": 0.1, "border_alpha": 0.4})
+        self.assertEqual(k.meta["map_treatment"]["options"], {"highlight_alpha": 0.5, "border_alpha": 0.4})
+
+    def test_topographic_steps_change_the_derived_relief_and_only_topographic_has_them(self):
+        k, _ = self.spec("topographic", {"relief_steps": 5})
+        self.assertEqual(k.meta["map_treatment"]["options"], {"relief_steps": 5})
+        with self.assertRaises(mk.KitError) as e:
+            self.spec("documentary", {"relief_steps": 5})
+        self.assertIn("derived relief", str(e.exception))
+        with self.assertRaises(mk.KitError) as e:
+            self.spec("minimal-editorial", {"relief_brightness": 0.1})
+        self.assertIn("flat land", str(e.exception))
+
+    def test_unknown_and_out_of_range_options_are_refused(self):
+        for bad, text in (({"loudness": 1}, "unknown treatment option"), ({"highlight_alpha": 1.5}, "between"), ({"glow": "yes"}, "true or false"),
+                          ({"relief_tint": "blue"}, "#rrggbb"), ({"relief_steps": 2}, "between"), ({"highlight_width": True}, "must be a number")):
+            with self.subTest(bad=bad):
+                with self.assertRaises(mk.KitError) as e:
+                    self.spec("documentary", bad)
+                self.assertIn(text, str(e.exception))
 
 
 if __name__ == "__main__":

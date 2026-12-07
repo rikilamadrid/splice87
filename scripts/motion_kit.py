@@ -2952,8 +2952,9 @@ def resolve_places(k, ct):
     return out
 
 
-def timeline_route(k, ct, view, places, route_pts, kind, has_hi, has_counter, n_labels, hold):
-    """Seconds for each beat; the reveal order is base -> highlight -> markers -> route -> labels."""
+def timeline_route(k, ct, view, places, route_pts, kind, has_hi, has_counter, n_labels, hold, has_route=True):
+    """Seconds for each beat; the reveal order is base -> highlight -> markers -> route -> labels. A map with one place
+    (a locator) has no route beat: the labels follow the marker at once."""
     gap = clamp(k.mo.get("arrival_gap_s", 2.0), 1.5, 3.0)
     T = {"base": 0.0, "title": 0.5}
     t = 1.5
@@ -2963,9 +2964,9 @@ def timeline_route(k, ct, view, places, route_pts, kind, has_hi, has_counter, n_
     T["markers"] = t
     t += 0.32 * max(0, len(places) - 1) + 0.9
     lf = route_len_frac(k, view, route_pts)
-    dur = clamp(k.mo.get("draw_s", 3.0) + 2.4 * lf, 2.5, 6.0)
+    dur = clamp(k.mo.get("draw_s", 3.0) + 2.4 * lf, 2.5, 6.0) if has_route else 0.0
     T["route"], T["route_dur"] = t, dur
-    t += dur + 0.3
+    t += dur + (0.3 if has_route else 0.0)
     T["labels"] = t
     t += 0.5 * max(1, n_labels) + 0.7
     T["hold"] = t
@@ -3030,10 +3031,12 @@ def c_route_map(k, ct, freeze_at=None):
     area_names = hi + counter
     n_labels = len(places) + len(area_names)
     hold = float(ct.get("hold_s", 3.0))
-    T = timeline_route(k, ct, view, places, route_pts or [(places[0]["lon"], places[0]["lat"])] * 2, kind, bool(hi), bool(counter), n_labels, hold)
+    T = timeline_route(k, ct, view, places, route_pts or [(places[0]["lon"], places[0]["lat"])] * 2, kind, bool(hi), bool(counter), n_labels, hold,
+                       has_route=bool(route_pts))
     if ct.get("duration_s"):
         hold = max(1.0, float(ct["duration_s"]) - (T["end"] - 0.7 - hold) - 0.7)
-        T = timeline_route(k, ct, view, places, route_pts or [(places[0]["lon"], places[0]["lat"])] * 2, kind, bool(hi), bool(counter), n_labels, hold)
+        T = timeline_route(k, ct, view, places, route_pts or [(places[0]["lon"], places[0]["lat"])] * 2, kind, bool(hi), bool(counter), n_labels, hold,
+                       has_route=bool(route_pts))
         if T["end"] - float(ct["duration_s"]) > 0.05:
             k.warnings.append(f"duration_s {ct['duration_s']} is shorter than the reveal needs ({T['end']:.1f} s); the reveal order is kept")
     map_base(k, view, scale, sl, sa, T["base"])
@@ -4085,7 +4088,10 @@ def build(component, style, content, size, fps, out, defer_footage=False):
     tname, tchoice = mt.resolve(style, content, name)
     tinfo = None
     if tname:                                            # the map's treatment: palette, labels, texture, lines, tempo; never the geography
-        style, tinfo = mt.apply(style, tname, int(content.get("index", 0) or 0), size[1] > size[0])
+        try:
+            style, tinfo = mt.apply(style, tname, int(content.get("index", 0) or 0), size[1] > size[0], options=content.get("treatment_options"))
+        except mt.TreatmentError as e:
+            raise KitError(str(e))
         if tchoice:
             tinfo["chosen"] = {"reasons": tchoice["reasons"], "alternative": tchoice["alternative"], "inputs": tchoice["inputs"]}
     k = K(style, size[0], size[1], fps, opaque=opaque, name=name)
@@ -4456,6 +4462,20 @@ def cmd_style(a):
         else:
             mt.get(a.map_treatment)
             st["map"]["treatment"] = a.map_treatment
+    if a.map_option:
+        opts = {}
+        for item in a.map_option:
+            key, sep, raw = item.partition("=")
+            if not sep:
+                raise KitError(f"--map-option needs key=value, not {item!r}")
+            try:
+                opts[key] = json.loads(raw)
+            except ValueError:
+                opts[key] = raw
+        try:
+            st["map"]["options"] = mt.check_options(opts)
+        except mt.TreatmentError as e:
+            raise KitError(str(e))
     h = check_history(st, a.allow_same)
     out = Path(a.out)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -4501,6 +4521,8 @@ def main(argv=None):
     s.add_argument("--map-treatment", help="a treatment name, auto (chosen from family, --film-type and --tone) or none (the family's own map)")
     s.add_argument("--film-type")
     s.add_argument("--tone")
+    s.add_argument("--map-option", action="append", metavar="KEY=VALUE",
+                   help="a treatment option kept in the style (highlight_alpha=0.12, glow=false, relief_brightness=-0.1 ...; see map_treatments.OPTIONS); repeatable")
     s.add_argument("--out", required=True)
     s.set_defaults(fn=cmd_style)
     r = sub.add_parser("render")

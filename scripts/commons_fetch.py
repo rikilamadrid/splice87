@@ -2,6 +2,7 @@
 """Licence-checked Wikimedia Commons fetch for study media. Standard library only.
 
   commons_fetch.py check TITLE [TITLE ...]                       licence verdict per file page (no download)
+  commons_fetch.py adopt FIXTURE_DIR --path REL [--path REL ...] --dest DIR [--provenance FILE]     copy from a fixture set
   commons_fetch.py fetch TITLE [TITLE ...] --dest DIR [--role TEXT] [--width PX] [--max-mb N] [--dry-run]
                          [--provenance FILE] [--allow-over-limit]
 
@@ -19,6 +20,10 @@ the size), and requests are spaced (Commons answers 429 to bursts: the client wa
 are requested as a scaled original (`--width`, default 2400 px: Commons returns the original when it is not larger);
 video and audio are the original file. Nothing is edited.
 
+`adopt` copies files out of an existing fixture set (one with its own PROVENANCE.json) into a study's media folder,
+never modifying the originals: each copy is checked against the fixture's recorded sha256 (a mismatch refuses) and its
+record is carried over with the path rewritten to the study's layout.
+
 Exit codes: 0 ok, 1 network or download failure, 2 refused (licence, size, not found) or usage.
 """
 import argparse
@@ -27,6 +32,7 @@ import hashlib
 import html
 import json
 import re
+import shutil
 import sys
 import time
 import urllib.error
@@ -174,6 +180,33 @@ def fetch(titles, dest, role="", width=2400, max_mb=120.0, provenance=None, dry_
     return records
 
 
+def adopt(fixture_dir, rels, dest, provenance=None):
+    """Copy `rels` (paths inside the fixture set) into `dest`, verified against the fixture's PROVENANCE.json sha256."""
+    fixture_dir, dest = Path(fixture_dir), Path(dest)
+    prov = fixture_dir / "PROVENANCE.json"
+    try:
+        rows = {f["path"]: f for f in json.loads(prov.read_text())["files"]}
+    except (OSError, ValueError, KeyError):
+        raise Refused(f"{prov} is missing or unreadable: not a fixture set")
+    records = []
+    for rel in rels:
+        row, src = rows.get(rel), fixture_dir / rel
+        if not row or not src.is_file():
+            raise Refused(f"{rel}: not in the fixture set's PROVENANCE.json (or the file is missing)")
+        if hashlib.sha256(src.read_bytes()).hexdigest() != row["sha256"]:
+            raise Refused(f"{rel}: sha256 differs from the fixture's record; refusing to adopt a changed file")
+    when = datetime.date.today().isoformat()
+    for rel in rels:
+        row, src = rows[rel], fixture_dir / rel
+        target = dest / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(src, target)
+        records.append({**row, "path": str(Path(dest.name) / rel), "adopted_from": str(prov), "fetch_date": when})
+    if provenance:
+        write_provenance(provenance, records)
+    return records
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Licence-checked Wikimedia Commons fetch (CC0 / public domain only).")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -187,8 +220,18 @@ def main(argv=None):
     f.add_argument("--max-mb", type=float, default=120.0)
     f.add_argument("--provenance", help="PROVENANCE.json to update (default: DEST/../PROVENANCE.json)")
     f.add_argument("--dry-run", action="store_true")
+    ad = sub.add_parser("adopt", help="copy verified files from a fixture set")
+    ad.add_argument("fixture")
+    ad.add_argument("--path", action="append", required=True)
+    ad.add_argument("--dest", required=True)
+    ad.add_argument("--provenance")
     a = ap.parse_args(argv)
     try:
+        if a.cmd == "adopt":
+            prov = a.provenance or str(Path(a.dest).resolve().parent / "PROVENANCE.json")
+            for r in adopt(a.fixture, a.path, a.dest, prov):
+                print(json.dumps({k: r[k] for k in ("path", "bytes", "sha256", "licence")}))
+            return 0
         if a.cmd == "check":
             for t in a.titles:
                 i = file_info(t)
