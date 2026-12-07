@@ -218,10 +218,32 @@ class Client:
         self._send({"jsonrpc": "2.0", "method": method, **({"params": params} if params is not None else {})})
 
     def request(self, method, params=None, timeout=None, label=None):
+        tool = (params or {}).get("name", "") if method == "tools/call" else ""
+        thread = os.environ.get("CODEX_THREAD_ID")
+        if thread and tool and not tool.startswith(("get_", "find_", "list_")):
+            import session
+            with session.locked(session.PREMIERE_LEASE):
+                try:
+                    lease = session.load_lease(session.PREMIERE_LEASE)
+                    project = (lease or {}).get("project")
+                    if session.retired_thread(project, thread) or session.retired_thread(self.project, thread):
+                        raise ClientError("this thread was retired from the production. Continue in the receiving session.", 2)
+                    if (not project or not self.project or Path(project).resolve() != Path(self.project).resolve()
+                            or lease["holder"].get("thread_id") != thread):
+                        raise ClientError("mutation needs the exact project and its Premiere lease for this thread", 2)
+                    project_lease = session.load_lease(session.lease_path(project))
+                    if (not project_lease or project_lease.get("project") != project
+                            or not session.same_process(project_lease["holder"], lease["holder"])):
+                        raise ClientError("mutation needs both production leases for the same thread", 2)
+                except (OSError, ValueError) as exc:
+                    raise ClientError("the production thread fence could not be verified", 2) from exc
+                return self._request(method, params, timeout, label, tool)
+        return self._request(method, params, timeout, label, tool)
+
+    def _request(self, method, params, timeout, label, tool):
         self.next_id += 1
         rid = self.next_id
         if method == "tools/call":
-            tool = (params or {}).get("name", "")
             if is_storage_sensitive(tool):
                 require_storage_ready(self.project, tool)
             self._storage("save" if tool == "save_project" else "send")

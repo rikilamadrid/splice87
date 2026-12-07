@@ -216,6 +216,7 @@ VERBS = {
     "start": ("start a new film, or continue its brief", "Start a new film", None),
     "resume": ("continue where the production stopped", "Resume", None),
     "status": ("where are we, and what comes next", "Where are we?", None),
+    "recover": ("inspect or recover production ownership", "Recover an interrupted production", None),
     "checkpoint": ("save or recover a private session checkpoint", "Resume a harness checkpoint", None),
     "doctor": ("check this machine: apps, tools, storage", "Check my setup", None),
     "inspire": ("a short menu of looks for this film, with reasons", "Propose a look for this film", None),
@@ -321,11 +322,11 @@ def adobe_report(deep=False):
     """deep=False runs no program: whether an app is running is unknown (None) and the session is taken to be the
     parent process; --deep asks pgrep and walks the process tree with ps."""
     import app_lifecycle as al
-    host_pid = None
+    env = {"pid": None}
     try:
         import session
-        anc = session.harness_ancestor(os.getppid()) if deep else None
-        host_pid = anc[0] if anc else host_pid
+        if deep:
+            env = session.environment()
     except Exception:                                        # noqa: BLE001
         pass
     found, out = al.discover(), {}
@@ -338,7 +339,7 @@ def adobe_report(deep=False):
             except Exception:                                # noqa: BLE001 - no pgrep: unknown, not an error
                 row["running"] = None
         try:
-            row["lease"], row["held_by"] = lease_of(app, {"pid": host_pid}, deep)
+            row["lease"], row["held_by"] = lease_of(app, env, deep)
         except Exception as e:                               # noqa: BLE001
             row["lease"], row["held_by"] = f"unreadable ({e.__class__.__name__})", None
         out[app] = row
@@ -1013,8 +1014,7 @@ def blockers_of(root):
     out = []
     try:
         import session
-        anc = session.harness_ancestor(os.getppid())
-        env = {"pid": anc[0] if anc else None}
+        env = session.environment()
         for name, path in (("Premiere", data_home() / "premiere-lease.json"),
                            ("this production", session.lease_path(root))):
             state, lease = session.lease_state(path, env)
@@ -1084,8 +1084,7 @@ def leases_of(root):
     stopped. A live holder is `blocked`. Never writes."""
     try:
         import session
-        anc = session.harness_ancestor(os.getppid())
-        env = {"pid": anc[0] if anc else None, "pid_started": anc[1] if anc else None, "thread_id": None}
+        env = session.environment()
         rows = [session.diagnose("project lease", session.lease_path(root), env, root)]
         if (session.PREMIERE_LEASE).is_file():
             rows.append(session.diagnose("premiere lease", session.PREMIERE_LEASE, env, root))
@@ -1299,6 +1298,11 @@ def cmd_resume(a):
 # ---------------------------------------------------------------- main
 
 def main(argv=None):
+    args = list(sys.argv[1:] if argv is None else argv)
+    if args and args[0] == "recover":
+        import session
+        return session.main(args)
+    argv = args
     ap = argparse.ArgumentParser(description="SPLICE 87 commands (see references/studio-experience.md)")
     sub = ap.add_subparsers(dest="verb")
     import session_checkpoint

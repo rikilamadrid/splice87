@@ -6,6 +6,12 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 - **MINOR**: new backward-compatible capabilities and integrations.
 - **MAJOR**: breaking changes, with migration instructions.
 
+## 1.23.1 — 2026-12-07
+
+### Fixed
+
+- Lease ownership now matches the thread and process birth. A verified ended Codex turn can transfer reserved production and Premiere generations through the normal recovery entrypoint, preserving operation journals and fencing the old thread.
+
 ## 1.23.0 — 2026-12-06
 
 ### Added

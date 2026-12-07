@@ -246,6 +246,7 @@ def environment(override=None):
         "harness_overridden": bool(override and override != detected),
         "server_pid": server_anc[0] if server_anc and server_anc != anc else None,
         "thread_id": os.environ.get("CODEX_THREAD_ID") if harness == "codex" else None,
+        "workstation": os.uname().nodename,
     }
 
 
@@ -269,12 +270,13 @@ class LockBusy(Exception):
 
 
 @contextlib.contextmanager
-def locked(path, wait=10.0, nowait=False):
+def locked(path, wait=10.0, nowait=False, *, create=True):
     """Serialise read-modify-write of a shared file between processes (sessions and their
     sub-agents each run this script as their own process). The lock is a file created
     exclusively next to the target; one left by a killed process is broken after 30 s."""
     lock = Path(f"{path}.lock")
-    lock.parent.mkdir(parents=True, exist_ok=True)
+    if create:
+        lock.parent.mkdir(parents=True, exist_ok=True)
     deadline = time.monotonic() + wait
     while True:
         try:
@@ -284,11 +286,17 @@ def locked(path, wait=10.0, nowait=False):
             break
         except FileExistsError:
             try:
-                if time.time() - lock.stat().st_mtime > 30:
-                    lock.unlink(missing_ok=True)
-                    continue
-            except OSError:
+                before = lock.stat()
+                if time.time() - before.st_mtime > 30:
+                    owner = lock.read_text().strip()
+                    gone_owner = owner.isdecimal() and int(owner) > 0 and proc_status(int(owner))["state"] in ("absent", "zombie")
+                    if gone_owner and lock.stat() == before:
+                        lock.unlink(missing_ok=True)
+                        continue
+            except FileNotFoundError:
                 continue
+            except OSError:
+                pass
             if nowait:
                 raise LockBusy(str(lock))
             if time.monotonic() > deadline:
@@ -393,14 +401,62 @@ def lease_path(project):
     return Path(project) / ".film-editor" / "lease.json"
 
 
+THREAD_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+
+
+def retirement_path(project):
+    return Path(project) / ".film-editor" / "retired-threads.json"
+
+
+def load_lease(path):
+    try:
+        lease = json.loads(Path(path).read_text())
+    except FileNotFoundError:
+        return None
+    if not isinstance(lease, dict) or not isinstance(lease.get("holder"), dict) or not lease["holder"]:
+        raise ValueError(f"{Path(path).name} has no readable owner")
+    return lease
+
+
+def retired_threads(project):
+    try:
+        records = json.loads(retirement_path(project).read_text())
+    except FileNotFoundError:
+        return {}
+    if not isinstance(records, dict) or any(
+        not isinstance(row, dict) or not isinstance(row.get("from"), dict) or not isinstance(row.get("to"), dict)
+        or row["from"].get("thread_id") != thread
+        for thread, row in records.items()
+    ):
+        raise ValueError("the production thread retirement record is invalid")
+    return records
+
+
+def retired_thread(project, thread_id):
+    return bool(project and thread_id and thread_id in retired_threads(project))
+
+
 def lease_state(path, env):
     """(state, lease) where state is free | mine | held | stale."""
-    lease = load(path)
+    lease = load_lease(path)
     if not lease:
         return "free", None
-    holder = lease.get("holder", {})
-    if alive(holder):
-        return ("mine" if env["pid"] and holder.get("pid") == env["pid"] else "held"), lease
+    holder = lease["holder"]
+    if retired_thread(lease.get("project"), holder.get("thread_id")):
+        return "stale", lease
+    if holder.get("workstation") and holder.get("workstation") != env.get("workstation"):
+        return "held", lease
+    if not holder.get("pid"):
+        return "held", lease
+    process = proc_status(holder["pid"], holder.get("pid_started"))["state"]
+    if process == "unknown":
+        return "held", lease
+    if process == "alive":
+        same_account = (holder.get("account") or "unknown") == (env.get("account") or "unknown")
+        identified = same_account and same_process(holder, env) and all(
+            holder.get(key) == env.get(key) for key in ("harness", "config_dir")
+        )
+        return ("mine" if identified else "held"), lease
     return "stale", lease
 
 
@@ -628,7 +684,7 @@ def lost(path, env, project, generation=None):
     return f"you have lost the {path.name}: you held generation {held}, and it has since been taken and released (now free)"
 
 
-def other_sessions(project, env):
+def other_sessions(project, env, strict=False):
     """Live Claude Code or Codex processes whose working directory is inside the project.
     None means processes could not be inspected (for example inside a command sandbox)."""
     root = str(Path(project).resolve())
@@ -645,7 +701,10 @@ def other_sessions(project, env):
         if not h or not pid.isdigit() or int(pid) in (env["pid"], env.get("server_pid")):
             continue
         cwd = ""
-        for l in (sh("lsof", "-a", "-p", pid, "-d", "cwd", "-Fn") or "").splitlines():
+        paths = sh("lsof", "-a", "-p", pid, "-d", "cwd", "-Fn") or ""
+        if strict and not paths and proc_status(int(pid))["state"] in ("alive", "unknown"):
+            return None
+        for l in paths.splitlines():
             if l.startswith("n"):
                 cwd = l[1:]
         if cwd == root or cwd.startswith(root + "/"):
@@ -910,13 +969,43 @@ def lease_flight_project(path, lease, project):
     return (lease or {}).get("project") or project if path == PREMIERE_LEASE else project
 
 
-def claim_one(path, env, project, note, acknowledge_inflight=False):
+def retirement_record(lease):
+    lease = lease or {}
+    root = lease.get("project")
+    old_thread = lease.get("holder", {}).get("thread_id")
+    return retired_threads(root).get(old_thread) if root and old_thread else None
+
+
+def recovery_reserved(path, lease, env, project):
+    record = retirement_record(lease)
+    if not record:
+        return False
+    generation = "premiere_generation" if path == PREMIERE_LEASE else "project_generation"
+    if record.get(generation) != lease.get("generation"):
+        return True
+    receiver = record["to"]
+    same_account = all(receiver.get(key) == env.get(key) for key in ("harness", "config_dir", "account", "workstation"))
+    same_session = (receiver.get("thread_id") == env.get("thread_id") if receiver.get("thread_id")
+                    else same_process(receiver, env))
+    return lease["project"] != str(project) or not (same_account and same_session)
+
+
+def claim_one(path, env, project, note, acknowledge_inflight=False, *, already_locked=False):
     """Take a lease and return its generation, or None if blocked. The check and the write happen
     under one lock, so two simultaneous claims cannot both win. A renewal by the holder keeps
     the generation; a fresh claim or a takeover gets the next one. A stale lease whose vanished holder left native
     operations unconfirmed is refused unless acknowledge_inflight is set (the one gate: claim, startup and recover)."""
-    with locked(path):
+    with contextlib.nullcontext() if already_locked else locked(path):
         state, lease = lease_state(path, env)
+        app = load_lease(PREMIERE_LEASE) if path == lease_path(project) else None
+        paired_reservation = (app and app.get("project") == str(project)
+                              and recovery_reserved(PREMIERE_LEASE, app, env, project))
+        if paired_reservation or recovery_reserved(path, lease, env, project):
+            print("BLOCKED: recovery is reserved for the verified receiving session.")
+            return None
+        if retired_thread(project, env.get("thread_id")):
+            print("BLOCKED: this thread was retired from the production. Continue in the receiving session.")
+            return None
         if state == "held":
             h = lease["holder"]
             print(f"BLOCKED: {path.name} is held by {h.get('harness')} · {h.get('config_dir')} (pid {h.get('pid')}), "
@@ -938,7 +1027,9 @@ def claim_one(path, env, project, note, acknowledge_inflight=False):
         body = {"holder": env, "project": str(project), "claimed_at": now(), "heartbeat_at": now(), "note": note,
                 "generation": gen}
         if state == "stale":
-            why = gone(lease.get("holder")) or "holder not alive"
+            why = ("production thread retired after verified transfer" if
+                   retired_thread(lease.get("project"), lease.get("holder", {}).get("thread_id"))
+                   else gone(lease.get("holder")) or "holder not alive")
             log_event(project, {"event": "takeover-stale", "lease": path.name, "from": lease.get("holder"), "to": env,
                                 "reason": why, "from_generation": lease.get("generation"), "generation": gen,
                                 "heartbeat_age_s": heartbeat_age(lease), "inflight": flight})
@@ -994,9 +1085,27 @@ def cmd_claim(a):
                   "unconfirmed (journals of " + str(lease_flight_project(PREMIERE_LEASE, please, project)) + "). Nothing was taken. "
                   "Claim again with --acknowledge-inflight once you will run the build with --resume.")
             return 2
-    gen = claim_one(lease_path(project), env, project, a.note, ack)
-    if gen is None:
-        return 2
+    pgen = None
+    project_lease = lease_path(project)
+    if a.premiere:
+        with locked(project_lease), locked(PREMIERE_LEASE):
+            state, current = lease_state(PREMIERE_LEASE, env)
+            if state == "held" or recovery_reserved(PREMIERE_LEASE, current, env, project):
+                print("BLOCKED: Premiere is held or reserved. The project lease was not changed.")
+                return 2
+            if state == "stale" and not ack and inflight_operations(lease_flight_project(PREMIERE_LEASE, current, project)):
+                print("HELD BACK: Premiere has unconfirmed operations. Inspect them before claiming.")
+                return 2
+            gen = claim_one(project_lease, env, project, a.note, ack, already_locked=True)
+            if gen is None:
+                return 2
+            pgen = claim_one(PREMIERE_LEASE, env, project, a.note, ack, already_locked=True)
+            if pgen is None:
+                return 2
+    else:
+        gen = claim_one(project_lease, env, project, a.note, ack)
+        if gen is None:
+            return 2
     if blocking:
         log_event(project, {"event": "outstanding-cleared", "by": env, "items": blocking
                             + [f"agents: {g['text']}" for g in left["agents"] if gone(g["from"])]})
@@ -1007,11 +1116,6 @@ def cmd_claim(a):
                             "old_format": any(g["old_format"] for g in left["agents"])})
         print(f"note: {auto_text}. Logged as agents-cleared.")
     index_outstanding(project, clear=bool(blocking))       # known to the machine index; its continuations cleared
-    pgen = None
-    if a.premiere:
-        pgen = claim_one(PREMIERE_LEASE, env, project, a.note, ack)
-        if pgen is None:
-            return 2
     print(f"claimed: project (generation {gen})" + (f" + premiere (generation {pgen})" if pgen else "")
           + f" for {env['harness']} · {env['config_dir']}")
     print(f"After any pause (usage limit, wake-up, resumed conversation) run "
@@ -1042,22 +1146,38 @@ def release_before_cleanup(project, harness=None):
     live session. Returns [(name, outcome)]."""
     project = Path(project).resolve()
     env = environment(harness)
-    data = data_home()      # at call time, not import
+    app = data_home() / "premiere-lease.json"  # at call time, not import
+    path = lease_path(project)
     out = []
-    for name, path in (("premiere lease", data / "premiere-lease.json"), ("project lease", lease_path(project))):
-        lease = load(path)
-        if not lease or (name == "premiere lease" and lease.get("project") != str(project)):
-            continue
-        with locked(path):
-            state, lease = lease_state(path, env)
+    with contextlib.ExitStack() as locks:
+        try:
+            locks.enter_context(locked(path, create=False))
+            project_locked = True
+        except FileNotFoundError:
+            project_locked = False
+        locks.enter_context(locked(app))
+        if retired_thread(project, env.get("thread_id")):
+            raise CleanupBlocked("this thread was retired from the production")
+        releasable = []
+        for name, candidate in (("premiere lease", app), ("project lease", path)):
+            state, lease = lease_state(candidate, env)
+            if candidate == path and lease and not project_locked:
+                raise CleanupBlocked("the project lease appeared during cleanup. Read ownership again")
+            if not lease or (candidate == app and lease.get("project") != str(project)):
+                continue
+            if retirement_record(lease):
+                raise CleanupBlocked(f"the {name} has a reserved recovery. Complete the transfer before cleanup")
             if state == "held":
                 raise CleanupBlocked(f"the {name} of {project} is held by another live session "
                                      f"({describe(lease.get('holder'))}): nothing of the project is removed")
             if state in ("mine", "stale"):
-                path.unlink(missing_ok=True)
-                log_event(project, {"event": "release", "lease": path.name, "by": env, "generation": lease.get("generation"),
-                                    "reason": "before cleanup" + (" (holder gone)" if state == "stale" else "")})
-                out.append((name, "released" if state == "mine" else "stale lease removed"))
+                releasable.append((name, candidate, state, lease))
+        for name, candidate, state, lease in releasable:
+            candidate.unlink(missing_ok=True)
+            log_event(project, {"event": "release", "lease": candidate.name, "by": env,
+                                "generation": lease.get("generation"),
+                                "reason": "before cleanup" + (" (holder gone)" if state == "stale" else "")})
+            out.append((name, "released" if state == "mine" else "stale lease removed"))
     return out
 
 
@@ -1164,24 +1284,41 @@ def cmd_check(a):
     return rc
 
 
-def inflight_operations(project):
+def inflight_operations(project, strict=False):
     """Native steps whose intent was journaled and never confirmed: [{journal, key, at}]. A holder that vanished with
     one of these may have left Premiere mid-operation, so the next operator reads Premiere's real state (--resume)
     before anything else."""
     out = []
-    for f in sorted((Path(project) / ".film-editor" / "builds").glob("*.jsonl")):
+    directory = Path(project) / ".film-editor" / "builds"
+    try:
+        journals = sorted(p for p in directory.iterdir() if p.suffix == ".jsonl")
+    except FileNotFoundError:
+        return out
+    for f in journals:
         state = {}
         try:
+            if f.name.startswith("._"):
+                with f.open("rb") as stream:
+                    if stream.read(4) == bytes.fromhex("00051607"):
+                        continue
             for line in f.read_text().splitlines():
+                if not line.strip():
+                    continue
                 try:
                     r = json.loads(line)
+                    if not isinstance(r, dict):
+                        raise ValueError("journal entry is not an object")
                 except ValueError:
+                    if strict:
+                        raise ValueError(f"cannot verify operation journal {f.name}") from None
                     continue
                 if r.get("ev") == "intent":
                     state[r.get("key")] = r
                 elif r.get("ev") == "done":
                     state.pop(r.get("key"), None)
-        except OSError:
+        except (OSError, UnicodeError):
+            if strict:
+                raise
             continue
         out += [dict(journal=f.name, key=k, at=r.get("t")) for k, r in state.items()]
     return out
@@ -1203,22 +1340,140 @@ def diagnose(name, path, env, project):
     h = lease.get("holder") or {}
     st = proc_status(h.get("pid"), h.get("pid_started"))
     fp = lease_flight_project(path, lease, project)
+    retired = retired_thread(lease.get("project"), h.get("thread_id"))
+    if retired:
+        st["why"] = "the production thread was retired after verified transfer"
     row = dict(lease=name, holder=describe(h), generation=lease.get("generation"), process=st["state"], why=st["why"],
-               heartbeat_age_s=heartbeat_age(lease), inflight=[dict(o, project=str(Path(fp).resolve())) for o in inflight_operations(fp)] if st["state"] != "alive" else [])
-    if state == "mine":
+               heartbeat_age_s=heartbeat_age(lease), inflight=[dict(o, project=str(Path(fp).resolve())) for o in inflight_operations(fp)] if retired or st["state"] != "alive" else [])
+    if h.get("workstation") and h["workstation"] != env.get("workstation") and not retired:
+        row.update(verdict="blocked", detail="the lease was recorded on a different workstation")
+    elif state == "mine":
         row.update(verdict="mine", detail="this session holds it")
     elif state == "held":
-        row.update(verdict="blocked", detail=f"the holder is the same live process ({st['state']}); nothing is taken "
-                   "from it and no process is stopped. Its heartbeat age is evidence for the director, not a reason to override")
+        row.update(verdict="blocked", detail=f"the recorded process is {st['state']}. A shared server can outlive its "
+                   "thread. Use verified thread transfer if it has ended. Heartbeat age does not establish that.")
     else:
         row.update(verdict="recoverable", detail=st["why"] + "; the lease is stale and can be taken over without stopping anything")
     return row
+
+
+def file_identity(path):
+    stat = path.stat()
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
+def completed_codex_turn(holder):
+    """Read the exact local rollout. A terminal event proves a turn ended, not that it cannot resume."""
+    thread = holder["thread_id"]
+    cfg = Path(holder["config_dir"]).expanduser()
+    candidates = list((cfg / "sessions").glob(f"*/*/*/*-{thread}.jsonl"))
+    if len(candidates) != 1:
+        raise ValueError("the exact local Codex rollout could not be identified")
+    path = candidates[0]
+    stamp = file_identity(path)
+    thread_seen, turn, completed = False, None, None
+    with path.open() as stream:
+        for line in stream:
+            record = json.loads(line)
+            payload = record.get("payload") or {}
+            if record.get("type") == "session_meta":
+                if payload.get("id") != thread:
+                    raise ValueError("the rollout identity does not match the lease")
+                thread_seen = True
+            if record.get("type") != "event_msg":
+                continue
+            if payload.get("type") == "task_started":
+                turn, completed = payload.get("turn_id"), None
+            if payload.get("type") == "task_complete" and turn and payload.get("turn_id") == turn:
+                completed = payload.get("completed_at")
+    if not thread_seen or type(completed) not in (int, float) or not 0 < completed <= time.time():
+        raise ValueError("the latest recorded turn has no verified terminal event")
+    if file_identity(path) != stamp:
+        raise ValueError("the outgoing rollout changed while it was inspected")
+    return path, stamp, completed
+
+
+def retire_codex_thread(a, env, project):
+    """Fence both old leases with one durable write before normal recovery takes new generations."""
+    thread = a.transfer_thread
+    if not THREAD_ID.fullmatch(thread) or not a.confirm_quiescent or not a.note:
+        raise ValueError("transfer requires a thread ID, --confirm-quiescent and a recovery note")
+    if not a.claim or not env.get("pid") or not env.get("pid_started") or env.get("thread_id") == thread:
+        raise ValueError("run transfer with --claim from the authorised receiving session")
+    if env.get("harness") == "codex" and not env.get("thread_id"):
+        raise ValueError("the receiving Codex thread could not be identified")
+    if not require_authorised(env):
+        raise ValueError("the receiving session is not authorised")
+    if other_sessions(project, env, strict=True) != [] or scheduled_jobs(project) or assess_leftovers(leftovers(project))[0]:
+        raise ValueError("other sessions or surviving work could not be ruled out")
+    if a.premiere and (port_owner(env)["state"] not in ("none", "mine") or outstanding_elsewhere(project)
+                       or not deny_rules(env, project)):
+        raise ValueError("exclusive Premiere access or its safety configuration could not be established")
+    if not a.saved_project or not re.fullmatch(r"[a-f0-9]{64}", a.saved_sha256 or ""):
+        raise ValueError("transfer requires --saved-project and its independently verified --saved-sha256")
+    saved = Path(a.saved_project).resolve(strict=True)
+    native_save = saved.parent == project and saved.suffix.lower() == ".prproj"
+    independent_save = not a.premiere and saved == project / "editing" / "production.json"
+    if not saved.is_file() or not (native_save or independent_save):
+        raise ValueError("verify the root Premiere project or editing/production.json for an independent project")
+    save_stamp = file_identity(saved)
+    with saved.open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != a.saved_sha256:
+            raise ValueError("the verified save no longer matches its SHA-256")
+
+    project_lease = lease_path(project)
+    with locked(project_lease), locked(PREMIERE_LEASE):
+        lease = load_lease(project_lease) or {}
+        holder = lease.get("holder") or {}
+        if (lease.get("project") != str(project) or holder.get("harness") != "codex"
+                or holder.get("thread_id") != thread or type(lease.get("generation")) is not int
+                or lease["generation"] != a.from_generation):
+            raise ValueError("the expected outgoing thread and generation do not match the production lease")
+        if holder.get("workstation") and holder["workstation"] != env.get("workstation"):
+            raise ValueError("verify the outgoing session on its workstation before transferring")
+        app = load_lease(PREMIERE_LEASE) or {}
+        same_project = app.get("project") == str(project)
+        if a.premiere:
+            if (not same_project or not same_process(app.get("holder"), holder)
+                    or type(app.get("generation")) is not int or app["generation"] != a.from_premiere_generation):
+                raise ValueError("the expected outgoing thread and generation do not match the Premiere lease")
+        elif same_project or a.from_premiere_generation is not None:
+            raise ValueError("this production has a Premiere lease. Recover both leases together")
+        if unresolved_workers(project):
+            raise ValueError("the task ledger has unconfirmed worker runs. Reconcile them before transferring")
+        if inflight_operations(project, strict=True) and not a.acknowledge_inflight:
+            raise ValueError("unconfirmed operations need explicit acknowledgement and live reconciliation before replay")
+        records = retired_threads(project)
+        if thread in records:
+            raise ValueError("thread already retired. Run recover --claim without --transfer-thread to resume")
+        path, stamp, completed = completed_codex_turn(holder)
+        captures = [lease, app] if a.premiere else [lease]
+        for record in captures:
+            for stamp_value in (record["claimed_at"], record.get("heartbeat_at") or record["claimed_at"]):
+                activity = dt.datetime.fromisoformat(stamp_value)
+                if activity.tzinfo is None or completed < activity.timestamp():
+                    raise ValueError("the terminal event predates activity recorded for the lease")
+        if file_identity(path) != stamp or file_identity(saved) != save_stamp:
+            raise ValueError("the rollout or verified save changed before transfer")
+        audit = {"at": now(), "from": owner_of(holder), "to": owner_of(env), "terminal_at": completed,
+                 "project_generation": lease["generation"], "premiere_generation": app.get("generation") if a.premiere else None,
+                 "saved_sha256": a.saved_sha256, "note": a.note}
+        audit["to"]["workstation"] = env.get("workstation")
+        records[thread] = audit
+        save(retirement_path(project), records)
+        log_event(project, {"event": "retired-production-thread", **audit})
 
 
 def cmd_recover(a):
     """Diagnose the project (and Premiere) lease and, with --claim, take over a stale one safely."""
     env = environment(a.harness)
     project = project_dir(a.project)
+    if getattr(a, "transfer_thread", None):
+        try:
+            retire_codex_thread(a, env, project)
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            print(f"BLOCKED: {exc}")
+            return 2
     rows = [diagnose("project lease", lease_path(project), env, project)]
     if a.premiere:
         rows.append(diagnose("premiere lease", PREMIERE_LEASE, env, project))
@@ -1266,7 +1521,24 @@ def tasks_path(project):
     return Path(project) / ".film-editor" / "tasks.json"
 
 
-def task_view(t, env):
+def unresolved_workers(project):
+    try:
+        tasks = json.loads(tasks_path(project).read_text())["tasks"]
+    except FileNotFoundError:
+        return False
+    for task in tasks.values():
+        for run in (task.get("phase") or {}).get("runs", {}).values():
+            if run.get("status") != "running":
+                continue
+            process = run.get("process")
+            if process and not gone(process):
+                return True
+            if not process and run.get("mechanism") != "inline":
+                return True
+    return False
+
+
+def task_view(t, env, project=None):
     """(label, reason) for a task: done | running | running (yours) | abandoned — reclaimable |
     abandoned (owner still running) | running (owner cannot be checked)."""
     status, owner = t.get("status"), t.get("owner") or {}
@@ -1274,7 +1546,8 @@ def task_view(t, env):
         return "done", None
     if same_process(owner, env):
         return ("abandoned (yours)" if status == "abandoned" else "running (yours)"), None
-    why = gone(owner)
+    why = ("production thread retired after verified transfer" if retired_thread(project, owner.get("thread_id"))
+           else gone(owner))
     if why:
         return "abandoned — reclaimable", why
     if status == "abandoned":
@@ -1285,7 +1558,7 @@ def task_view(t, env):
 def task_views(project, env=None):
     env = env or environment()
     data = load(tasks_path(project), {"tasks": {}}) or {"tasks": {}}
-    return [(t, *task_view(t, env)) for t in data.get("tasks", {}).values()]
+    return [(t, *task_view(t, env, project)) for t in data.get("tasks", {}).values()]
 
 
 def abandon_tasks(project, env, note):
@@ -1582,7 +1855,9 @@ def cmd_task(a):
                 if t.get("status") == "done":
                     print(f"task {a.id} is done; start it again instead")
                     return 1
-                why = gone(t.get("owner"))
+                owner = t.get("owner") or {}
+                retired = retired_thread(project, owner.get("thread_id"))
+                why = "production thread retired after verified transfer" if retired and not unresolved_workers(project) else gone(owner)
                 if not why:
                     print(f"BLOCKED: the owner of {a.id} ({describe(t.get('owner'))}) is still running or cannot be checked.")
                     return 2
@@ -1963,7 +2238,7 @@ def cmd_startup(a):
     return 0
 
 
-def main():
+def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--harness", choices=["claude-code", "codex"], help="say which harness this is when detection fails; recorded as an override")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -1975,6 +2250,12 @@ def main():
             s.add_argument("--claim", action="store_true", help="take over a stale lease (nothing is stopped or killed)")
             s.add_argument("--acknowledge-inflight", action="store_true",
                            help="proceed although the vanished holder left native operations unconfirmed (resume reads Premiere first)")
+            s.add_argument("--transfer-thread", help="retire an ended Codex thread before claiming its production")
+            s.add_argument("--from-generation", type=int, help="exact outgoing project lease generation")
+            s.add_argument("--from-premiere-generation", type=int, help="exact outgoing Premiere lease generation")
+            s.add_argument("--confirm-quiescent", action="store_true", help="confirm outgoing jobs and continuations have stopped")
+            s.add_argument("--saved-project", help="the verified saved production file inside the project")
+            s.add_argument("--saved-sha256", help="independently verified SHA-256 of that save")
             s.add_argument("--note", default="")
             s.add_argument("--json", action="store_true")
         if name in ("claim", "release", "check"):
@@ -2054,7 +2335,7 @@ def main():
     s.add_argument("--label", required=True)
     s.add_argument("--basis", required=True, help="what the director said, quoted, and when")
     s.add_argument("--scope", default="film-editor work only")
-    a = p.parse_args()
+    a = p.parse_args(argv)
     if a.cmd == "checkpoint":
         return session_checkpoint.command(a)
     if a.cmd == "task":

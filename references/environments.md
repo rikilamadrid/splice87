@@ -87,11 +87,27 @@ It exits 0 only if this session still holds the lease (and the Premiere lease, w
 
 ## Stale leases, zombies and cross-harness recovery
 
-A lease is owned by a process **identity**, not by a pid: `session.py` reads the process table (state, parent, start time) and treats the holder as gone when it is absent, an exited **zombie** (state `Z` without `l`, waiting for its parent to reap it; it holds nothing), or a pid reused by a process with another start time. Only process identity decides ownership: a live process with the recorded start time is always the owner, whatever its heartbeat says. The heartbeat (`heartbeat_at`, stamped by every `check` the holder runs) and unconfirmed native operations are evidence for the director and for the recovery gate below, never a reason to take a lease from a running holder.
+A lease is owned by a process **identity**, not by a pid: `session.py` reads the process table (state, parent, start time) and treats the holder as gone when it is absent, an exited **zombie** (state `Z` without `l`, waiting for its parent to reap it; it holds nothing), or a pid reused by a process with another start time. Claims also match the recorded harness, account and Codex thread. A shared server can stay alive after a production turn ends. The heartbeat (`heartbeat_at`, stamped by every `check` the holder runs) and unconfirmed native operations are evidence for the director and for the recovery gate below, never a reason to take a lease from a running holder.
 
 `python3 scripts/session.py recover --project ROOT [--premiere] [--json]` explains a blocked claim: per lease it says free, mine, blocked (live holder) or recoverable (holder gone), with the process state, heartbeat age and any **unconfirmed native operations** (a journal intent without its done; for the machine-wide Premiere lease, read from the journals of the project recorded in that lease, not the project the command runs from).
 
 Taking over a stale lease has one gate, inside the claim itself: `claim`, `startup` and `recover --claim` all refuse a stale lease whose vanished holder left unconfirmed operations (`HELD BACK`, nothing taken) unless `--acknowledge-inflight` is passed, because the operation may have reached Premiere. The next step is then always `native_build.py --resume`, which reads Premiere's real state before sending anything. With no operations in flight, a stale lease is taken over directly, so a Codex to Claude Code handoff after the Codex process exited needs no manual cleanup. Recovery never signals a process and never needs a zombie's or an unrelated parent's daemon to be stopped; it logs `takeover-stale` (reason, heartbeat age, in-flight operations) in `handoffs.jsonl`, and `recovery` when in-flight operations were acknowledged and the claim then succeeded.
+
+### Ended Codex turn on a live shared server
+
+Use the current skill in the receiving, authorised account. Begin with `python3 scripts/splice.py recover --project ROOT --premiere` to read the outgoing generations. If the original session can release normally, use the normal handoff. Otherwise confirm the outgoing turn ended, check subprocesses and scheduled work, and verify the saved project against its recorded SHA-256. A waiting approval, an idle server, elapsed time or a stale heartbeat cannot establish quiescence. Leave transfers blocked if any evidence is uncertain.
+
+```sh
+python3 scripts/splice.py recover --project ROOT --premiere --claim \
+  --transfer-thread OLD_THREAD --from-generation PROJECT_GENERATION \
+  --from-premiere-generation PREMIERE_GENERATION --confirm-quiescent \
+  --saved-project SAVED_PROJECT --saved-sha256 VERIFIED_SHA256 \
+  --note "Record the operator's recovery evidence"
+```
+
+The supported local Codex rollout must identify the exact thread and match the last started turn to a completed event after the claims. A project-only transfer omits the Premiere flags. For the independent route, verify the saved canonical editing/production.json. The skill writes a single retirement record before new claims, preserving both lease records, generation counters and journals. If the transfer stops after retirement, the recorded receiver can resume with `recover --claim`. Other sessions and cleanup cannot take those reserved generations. An outgoing thread that later resumes cannot claim this production or use the current skill's guarded Premiere mutation client. Direct host connector calls and older clients do not enforce this fence. Stop all their outstanding work before confirming quiescence.
+
+Check the new generations and run Premiere startup after transfer. A recorded unconfirmed operation requires `--acknowledge-inflight` and native resume from readback. The workflow does not infer a stopped execution from a missing transcript, a remote rollout or a still-running Claude Code process. In those cases use a normal handoff or positively verified process exit.
 
 ## Test isolation and native opt-in
 
