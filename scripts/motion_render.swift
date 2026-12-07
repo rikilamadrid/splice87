@@ -516,12 +516,12 @@ func drawLine(_ l: Layer, _ ctx: CGContext, _ frame: Double) {
     ctx.strokePath()
 }
 
-func layerRect(_ l: Layer, _ frame: Double, scaled: Bool = true) -> CGRect {
+func layerRect(_ l: Layer, _ frame: Double, scaled: Bool = true, shifted: Bool = true) -> CGRect {
     guard let r = l.rect, r.count == 4 else { fail("\(l.type) needs rect:[x,y,w,h]") }
     let s = scaled ? value(l, "scale", frame, 1) : 1
     let w = r[2] * fW * s, h = r[3] * fH * s
-    let cx = (r[0] + r[2] / 2) * fW + value(l, "x", frame, 0) * unit
-    let cy = fH * (1 - (r[1] + r[3] / 2)) - value(l, "y", frame, 0) * unit
+    let cx = (r[0] + r[2] / 2) * fW + (shifted ? value(l, "x", frame, 0) * unit : 0)
+    let cy = fH * (1 - (r[1] + r[3] / 2)) - (shifted ? value(l, "y", frame, 0) * unit : 0)
     return CGRect(x: cx - w / 2, y: cy - h / 2, width: w, height: h)
 }
 
@@ -548,9 +548,10 @@ func drawRect(_ l: Layer, _ ctx: CGContext, _ frame: Double) {
 
 func drawImage(_ l: Layer, _ ctx: CGContext, _ frame: Double) {
     guard let name = l.image else { fail("image layer needs image") }
-    let img = loadImage(name), frameRect = layerRect(l, frame, scaled: false)
+    // The rect is a fixed window (x and y never move it); the picture fills it and moves or scales inside it (a slow
+    // push or drift). The window used to be shifted by x/y as well, so a drift was applied twice.
+    let img = loadImage(name), frameRect = layerRect(l, frame, scaled: false, shifted: false)
     rotateAbout(ctx, rotOf(l, frame), CGPoint(x: frameRect.midX, y: frameRect.midY))
-    // The rect is a fixed window; the picture fills it and moves or scales inside it (a slow push or drift).
     let s = max(frameRect.width / CGFloat(img.width), frameRect.height / CGFloat(img.height)) * value(l, "scale", frame, 1)
     let w = CGFloat(img.width) * s, h = CGFloat(img.height) * s
     ctx.saveGState(); ctx.clip(to: frameRect); ctx.setAlpha(opacityOf(l, frame)); ctx.interpolationQuality = .high

@@ -1,0 +1,208 @@
+#!/usr/bin/env python3
+"""Capabilities found while making the creative studies (renderer image offset, map-to-footage handoff).
+
+The renderer checks need macOS with swiftc and ffmpeg and skip elsewhere. Geodata is the fictional fixture set of
+tests/test_map_treatments.py; nothing real is read.
+
+    python3 tests/test_creative_studies.py
+"""
+import json
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fe_testkit import ModuleEnv  # noqa: E402
+import motion_kit as mk  # noqa: E402
+import subject_mask as sm  # noqa: E402
+import test_map_treatments as tmt  # noqa: E402  (fixture geodata)
+
+ENV = ModuleEnv.temp_home(prefix="fe-studies-test-home-",
+                          FILM_EDITOR_STORAGE_POLICY=os.environ.get("FILM_EDITOR_STORAGE_POLICY")
+                          or str(Path(__file__).resolve().parent / "fixtures" / "storage-policy-tests.json"))
+WORK = {}
+CAN_RENDER = platform.system() == "Darwin" and bool(shutil.which("swiftc")) and bool(shutil.which("ffmpeg"))
+needs_render = unittest.skipUnless(CAN_RENDER, "rendering needs macOS with swiftc and ffmpeg")
+ROUTE = {"places": [{"name": "Limaria"}, {"name": "Cuzco-U", "lon": -72.0, "lat": -13.5}], "route_kind": "symbolic"}
+
+
+def setUpModule():
+    ENV.apply()
+    WORK["tmp"] = Path(tempfile.mkdtemp(prefix="fe-studies-work-"))
+    tmt.write_geodata(os.environ["FILM_EDITOR_HOME"])
+    WORK["saved_bin"] = os.environ.get("FE_MOTION_BIN")
+    if CAN_RENDER:
+        binp = WORK["tmp"] / "motion_render"
+        r = subprocess.run(["swiftc", "-O", str(ROOT / "scripts" / "motion_render.swift"), "-o", str(binp)], capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr[-800:]
+        os.environ["FE_MOTION_BIN"] = str(binp)
+
+
+def tearDownModule():
+    if WORK.get("saved_bin") is None:
+        os.environ.pop("FE_MOTION_BIN", None)
+    else:
+        os.environ["FE_MOTION_BIN"] = WORK["saved_bin"]
+    shutil.rmtree(WORK.get("tmp", ""), ignore_errors=True)
+    shutil.rmtree(os.environ.get("FILM_EDITOR_HOME", ""), ignore_errors=True)
+    ENV.restore()
+
+
+def still(spec, frame, size):
+    sp = WORK["tmp"] / "spec.json"
+    sp.write_text(json.dumps(spec))
+    d = WORK["tmp"] / f"still{frame}"
+    shutil.rmtree(d, ignore_errors=True)
+    d.mkdir()
+    r = mk.run_renderer(sp, "--still", frame, "--png", d, size=size)
+    return sm.read_png(Path(r.stdout.strip().splitlines()[-1]))
+
+
+@needs_render
+class ImageOffset(unittest.TestCase):
+    """An image layer's x/y moves the picture inside its fixed window; it used to move the window too (applied twice)."""
+
+    def picture(self):
+        p = WORK["tmp"] / "halves.png"
+        w, h, px = 200, 100, bytearray()
+        for y in range(h):
+            for x in range(w):
+                px += bytes((230, 30, 30) if x < w // 2 else (30, 30, 230))
+        sm.write_png(p, w, h, px, 3)
+        return str(p)
+
+    def spec(self, x):
+        return {"size": [480, 270], "fps": 30, "frames": 2, "background": None, "layers": [
+            {"type": "image", "image": self.picture(), "rect": [0.25, 0.25, 0.5, 0.5],
+             "animate": {"scale": [{"f": 0, "v": 1.5}], "x": [{"f": 0, "v": x}]}}]}
+
+    def window(self, w, h, ch, px):
+        xs = [x for y in range(h) for x in range(w) if px[(y * w + x) * ch + 3] > 128]
+        ys = [y for y in range(h) for x in range(w) if px[(y * w + x) * ch + 3] > 128]
+        return min(xs), max(xs), min(ys), max(ys)
+
+    def boundary(self, w, h, ch, px, y=135):
+        """The first column that is more blue than red along row y."""
+        for x in range(w):
+            i = (y * w + x) * ch
+            if px[i + 3] > 128 and px[i + 2] > px[i]:
+                return x
+        return None
+
+    def test_the_window_stays_put_and_the_picture_moves_by_the_offset_once(self):
+        unit = 270 / 1080
+        w0, h0, c0, p0 = still(self.spec(0), 0, (480, 270))
+        w1, h1, c1, p1 = still(self.spec(80), 0, (480, 270))
+        win0, win1 = self.window(w0, h0, c0, p0), self.window(w1, h1, c1, p1)
+        self.assertEqual(win0, win1, "the window did not move")
+        self.assertAlmostEqual(win0[0], 120, delta=1)
+        self.assertAlmostEqual(win0[1], 359, delta=1)
+        shift = self.boundary(w1, h1, c1, p1) - self.boundary(w0, h0, c0, p0)
+        self.assertAlmostEqual(shift, 80 * unit, delta=1.5, msg="the picture moved by x once (20 px at this size), not twice")
+
+    def test_a_cutout_that_scales_apart_keeps_its_pivot_registered_in_the_kit(self):
+        k = mk.build("cutout_depth", mk.load_style(self._style()), {"image": self._photo(), "cutout": self._cut(), "depth": 0.05, "push": 0.03},
+                     (480, 270), 30, WORK["tmp"] / "kitout")
+        cut = next(L for L in k.spec()["layers"] if str(L.get("id", "")).startswith("cutout"))
+        par = k.meta["parallax"]
+        self.assertEqual(cut["animate"]["x"][0]["v"], 0)
+        self.assertNotEqual(cut["animate"]["x"][-1]["v"], 0, "the full offset is written once; the renderer no longer halves it")
+        self.assertEqual(par["photo_scale"][0], 1.0)
+
+    def _style(self):
+        p = WORK["tmp"] / "style.json"
+        p.write_text(json.dumps(mk.make_style("clean-editorial", 0, "f")))
+        return p
+
+    def _photo(self):
+        return self._fig()[0]
+
+    def _cut(self):
+        return self._fig()[1]
+
+    def _fig(self):
+        a, b = WORK["tmp"] / "fig.png", WORK["tmp"] / "fig-cut.png"
+        if not a.is_file():
+            w, h, photo, cut = 480, 320, bytearray(), bytearray()
+            for y in range(h):
+                for x in range(w):
+                    on = abs(x - 300) < 40 and y > 90
+                    photo += bytes((200, 60, 40) if on else (90, 130, 170))
+                    cut += bytes((200, 60, 40, 255) if on else (0, 0, 0, 0))
+            sm.write_png(a, w, h, photo, 3)
+            sm.write_png(b, w, h, cut, 4)
+        return str(a), str(b)
+
+
+@needs_render
+class MapHandoff(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.out = WORK["tmp"] / "handoff"
+        c = WORK["tmp"] / "handoff.json"
+        c.write_text(json.dumps({"map": ROUTE, "handoff": {"anchor": "Cuzco-U", "grow_s": 1.2, "feather_px": 0}, "open_at_s": 7.0}))
+        st = WORK["tmp"] / "hstyle.json"
+        st.write_text(json.dumps(mk.make_style("clean-editorial", 0, "f")))
+        cls.man = mk.render_component("map_window", st, c, cls.out, size=(320, 180), do_preview=False)
+        cls.manifest = json.loads((cls.out / "manifest.json").read_text())
+
+    def alpha(self, t, x, y):
+        png = WORK["tmp"] / f"a{t}.png"
+        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-ss", str(t), "-i", str(self.out / "handoff.mov"), "-frames:v", "1", "-vf", "alphaextract",
+                        str(png)], check=True, capture_output=True)
+        raw = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", str(png), "-vf", f"crop=1:1:{x}:{y},format=gray", "-f", "rawvideo", "-"],
+                             capture_output=True, check=True).stdout
+        return raw[0]
+
+    def test_the_window_is_anchored_on_the_named_place_and_the_manifest_says_where_and_when(self):
+        w = self.manifest["window"]
+        self.assertEqual(w["kind"], "handoff")
+        self.assertEqual(w["anchor"]["place"], "Cuzco-U")
+        self.assertEqual((w["anchor"]["lon"], w["anchor"]["lat"]), (-72.0, -13.5))
+        fx, fy = w["anchor"]["frame"]
+        self.assertTrue(0.02 < fx < 0.98 and 0.02 < fy < 0.98)
+        self.assertAlmostEqual(w["full_at_s"] - w["open_at_s"], 1.2, places=2)
+
+    def test_the_map_is_opaque_then_opens_at_the_marker_then_is_gone(self):
+        w = self.manifest["window"]
+        ax, ay = int(w["anchor"]["frame"][0] * 320), int(w["anchor"]["frame"][1] * 180)
+        self.assertGreater(self.alpha(w["open_at_s"] - 0.3, ax, ay), 240, "before the window opens the map is opaque")
+        mid = w["open_at_s"] + 0.6 * (w["full_at_s"] - w["open_at_s"])
+        self.assertLess(self.alpha(mid, ax, ay), 15, "mid-growth: the footage shows at the marker")
+        far = (3, 3) if ax > 160 else (316, 176)
+        self.assertGreater(self.alpha(w["open_at_s"] + 0.1, *far), 240, "early in the growth the far corner is still map")
+        for pt in ((3, 3), (316, 3), (3, 176), (316, 176), (160, 90)):
+            self.assertLess(self.alpha(w["full_at_s"] + 0.2, *pt), 15, f"after the handoff nothing of the map remains at {pt}")
+
+    def test_the_movie_ends_fully_transparent_and_the_note_tells_the_editor_where_the_footage_goes(self):
+        self.assertIn("footage", self.manifest["note"])
+        self.assertLess(self.alpha(self.manifest["duration_s"] - 0.1, 160, 90), 15)
+
+    def test_a_place_that_is_not_in_the_map_or_a_too_fast_iris_is_refused(self):
+        st = WORK["tmp"] / "hstyle.json"
+        for bad, text in (({"anchor": "Nowhere"}, "not one of the map's places"), ({"grow_s": 0.3}, "at least 0.6 s")):
+            c = WORK["tmp"] / "bad.json"
+            c.write_text(json.dumps({"map": ROUTE, "handoff": bad}))
+            with self.assertRaises(mk.KitError) as e:
+                mk.render_component("map_window", st, c, WORK["tmp"] / "bad-out", size=(320, 180), do_preview=False, spec_only=True)
+            self.assertIn(text, str(e.exception))
+            shutil.rmtree(WORK["tmp"] / "bad-out", ignore_errors=True)
+
+    def test_a_region_map_cannot_hand_off_because_it_has_no_place_to_open_on(self):
+        st = WORK["tmp"] / "hstyle.json"
+        c = WORK["tmp"] / "reg.json"
+        c.write_text(json.dumps({"map": {"regions": ["Andoria"]}, "handoff": True}))
+        with self.assertRaises(mk.KitError) as e:
+            mk.render_component("map_window", st, c, WORK["tmp"] / "reg-out", size=(320, 180), do_preview=False, spec_only=True)
+        self.assertIn("places", str(e.exception))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=1)

@@ -3245,6 +3245,8 @@ def c_map_window(k, ct):
     else:
         raise KitError("map needs places (a route map) or regions (a region highlight)")
     t_open = float(ct.get("open_at_s", t_still + 0.6))
+    if ct.get("handoff"):
+        return map_handoff(k, ct, inner, wk, t_open, e_in_name="enter")
     t_close = float(ct.get("close_at_s", t_open + 4.5))
     if t_close <= t_open + 1.0:
         raise KitError("close_at_s must be at least 1 s after open_at_s")
@@ -3266,6 +3268,68 @@ def c_map_window(k, ct):
                                   "layers": [{"id": "hole", "type": "rect", "rect": R, "color": "#ffffff", "radius": radius, "z": 0,
                                               "animate": {"scale": keys}}]}}
     k.meta["note"] = "the movie carries a transparent hole where the window is open; put the footage on the track below"
+    return end
+
+
+def map_handoff(k, ct, inner, window_kind, t_open, e_in_name="enter"):
+    """The map hands the picture to footage of the place it has just shown: a window opens on the place's own marker,
+    grows until it has taken the whole frame, and the map is gone (the movie ends fully transparent over the footage).
+
+    content: `handoff`: true | {"anchor": place name or [lon, lat] (default: the last place), "grow_s": 1.5,
+    "start_radius": 0.05 (fraction of the frame height), "feather_px": 14 (soft edge of the hole)}. The window is a
+    circle centred where the map shows the anchor (the camera is still, so the marker, the label and the hole agree),
+    never at a fixed rect. The footage is the editor's: on the track below, the place's own footage from the frame the
+    hole opens (a push-out from 1.06x suits it). Honest limit: the map is a frozen frame while the window grows."""
+    h = ct["handoff"] if isinstance(ct["handoff"], dict) else {}
+    if "places" not in inner:
+        raise KitError("handoff needs a route map (places): the window opens on one of its places")
+    places = resolve_places(k, inner)
+    anchor = h.get("anchor")
+    if anchor is None:
+        pt = places[-1]
+        lon, lat, name = pt["lon"], pt["lat"], pt["name"]
+    elif isinstance(anchor, (list, tuple)) and len(anchor) == 2:
+        lon, lat, name = float(anchor[0]), float(anchor[1]), None
+    else:
+        found = [p for p in places if p["name"] == anchor]
+        if not found:
+            raise KitError(f"handoff anchor {anchor!r} is not one of the map's places ({', '.join(p['name'] for p in places)})")
+        lon, lat, name = found[0]["lon"], found[0]["lat"], anchor
+    view = k.meta.get("view")
+    if not view:
+        raise KitError("handoff needs the map's view (route_map)")
+    fx, fy = Proj(view, k.W, k.H).pt(lon, lat)
+    if not (0.02 < fx < 0.98 and 0.02 < fy < 0.98):
+        raise KitError(f"handoff anchor falls outside the map frame ({fx:.2f}, {fy:.2f})")
+    grow = float(h.get("grow_s", 1.5))
+    if grow < 0.6:
+        raise KitError("handoff grow_s must be at least 0.6 s: a faster iris reads as a wipe, not an arrival")
+    r0 = float(h.get("start_radius", 0.05)) * k.hu
+    ax, ay = fx * k.wu, fy * k.hu
+    far = max(math.hypot(ax - cx, ay - cy) for cx in (0, k.wu) for cy in (0, k.hu))
+    R = far * 1.04
+    s0 = max(r0 / R, 0.001)
+    t_end_grow = t_open + grow
+    end = t_end_grow + 0.5
+    e_in = k.ez(e_in_name)
+    keys = [{"f": 0, "v": 0.001}, {"f": k.f(t_open), "v": 0.001}, {"f": k.f(t_open) + 1, "v": s0, "ease": "linear"},
+            {"f": k.f(t_end_grow), "v": 1.0, "ease": e_in}]
+    rect = [round(k.fx(ax - R), 5), round(k.fy(ay - R), 5), round(k.fx(2 * R), 5), round(k.fy(2 * R), 5)]
+    rim_keys = keys + [{"f": k.f(t_end_grow + 0.2), "v": 1.0}]
+    shown = [{"f": 0, "v": 0}, {"f": k.f(t_open), "v": 0}, {"f": k.f(t_open) + 1, "v": 1}]      # nothing at all before the window opens
+    k.add({"type": "rect", "rect": rect, "stroke": alpha(k.pal["ink"], 0.85), "strokeWidth": 3, "radius": R, "z": 1,
+           "effects": k.shadow(18, 4, 0.35), "animate": {"scale": rim_keys, "opacity": shown}, "sfx": {"cue": "none"}}, "window-rim")
+    feather = float(h.get("feather_px", 14))
+    k.meta["window"] = {"kind": "handoff", "shape": window_kind, "anchor": {"place": name, "lon": lon, "lat": lat, "frame": [round(fx, 4), round(fy, 4)]},
+                        "open_at_s": t_open, "full_at_s": round(t_end_grow, 3), "grow_s": grow, "feather_px": feather,
+                        "start_radius_px": round(r0 * k.unit, 1), "rect": rect,
+                        "matte": {"size": [k.W, k.H], "fps": k.fps, "frames": k.f(end), "background": "#000000", "safe": 0.9,
+                                  "layers": [{"id": "hole", "type": "rect", "rect": rect, "color": "#ffffff", "radius": R, "z": 0,
+                                              "animate": {"scale": keys, "opacity": shown}}]}}
+    k.meta["note"] = ("handoff: the movie is the map with a hole that grows from the place's marker until the frame is footage; put the place's "
+                      "footage on the track below, starting at the first frame of the hole; nothing of the map remains after full_at_s")
+    k.meta["timeline"]["handoff_open"] = round(t_open, 2)
+    k.meta["timeline"]["handoff_full"] = round(t_end_grow, 2)
     return end
 
 
@@ -3450,10 +3514,10 @@ def depth_layers(k, plan, photo_a, cut_a, end, text_between=None):
     m = (g - 1) / 2
     k.add({"type": "image", "image": cut_a, "rect": [-m, -m, g, g], "z": 1, "sfx": {"cue": "none"},
            "effects": {"shadow": {"blur": 22, "offset": [0, 6], "opacity": 0.3, "color": "#000000"}},
-           # the renderer applies an image layer's x/y to its window and again to the picture: half the offset is written
+           # an image layer's x/y moves the picture inside its fixed window (the renderer used to apply it twice)
            "animate": {"scale": [{"f": f0, "v": round(1 / g, 5)}, {"f": f1, "v": round(sc1 / g, 5), "ease": ease}],
-                       "x": [{"f": f0, "v": 0}, {"f": f1, "v": round(off1[0] / 2, 3), "ease": ease}],
-                       "y": [{"f": f0, "v": 0}, {"f": f1, "v": round(off1[1] / 2, 3), "ease": ease}]}}, "cutout")
+                       "x": [{"f": f0, "v": 0}, {"f": f1, "v": round(off1[0], 3), "ease": ease}],
+                       "y": [{"f": f0, "v": 0}, {"f": f1, "v": round(off1[1], 3), "ease": ease}]}}, "cutout")
     k.meta["parallax"] = {"pivot": [round(v, 4) for v in plan["pivot"]], "photo_scale": [1.0, round(sb1, 4)],
                           "cutout_scale": [1.0, round(sc1, 4)], "depth": round(plan["depth"], 4)}
 
@@ -3974,7 +4038,9 @@ COMPONENTS = {
         "gap_s?": "seconds between arrivals (1.5-3)"}},
     "map_window": {"fn": c_map_window, "opaque": True, "job": "open a window in a map onto the footage below", "schema": {
         "map": "route_map content (places) or region_highlight content (regions)", "window?": "circle | rounded", "window_rect?": "[x, y, w, h] fractions",
-        "open_at_s?": "after the map has revealed", "close_at_s?": "open + 4.5"}},
+        "open_at_s?": "after the map has revealed", "close_at_s?": "open + 4.5",
+        "handoff?": "true | {anchor?: place name or [lon, lat] (default the last place), grow_s?: 1.5, start_radius?: 0.05, feather_px?: 14}: instead of a window that closes again, "
+                    "a circle opens on the anchor's own marker and grows until the frame is footage (the movie ends fully transparent)"}},
     "chapter": {"fn": c_chapter, "opaque": True, "job": "start a part of the film", "schema": {
         "title": "text", "number?": "1 or '01'", "sub?": "one line", "duration_s?": "6"}},
     "type_behind": {"fn": c_type_behind, "opaque": True, "job": "set a title behind the subject of a photograph", "schema": {
@@ -4087,14 +4153,24 @@ def run_renderer(spec_path, *args, size=None, check=True):
     return r
 
 
-def merge_window(map_png_or_mov, matte, out, still=False):
-    """Alpha = inverted matte: the hole is where the matte is white."""
-    fg = "[1:v]format=gray,negate[m];[0:v]format=rgba[a];[a][m]alphamerge[o]"
+def merge_window(map_png_or_mov, matte, out, still=False, feather_px=0):
+    """Alpha = inverted matte: the hole is where the matte is white. feather_px softens the hole's edge (gaussian sigma)."""
+    soft = f",gblur=sigma={float(feather_px) / 2:g}:steps=2" if feather_px and float(feather_px) > 0 else ""
+    fg = f"[1:v]format=gray{soft},negate[m];[0:v]format=rgba[a];[a][m]alphamerge[o]"
     if still:
         ff("-i", map_png_or_mov, "-i", matte, "-filter_complex", fg, "-map", "[o]", "-frames:v", "1", out)
     else:
         ff("-i", map_png_or_mov, "-i", matte, "-filter_complex", fg, "-map", "[o]", "-c:v", "prores_ks", "-profile:v", "4444",
            "-qscale:v", "8", "-pix_fmt", "yuva444p10le", "-vendor", "apl0", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", out)
+
+
+def _window_feather(out_dir):
+    """The soft edge a rendered window recorded in its manifest (0 for a plain window or before the manifest exists)."""
+    man = Path(out_dir) / "manifest.json"
+    try:
+        return float((json.loads(man.read_text()).get("window") or {}).get("feather_px") or 0)
+    except (OSError, ValueError):
+        return 0.0
 
 
 def render_still(out_dir, spec_name, frame, size, dest_dir):
@@ -4111,7 +4187,7 @@ def render_still(out_dir, spec_name, frame, size, dest_dir):
         r2 = run_renderer(mp, "--still", frame, "--png", sub / "matte", size=size)
         matte = Path(r2.stdout.strip().splitlines()[-1])
         merged = sub / "merged.png"
-        merge_window(png, matte, merged, still=True)
+        merge_window(png, matte, merged, still=True, feather_px=_window_feather(out_dir))
         return merged
     return png
 
@@ -4261,7 +4337,7 @@ def render_component(component, style_path, content_path, out, size=(1920, 1080)
                         a, b = Path(td) / "map.mov", Path(td) / "matte.mov"
                         run_renderer(out / "spec.json", "--mov", a, size=size)
                         run_renderer(out / "window.spec.json", "--mov", b, size=size)
-                        merge_window(a, b, mov)
+                        merge_window(a, b, mov, feather_px=win.get("feather_px", 0))
                 else:
                     run_renderer(out / "spec.json", "--mov", mov, size=size)
         rm = json.loads(rman.read_text()) if rman.is_file() else {}

@@ -350,9 +350,9 @@ class Components(unittest.TestCase):
         par = k.meta["parallax"]
         cov = mk.Cover(k, 480, 320)
         px, py = cov.to_frame(*par["pivot"])
-        # the pivot stays registered: written offset = half of pivot * (photo scale - cut-out scale) (renderer applies it twice)
-        self.assertAlmostEqual(cut["animate"]["x"][-1]["v"], round((px - k.wu / 2) * (1.03 - 1.08) / 2, 3), places=2)
-        self.assertAlmostEqual(cut["animate"]["y"][-1]["v"], round((py - k.hu / 2) * (1.03 - 1.08) / 2, 3), places=2)
+        # the pivot stays registered: the written offset is pivot * (photo scale - cut-out scale), applied once by the renderer
+        self.assertAlmostEqual(cut["animate"]["x"][-1]["v"], round((px - k.wu / 2) * (1.03 - 1.08), 3), places=2)
+        self.assertAlmostEqual(cut["animate"]["y"][-1]["v"], round((py - k.hu / 2) * (1.03 - 1.08), 3), places=2)
 
     def test_text_never_covers_a_given_face(self):
         k0, _ = build("type_behind", self.content())
