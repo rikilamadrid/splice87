@@ -109,6 +109,7 @@ jobs:
           python3 splice87/tests/test_premiere_client.py
           python3 splice87/tests/test_install_currency.py
           python3 splice87/tests/test_native_build.py
+          python3 splice87/tests/test_native_retention.py
       - name: Storage policy, gate, relocation, hygiene, production roots and job scratch (synthetic files)
         run: |
           python3 splice87/tests/test_storage_policy.py

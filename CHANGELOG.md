@@ -6,6 +6,15 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 - **MINOR**: new backward-compatible capabilities and integrations.
 - **MAJOR**: breaking changes, with migration instructions.
 
+## Unreleased
+
+### Added
+
+- Native Premiere sequence retention (issue #67), fake-connector-tested only, no native run yet. `native_retention.py plan|apply|status|recover` removes obsolete version sequences from the project at validated checkpoints: after a build that passed readback and was saved (`native_build.py`) and after a review export that passed QA (`native_finish.py`). Director and Expert modes report; Autopilot applies; `--retention off|report|apply|auto` overrides. One version authority (`storage_plan.retention_kept`) plus the latest and one verified rollback per film and per deliverable format; unknown, ambiguous, unversioned, nested, active, approved and in-flight sequences are kept and reported. An apply runs under the lease after a verified save and a hash-verified copy of the project, deletes through the connector one sequence at a time (journaled intent and done, interrupted removals reconciled, bounded to 25), saves, and reads back the kept sequences and their media.
+- The same checkpoint then moves superseded files (review exports, graphics versions, build artifacts) through the existing retention engine and its reversible store (`retention.checkpoint`, restore with `retention.py restore`), only after a clean native step. Nothing is deleted at a checkpoint.
+- Native retention honours the storage pause and mount guards, journals every run (`audit` records in `.film-editor/retention/native.jsonl`), and `splice.py status` shows the last run and its files. `native_retention.py recover` verifies the pre-retention project copy and proves a restored sequence from the saved live project.
+- `native_build.save_and_verify` is the one verified-save proof, shared by checkpoints and retention. `native_finish.py` records the exported sequence's identity in its QA sidecar, which `retention.py validate` binds per format.
+
 ## 1.24.0 — 2026-12-07
 
 ### Added
