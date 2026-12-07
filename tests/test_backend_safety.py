@@ -18,6 +18,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from hashlib import sha256
@@ -327,7 +328,96 @@ class Leases(unittest.TestCase):
             second.__exit__(None, None, None)
             self.assertFalse(self.lease.exists(), "the last one out released what the first took")
             self.assertEqual([e["event"] for e in self.events()].count("release"), 1)
-            self.assertFalse((self.proj / ".film-editor" / "lease.holds").exists(), "no residue is left behind")
+            left = sorted(f.name for f in (self.proj / ".film-editor" / "lease.holds").iterdir())
+            self.assertEqual(left, [".lock"], "only the permanent lock file stays: no registration, no took marker")
+
+    def test_the_registry_lock_is_never_unlinked(self):
+        holds = self.proj / ".film-editor" / "lease.holds"
+        with self.quiet():
+            with self.hold():
+                inode = (holds / ".lock").stat().st_ino
+            self.assertEqual((holds / ".lock").stat().st_ino, inode)
+            with self.hold():
+                pass
+            self.assertEqual((holds / ".lock").stat().st_ino, inode, "the same file serves every hold")
+
+    def test_a_lock_file_swapped_after_it_was_opened_is_noticed_and_the_current_one_is_locked(self):
+        holds_dir = self.proj / ".film-editor" / "lease.holds"
+        opened, seen = [], []
+
+        def swap_once(holds):
+            opened.append(1)
+            if len(opened) == 1:                         # someone replaces the lock file under an opener
+                (holds_dir / ".lock").unlink()
+                (holds_dir / ".lock").write_text("")
+
+        def check(holds):
+            seen.append(os.fstat(holds._lockfile.fileno()).st_ino == os.stat(holds_dir / ".lock").st_ino)
+        with mock.patch.dict(safety._HOOKS, {"open": swap_once, "locked": check}), self.quiet(), self.hold():
+            pass
+        self.assertGreaterEqual(len(opened), 2, "the first attempt locked an orphaned file and was retried")
+        self.assertTrue(seen and all(seen), "the critical section only ever ran on the file at the path")
+
+    def test_three_holds_interleaved_around_a_leave_never_share_the_critical_section_or_lose_the_lease(self):
+        """The reviewer's race: B is waiting on the registry lock while A leaves, then C arrives. A removed the lock
+        file while B had it open, so B locked an orphaned file while C locked a new one, both were 'alone', C counted
+        as last and released the lease under B's running build. Deterministic here with hooks at open, locked, tidy
+        and register, over the real lease_state, claim_one and release_one."""
+        ev = {n: threading.Event() for n in ("b_open", "c_open", "a_left", "b_in", "c_in", "go_b", "go_c", "go_a")}
+        state = {"inside": 0, "worst": 0, "errors": []}
+        guard = threading.Lock()
+
+        def hook(name, holds):
+            who = threading.current_thread().name
+            with guard:
+                if name == "locked":
+                    state["inside"] += 1
+                    state["worst"] = max(state["worst"], state["inside"])
+                if name == "unlocking":
+                    state["inside"] -= 1
+            if name == "open" and who in ("B", "C"):
+                ev[who.lower() + "_open"].set()
+            if name == "tidy" and who == "A":
+                ev["b_open"].wait(5)                  # B holds the lock file open, waiting for A's lock
+            if name == "locked" and who == "B":
+                ev["c_open"].wait(5)                  # C is at the lock too before B lets go of it
+
+        def body(name, entered, go):
+            try:
+                with self.hold():
+                    entered.set()
+                    go.wait(10)
+            except BaseException as e:               # noqa: BLE001 - reported by the test thread
+                state["errors"].append((name, repr(e)))
+                entered.set()
+        with mock.patch.dict(safety._HOOKS, {n: (lambda h, n=n: hook(n, h)) for n in
+                                             ("open", "locked", "unlocking", "tidy", "register")}), self.quiet():
+            a = threading.Thread(target=body, args=("A", ev["a_left"], ev["go_a"]), name="A")
+            a.start()
+            self.assertTrue(ev["a_left"].wait(10), "A is in its build")
+            self.assertTrue(self.lease.exists())
+            ev["a_left"].clear()
+            b = threading.Thread(target=body, args=("B", ev["b_in"], ev["go_b"]), name="B")
+            ev["go_a"].set()                              # A leaves ...
+            b.start()                                     # ... while B is arriving at the lock
+            a.join(10)
+            c = threading.Thread(target=body, args=("C", ev["c_in"], ev["go_c"]), name="C")
+            ev["b_open"].wait(5)
+            c.start()
+            self.assertTrue(ev["b_in"].wait(10) and ev["c_in"].wait(10), state["errors"])
+            self.assertEqual(state["errors"], [])
+            self.assertEqual(state["worst"], 1, "two holds were inside the registry's critical section at once")
+            held = json.loads(self.lease.read_text())
+            self.assertEqual(held["holder"]["pid"], self.me["pid"], "B and C are building under the lease")
+            ev["go_b"].set()                              # B leaves while C still builds
+            b.join(10)
+            self.assertTrue(self.lease.exists(), "C is still building: B is not the last out")
+            ev["go_c"].set()
+            c.join(10)
+        self.assertFalse(self.lease.exists(), "the last one out released it")
+        self.assertEqual(state["worst"], 1)
+        self.assertEqual([e["event"] for e in self.events()].count("release"), 2,
+                         "once when A left alone, once when C did: never under a running build")
 
     def test_a_hold_that_died_does_not_keep_the_lease_forever(self):
         with self.quiet():

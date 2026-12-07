@@ -222,8 +222,8 @@ def build(production, *, sources, project, expect_project, name, artifacts, vari
     from backend_plan import read_choice
 
     choice = read_choice(project) or backend_plan.implied_choice(project)   # recorded, else implied by Premiere work
-    if choice and backend_plan.refusal(choice, BACKEND_ID, rendering=True):
-        return Unsupported(backend_plan.refusal(choice, BACKEND_ID, rendering=True))
+    if choice and backend_plan.refusal(choice, BACKEND_ID):
+        return Unsupported(backend_plan.refusal(choice, BACKEND_ID))
     compiled = compile_plan(production, sources, variant)
     if isinstance(compiled, Unsupported):
         return compiled

@@ -410,6 +410,24 @@ class BuildEntrypointRecords(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertEqual(self.choice_file().read_bytes(), before)
 
+    def test_an_mlt_render_on_an_unrecorded_production_records_nothing_and_fablecut_may_still_edit_it(self):
+        rc, rec = self.build("--render", "--name", "master", backend="kdenlive-mlt")
+        self.assertEqual((rc, rec["status"]), (0, "render-validated"))
+        self.assertFalse(self.choice_file().exists(), "a render does not choose the production's editor")
+        self.assertIsNone(rec["backend_choice"]["recorded_by"])
+        self.assertEqual(rec["backend_choice"]["rendered_by"], "kdenlive-mlt")
+        rc, rec = self.build("--name", "editor", backend="fablecut")          # the editing build records the editor
+        self.assertEqual((rc, rec["backend_choice"]["recorded_by"]), (0, "this build"))
+        self.assertEqual(bp.read_choice(self.project)["backend"], "fablecut")
+        rc, rec = self.build("--render", "--name", "master2", backend="kdenlive-mlt")
+        self.assertEqual((rc, rec["backend_choice"]["rendered_by"]), (0, "kdenlive-mlt"))
+        self.assertEqual(bp.read_choice(self.project)["backend"], "fablecut")
+
+    def test_an_mlt_build_that_is_not_rendering_still_records_the_first_choice(self):
+        rc, rec = self.build("--name", "project-only", backend="kdenlive-mlt")
+        self.assertEqual((rc, rec["backend_choice"]["recorded_by"]), (0, "this build"))
+        self.assertEqual(bp.read_choice(self.project)["backend"], "kdenlive-mlt")
+
     def test_check_accepts_the_renderer_only_with_render(self):
         self.build("--name", "editor", backend="fablecut")
         argv = ["check", "--production", str(self.production), "--sources", str(self.src), "--project",

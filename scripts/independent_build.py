@@ -278,6 +278,7 @@ def step_stage(a):
             kwargs["proxies"] = json.loads(Path(a.proxy_map).read_text())
     else:
         kwargs["kdenlive_version"], kwargs["mlt_version"] = a.kdenlive_version, a.mlt_version
+        kwargs["rendering"] = bool(a.rendering)
     result = mod.build(production, **kwargs)
     if isinstance(result, Unsupported):
         result = backends.stamp({"ok": False, "unsupported": result.reason, "alternatives": list(result.alternatives)},
@@ -484,6 +485,7 @@ def cmd_build(a):
 
 
 def _execute(a, production, backend, report, provenance, held, spec, analysis):
+    rendering_only = bool(a.render) and backend_plan.is_renderer(backend)
     name = a.name or f"{production.get('name') or 'production'}-{a.variant}".replace("/", "-")
     folder = Path(a.artifacts).resolve() / f"{name}-{time.strftime('%Y%m%dT%H%M%S')}"
     folder.mkdir(parents=True)
@@ -509,6 +511,8 @@ def _execute(a, production, backend, report, provenance, held, spec, analysis):
         kv, mv = melt_versions(melt)
         version = f"kdenlive {kv} / mlt {mv}"
         cmd += ["--kdenlive-version", kv or "unknown", "--mlt-version", mv or "unknown"]
+        if rendering_only:
+            cmd.append("--rendering")
     for w in report["warnings"]:
         print(f"warning: {w}", file=sys.stderr)
     receipts = []
@@ -570,7 +574,7 @@ def _execute(a, production, backend, report, provenance, held, spec, analysis):
     # failed (or was refused part-way) leaves the production exactly as it was.
     if stage.get("ok"):
         try:
-            choice = record_first_choice(a.project, backend)
+            choice = record_first_choice(a.project, backend, rendering=rendering_only)
         except PlanError as e:
             print(f"refused: {e}", file=sys.stderr)
             return 3
@@ -690,21 +694,27 @@ def manifest_safety(backend):
             "status": backends.weakest(*[sf[part]["status"] for part in backends.SAFETY_PARTS])}
 
 
-def record_first_choice(project, backend):
-    """The first explicit build on a production records its backend (through `backend_plan.select`, the only
+def record_first_choice(project, backend, rendering=False):
+    """The first explicit editing build on a production records its backend (through `backend_plan.select`, the only
     writer), so a later build with another backend is a refused change instead of a silent one. A production that
-    already records this backend, or has Premiere work and so never reaches here, is left as it is. -> the choice."""
+    already records this backend, or has Premiere work and so never reaches here, is left as it is. A render of
+    another editor's project (`rendering`: Kdenlive/MLT with --render) records nothing when there is no record yet:
+    the editor is only ever recorded by an editing build or by `backend_plan.py select`. -> the choice."""
     root = Path(project)
     root.mkdir(parents=True, exist_ok=True)       # the pointer written after the build creates it anyway
     current = read_choice(root)
     if current is not None:
-        why = backend_plan.refusal(current, backend, rendering=True)
+        why = backend_plan.refusal(current, backend, rendering=rendering)
         if why:
             raise PlanError(why)
         out = {"backend": current["backend"], "recorded_by": "earlier selection"}
         if backend != current["backend"]:
             out["rendered_by"] = backend           # a listed renderer: the editor stays the production's backend
         return out
+    if rendering:
+        return {"backend": None, "recorded_by": None, "rendered_by": backend,
+                "why": "not recorded: a render does not choose the production's editor (record one with an editing "
+                       "build or `backend_plan.py select`)"}
     manifests = backend_plan.load_manifests()
     doc, wrote = backend_plan.select(root, backend, {backend: {"status": "available"}}, manifests,
                                      reason="first explicit build")
@@ -852,6 +862,7 @@ def main(argv=None):
     for k in ("backend", "production", "sources", "project", "folder", "variant", "out", "fablecut-app",
               "kdenlive-version", "mlt-version", "proxy-map"):
         s.add_argument("--" + k)
+    s.add_argument("--rendering", action="store_true", help="the MLT build is a render of another editor's project")
     s.set_defaults(f=step_stage)
     cf = sub.add_parser("_conform")
     for k in ("production", "sources", "folder", "variant", "out"):

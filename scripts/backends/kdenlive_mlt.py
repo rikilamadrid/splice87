@@ -188,10 +188,13 @@ def build_status(ok):
     return {"status": word if ok else backends.cap(word, backends.FAILED_CEILING), "status_basis": "run-evidence"}
 
 
-def build(production, *, sources, project, artifacts, kdenlive_version, mlt_version, variant="default"):
+def build(production, *, sources, project, artifacts, kdenlive_version, mlt_version, variant="default",
+          rendering=False):
+    """`rendering`: this build renders a production another editor owns (FableCut's listed renderer). Without it a
+    production recorded for another backend is refused, so a direct call cannot make a second editable project."""
     choice = read_choice(project) or backend_plan.implied_choice(project)   # recorded, else implied by Premiere work
-    if choice and backend_plan.refusal(choice, BACKEND_ID, rendering=True):
-        return Unsupported(backend_plan.refusal(choice, BACKEND_ID, rendering=True))
+    if choice and backend_plan.refusal(choice, BACKEND_ID, rendering=rendering):
+        return Unsupported(backend_plan.refusal(choice, BACKEND_ID, rendering=rendering))
     compiled = compile_plan(production, sources, variant)
     if isinstance(compiled, Unsupported):
         return compiled

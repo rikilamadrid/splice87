@@ -154,7 +154,8 @@ environment, no other session open in the project, no uncleared handoff leftover
 `hold(outstanding_cleared=True)` and the clearing is logged by `session.claim_aftermath`), then `session.claim_one`. It
 releases only what it took, and only when no other build of the same session is still using the lease: each hold
 registers a nonce in `.film-editor/lease.holds/` and the last one to leave releases (a registration whose process is
-gone is ignored and pruned). The project path is resolved first, so a link or relative path names one lease. A live holder, or native
+gone is ignored and pruned). The folder's `.lock` file is never unlinked (a lock file that comes and goes lets two holds
+lock two different inodes), and a holder checks after `flock` that it locked the file now at that path. The project path is resolved first, so a link or relative path names one lease. A live holder, or native
 operations in flight that nobody has confirmed, refuse it; a stale or zombie holder goes through the same recovery path
 as `session.py recover` (#69, #89). An application lease is verified, never claimed. Without a harness session no lease
 can be owned, so nothing is written: a free lease passes (reported `checked-only`) and a held one refuses. `plan`
@@ -243,7 +244,11 @@ may build the same production without a change of backend: for FableCut, `kdenli
 is refused. A renderer is never recorded as the production's backend, and the record is not rewritten. Kdenlive/MLT as
 the recorded backend has no renderers; Premiere productions (recorded, or implied by a `.prproj` or native build
 journal) have none. The record is written only after the stage succeeded, so a failed first build leaves the
-production unrecorded. The adapters' direct `build()` applies the same rule (including the implied Premiere choice).
+production unrecorded. A render of someone else's editor (`kdenlive-mlt` with `--render`) on a production with no record
+writes nothing: the editor is only ever recorded by an editing build or by `backend_plan.py select`, so an MLT master
+rendered first does not stop FableCut from editing the production afterwards. The adapters' direct `build()` applies the
+same rule (including the implied Premiere choice): `kdenlive_mlt.build()` on a FableCut production is refused unless
+it is called with `rendering=True`.
 
 Which route for which job (the hybrid workflow validated on a 220 s real-media film):
 

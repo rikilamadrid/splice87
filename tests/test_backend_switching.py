@@ -238,8 +238,13 @@ class AdaptersRefuseAChangedBackend(Production):
         self.select("fablecut")
         with mock.patch.object(kdenlive_mlt, "compile_plan", return_value=Unsupported("stop after the choice check")):
             r = kdenlive_mlt.build({}, sources=self.root, project=self.root, artifacts=self.root,
-                                   kdenlive_version="x", mlt_version="y")
+                                   kdenlive_version="x", mlt_version="y", rendering=True)
+            refused = kdenlive_mlt.build({}, sources=self.root, project=self.root, artifacts=self.root,
+                                         kdenlive_version="x", mlt_version="y")
         self.assertEqual(r.reason, "stop after the choice check", "the choice did not refuse the renderer")
+        self.assertIsInstance(refused, Unsupported)
+        self.assertIn("only render", refused.reason, "a direct build that is not rendering would be a second editor")
+        self.assertIn("--render", refused.reason)
         other = self.root / "mlt-film"
         (other / "editing").mkdir(parents=True)
         bp.select(other, "kdenlive-mlt", self.disc, self.manifests)

@@ -62,21 +62,56 @@ def _refusal(name, path, env, project, state):
                         f"{project}` shows why and whether it is safely recoverable. Nothing was taken or stopped.")
 
 
+_HOOKS = {}          # test seam: name -> callable(holds), called at the named point of a hold (never set in production)
+
+
+def _hook(name, holds):
+    if name in _HOOKS:
+        _HOOKS[name](holds)
+
+
 class _Holds:
     """The builds of one session that are using a project lease at once. A lease taken by the first is not given up
     while another is still running: each hold registers a nonce next to the lease, and the lease taken by a hold is
-    released by the last one to leave (a nonce whose process is gone is ignored and pruned)."""
+    released by the last one to leave (a nonce whose process is gone is ignored and pruned).
+
+    The registry's `.lock` file is never unlinked and its folder is never removed: a lock file that comes and goes
+    lets two holds lock two different inodes and both believe they are alone. After taking the lock the holder also
+    checks that the file it locked is still the file at that path, and tries again if it is not."""
 
     def __init__(self, lease):
         self.dir = lease.parent / (lease.stem + ".holds")
         self.nonce = uuid.uuid4().hex
+        self._lockfile = None
 
     @contextlib.contextmanager
     def locked(self):
         self.dir.mkdir(parents=True, exist_ok=True)
-        with open(self.dir / ".lock", "a") as lock:
-            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        path = self.dir / ".lock"
+        while True:
+            lock = open(path, "a")
+            _hook("open", self)
+            try:
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+                try:
+                    current = os.stat(path).st_ino == os.fstat(lock.fileno()).st_ino
+                except FileNotFoundError:
+                    current = False
+                if current:
+                    break
+            except BaseException:
+                lock.close()
+                raise
+            lock.close()                     # the file at the path is not the one this lock is on: lock the current one
+            self.dir.mkdir(parents=True, exist_ok=True)
+        self._lockfile = lock
+        try:
+            _hook("locked", self)
             yield
+        finally:
+            _hook("unlocking", self)
+            self._lockfile = None
+            lock.close()
 
     @staticmethod
     def _alive(pid):
@@ -89,6 +124,7 @@ class _Holds:
         return True
 
     def register(self):
+        _hook("register", self)
         (self.dir / f"{self.nonce}.hold").write_text(json.dumps({"pid": os.getpid()}))
 
     def others(self):
@@ -123,13 +159,8 @@ class _Holds:
         return release
 
     def tidy(self):
-        """Remove the registry folder when nothing is registered (called with the lock held)."""
-        try:
-            if not any(x.name != ".lock" for x in self.dir.iterdir()):
-                (self.dir / ".lock").unlink(missing_ok=True)
-                self.dir.rmdir()
-        except OSError:
-            pass
+        """Nothing is removed: the folder and its lock stay (see the class note); only registrations come and go."""
+        _hook("tidy", self)
 
 
 @contextlib.contextmanager

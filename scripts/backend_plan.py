@@ -333,6 +333,12 @@ IMPLIED_BACKEND = "premiere-native"
 DEFAULT_RENDERERS = {"fablecut": ["kdenlive-mlt"]}
 
 
+def is_renderer(backend):
+    """A backend that some editor lists as its renderer: building it with --render is a render of someone else's
+    editor project, and says nothing about which editor the production uses."""
+    return any(backend in listed for listed in DEFAULT_RENDERERS.values())
+
+
 def renderers_of(choice):
     declared = choice.get("renderers")
     return list(declared) if isinstance(declared, list) else list(DEFAULT_RENDERERS.get(choice["backend"], []))
