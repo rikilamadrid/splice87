@@ -19,6 +19,10 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 - `native_build.save_and_verify` is the one verified-save proof, shared by checkpoints and retention. `native_finish.py` records the exported sequence's identity in its QA sidecar, which `retention.py validate` binds per format.
 - Independent builds conform every video clip's source range from the decoded stream (`scripts/source_conform.py`, extending the `source-window` evidence). Stream origins and a separate audio start are measured, variable and mixed-rate sources map slot by slot, a trim between pictures or a retimed range is refused with evidence, and an intentional cross-shot excerpt needs a recorded reason in `--conform-spec`. A clip whose source needs it is built from a checked constant-rate segment with exact pictures and audio samples. After `--render` the export is read back for the first and last intended picture of each clip and the audio offset, and a mismatch fails the build. `--conform off` is recorded, not silent. Status: `synthetic-tested` and `render-validated` on generated media with the real MLT 7.43 (a VFR fixture whose raw MLT export leaked the adjacent shot's picture now delivers exactly the intended pictures); no real footage, FableCut, native or listening evidence.
 
+### Fixed
+
+- Source conform readback: a plain clip whose export picture resembles nothing in the source (a late, early or other-shot window, a black frame) now fails instead of reading as unverified; `unverified` is kept for look-alike neighbours and clips that declare a transform, blend or effect. `intent.py` no longer calls a render receipt successful when its conform readback left boundaries unverified.
+
 ### Changed
 
 - `analyze_footage.py` exposes `picture_table` and `window_report` so the source window and the conform share one decoded-timestamp implementation; `source-window` output is unchanged.

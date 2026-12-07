@@ -220,16 +220,18 @@ Commands:
   recorded) the source picture is put through the clip's own fit (contain or cover to the export size) and reduced to a
   32x18 RGB signature with each picture's channel means removed (so a brightness or colour shift is not a different
   picture). Each boundary gets one of three outcomes. `verified`: the intended picture is clearly the nearest. `failed`: another
-  picture of the range's surroundings matches within tolerance. `unverified`: nothing resembles it within tolerance (a
-  reframe, blend or grade the fit model cannot reproduce), a look-alike neighbour cannot be told apart
-  (`indistinguishable_neighbours`, so a one-picture slip cannot be excluded), the clip carries an effect, opacity, crop or
-  other transform, or a title, overlay or transition covers every picture of it. Camera-sound clips must correlate with the
+  picture of the range's surroundings matches within tolerance, or, for a plain clip whose fit is modelled, nothing in the
+  source resembles the export picture at all (wrong material, another shot, a black frame, an undeclared reframe).
+  `unverified`: a look-alike neighbour cannot be told apart (`indistinguishable_neighbours`, so a one-picture slip cannot
+  be excluded), the clip declares an effect, grade, blend, opacity, crop, scale or other transform the signature does not
+  model (a poor match then proves nothing), or a title, overlay or transition covers every picture of it. Camera-sound clips must correlate with the
   source audio envelope within the stated tolerance (default one timeline frame; `source_conform.py verify
   --audio-tolerance-ms`, 1 ms resolution); windows that are too quiet or mixed with music or SFX are `unverified`.
   A `failed` boundary or an audio offset beyond tolerance fails the build: exit 1, status `failed`, `render.ok` false
   (so `intent.py` no longer reads the render as successful) and `--master` is not run. Unverified boundaries do not fail
   the build, but `render.conform_check` lists them (`unverified_count`, per-clip statuses) and the status is
-  `synthetic-tested` instead of `render-validated` until nothing is unverified. Measured on generated media through the
+  `synthetic-tested` instead of `render-validated` until nothing is unverified; `intent.py`'s receipt note names the
+  unverified count instead of calling such a render successful. Measured on generated media through the
   real MLT 7.43 render: the raw route's last picture of a VFR clip was the next shot's first picture; the conformed route
   delivered exactly the intended pictures (one-for-one against the fixture's own picture numbers), a 0 ms audio lag at 1 ms
   resolution, and AAC audio running about 18 ms beyond the picture. Status `synthetic-tested` and `render-validated` on

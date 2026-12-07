@@ -690,6 +690,13 @@ def render_receipt_note(production, receipt):
     render = record.get("render") if isinstance(record, dict) else None
     if (production and isinstance(render, dict) and render.get("ok") is True
             and record.get("production_sha256") == hashlib.sha256(Path(production).read_bytes()).hexdigest()):
+        check = render.get("conform_check")
+        if isinstance(check, dict) and not check.get("fully_verified"):
+            count = check.get("unverified_count")
+            what = f"{count} boundary check(s)" if isinstance(count, int) and count else "boundary checks"
+            return (f"The render receipt matches the production SHA-256, but the source-conform readback left {what} "
+                    "unverified: it does not establish that the clip boundaries are the planned pictures and sound. "
+                    "Review the export for director compliance.")
         return "The successful render receipt matches the production SHA-256. Review the export for director compliance."
     return "The render receipt does not establish a successful render of the checked production."
 

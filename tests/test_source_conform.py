@@ -468,6 +468,34 @@ class ExportReadback(unittest.TestCase):
                 self.assertFalse(report["ok"])
                 self.assertTrue(any(f"matches source picture {got}" in p for p in report["problems"]), report["problems"])
 
+    def test_grossly_wrong_pictures_fail_when_the_clip_is_a_plain_modelled_cut(self):
+        # intended 30..59: a window five pictures late, in another shot, ten pictures early. None of them resembles
+        # the intended picture or its two neighbours either side, and with nothing to blame it on that is a failure.
+        for label, start in (("five late", 35), ("another shot", 65), ("ten early", 20)):
+            with self.subTest(export=label):
+                export = make_export(self.work / f"wrong{start}.mp4", [(SOURCES["cfr30"], start, 30)])
+                report = self.verify(export)
+                self.assertFalse(report["ok"], report)
+                self.assertFalse(report["fully_verified"])
+                checks = report["clips"][0]["checks"]
+                self.assertEqual([c["status"] for c in checks], ["failed", "failed"])
+                self.assertTrue(any("resembles no source picture" in p for p in report["problems"]), report["problems"])
+
+    def test_a_black_export_fails_for_a_plain_clip_but_stays_unverified_under_a_declared_effect(self):
+        black = self.work / "black.mp4"
+        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i",
+                        "color=c=black:s=128x72:r=30:d=1", "-c:v", "libx264", "-g", "1", "-pix_fmt", "yuv420p",
+                        str(black)], check=True, capture_output=True)
+        report = self.verify(black)
+        self.assertFalse(report["ok"])
+        self.assertEqual([c["status"] for c in report["clips"][0]["checks"]], ["failed", "failed"])
+        graded = deepcopy(self.production)
+        graded["clips"][0]["grade"] = "warm"       # the readback cannot model it, so a poor match proves nothing
+        report = sc.verify_export(self.record, graded, ROOT[0], black)
+        self.assertFalse(report["fully_verified"])
+        self.assertEqual([c["status"] for c in report["clips"][0]["checks"]], ["unverified", "unverified"])
+        self.assertFalse([p for p in report["problems"] if "picture" in p], report["problems"])   # sound-less export
+
     def test_sound_shifted_beyond_the_stated_tolerance_fails_and_is_measured(self):
         export = make_export(self.work / "late.mp4", [(SOURCES["cfr30"], 30, 30)],
                              audio_source=(SOURCES["cfr30"], 1.0, 1.0), audio_delay=0.09)
@@ -542,13 +570,18 @@ class ReadbackThroughTheFit(unittest.TestCase):
         self.assertFalse(report["ok"])
         self.assertTrue(any("matches source picture 29, intended 30" in p for p in report["problems"]), report["problems"])
 
-    def test_a_grade_is_matched_and_a_reframe_the_model_does_not_know_is_unverified_not_failed(self):
+    def test_a_grade_is_matched_and_a_declared_reframe_is_unverified_while_an_undeclared_one_fails(self):
         graded = export_from(SOURCES["cfr30"], "eq=brightness=0.08:saturation=1.3", self.work / "graded.mp4")
         report = self.verify(self.production("cfr30.mp4"), graded)
         self.assertTrue(report["ok"], report["problems"])
         self.assertEqual(self.statuses(report), ["verified", "verified"])
         shrunk = export_from(SOURCES["cfr30"], "scale=64:36,pad=128:72:32:18", self.work / "shrunk.mp4")
+        # a reframe the production does not declare is a wrong picture, not an unknown one
         report = self.verify(self.production("cfr30.mp4"), shrunk)
+        self.assertFalse(report["ok"])
+        self.assertEqual(self.statuses(report), ["failed", "failed"])
+        # declared (a picture-in-picture or scale), the same export is only unverified
+        report = self.verify(self.production("cfr30.mp4", scale=0.5), shrunk)
         self.assertTrue(report["ok"], report["problems"])
         self.assertEqual(self.statuses(report), ["unverified", "unverified"])
         self.assertEqual(len(report["unverified"]), 2)
@@ -826,6 +859,30 @@ class BuildReadbackWiring(unittest.TestCase):
         self.assertFalse(check["fully_verified"])
         self.assertEqual(check["clips"][0]["pictures"], ["unverified", "unverified"])
         self.assertFalse(record["master"])
+        # the receipt note must not call a render with unverified boundaries simply successful
+        import intent
+        note = intent.render_receipt_note(str(self.work / "p.json"), next(self.artifacts.glob("*/*.result.json")))
+        self.assertIn("2 boundary check(s)", note)
+        self.assertIn("unverified", note)
+        self.assertNotIn("The successful render receipt", note)
+
+    def test_the_receipt_note_calls_only_a_fully_verified_conform_successful(self):
+        import intent
+        production = self.work / "note-production.json"
+        production.write_text("{}")
+        digest = hashlib.sha256(production.read_bytes()).hexdigest()
+
+        def note(check):
+            receipt = self.work / "note-receipt.json"
+            render = {"ok": True} if check is None else {"ok": True, "conform_check": check}
+            receipt.write_text(json.dumps({"production_sha256": digest, "render": render}))
+            return intent.render_receipt_note(str(production), receipt)
+
+        self.assertIn("The successful render receipt", note(None))
+        self.assertIn("The successful render receipt", note({"ok": True, "fully_verified": True,
+                                                              "unverified_count": 0}))
+        self.assertIn("3 boundary check(s)", note({"ok": True, "fully_verified": False, "unverified_count": 3}))
+        self.assertNotIn("The successful render receipt", note({"ok": True}))
 
 
 @unittest.skipUnless(HAVE_FFMPEG, "ffmpeg/ffprobe not installed")

@@ -480,17 +480,24 @@ def identify(signature, candidates):
     return nearest, scored[nearest], scored
 
 
-def check_picture(signature, source_path, source_table, index, *, window=2, geometry=None):
+def check_picture(signature, source_path, source_table, index, *, window=2, geometry=None, modelled=True):
     """Is `signature` the source picture `index`, and not one of its neighbours? Three outcomes, never a silent pass:
-    verified (the intended picture is clearly the nearest), failed (another picture matches within tolerance) and
-    unverified (nothing resembles it within tolerance, or a look-alike neighbour cannot be told apart)."""
+    verified (the intended picture is clearly the nearest), failed (another picture matches within tolerance, or,
+    when the picture is fully modelled, nothing in the source resembles it: the wrong material, black or a
+    different shot) and unverified (a look-alike neighbour cannot be told apart, or `modelled` is False because
+    the clip carries a transform, blend or effect the signature does not model, so a poor match proves nothing)."""
     low, high = max(0, index - window), min(len(source_table["ticks"]) - 1, index + window)
     pool = dict(zip(range(low, high + 1), signatures(source_path, source_table, low, high, geometry)))
     nearest, best, scored = identify(signature, pool)
     intended = scored[index]
     close = [key for key, value in scored.items() if key != nearest and value - best <= TIE_MARGIN]
     reason = None
-    if best > MATCH_TOLERANCE:
+    if best > MATCH_TOLERANCE and modelled:
+        status = "failed"
+        reason = (f"the export picture resembles no candidate source picture (nearest distance {best:.1f} against "
+                  f"a tolerance of {MATCH_TOLERANCE:g}) although the clip's picture is fully modelled: wrong "
+                  "material, a black frame or a different shot")
+    elif best > MATCH_TOLERANCE:
         status, reason = "unverified", ("the export picture resembles no candidate source picture within tolerance "
                                         "(grade, blend, overlay or reframing beyond the fit model)")
     elif nearest == index and not close:
@@ -832,8 +839,13 @@ def verify_export(record, production, sources, export, variant="default", audio_
                          inward_offset=slot if label == "first" else count - 1 - slot)
             item["checks"].append(found)
             if found["status"] == "failed":
-                problems.append(f"{cid}: export {label} picture (timeline frame {frame_no}) matches source picture "
-                                f"{found['nearest_index']}, intended {indices[slot]}")
+                if found["nearest_distance"] > MATCH_TOLERANCE:
+                    problems.append(f"{cid}: export {label} picture (timeline frame {frame_no}) resembles no source "
+                                    f"picture (nearest {found['nearest_index']} at distance "
+                                    f"{found['nearest_distance']}), intended {indices[slot]}")
+                else:
+                    problems.append(f"{cid}: export {label} picture (timeline frame {frame_no}) matches source "
+                                    f"picture {found['nearest_index']}, intended {indices[slot]}")
             elif found["status"] == "unverified":
                 unverified.append({"clip": cid, "what": f"{label} picture", "reason": found["reason"]})
         item["audio"] = audio_check(record["clips"][cid], row, source_table, export_table, export, source_path,
