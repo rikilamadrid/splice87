@@ -866,7 +866,8 @@ class BuildReadbackWiring(unittest.TestCase):
         with unittest.mock.patch.object(ib, "master_step", side_effect=AssertionError("mastered a bad export")):
             code, record, labels = self.build(self.leaked, "--master", "--destination", "youtube")
         self.assertEqual(code, 1)
-        self.assertEqual(record["status"], "failed")
+        self.assertEqual(record["outcome"], "failed")
+        self.assertEqual(record["status"], "implemented", "a failed render is capped in the status vocabulary")
         self.assertFalse(record["render"]["ok"])
         self.assertFalse(record["ok"])
         self.assertNotIn("master", labels)

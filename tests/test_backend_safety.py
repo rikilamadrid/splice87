@@ -604,7 +604,8 @@ class Build(unittest.TestCase):
                     {"ok": True, "artifacts": [str(folder / "timeline.kdenlive")], "media": "original"}))
             return {"exit_code": 0}, folder / f"{label}.receipt.json"
         argv = ["build", "--production", str(self.production), "--sources", str(self.src), "--project", str(self.project),
-                "--artifacts", str(self.out), "--backend", "kdenlive-mlt", "--melt", str(melt), *extra]
+                "--artifacts", str(self.out), "--backend", "kdenlive-mlt", "--melt", str(melt),
+                "--conform", "off", *extra]
         with mock.patch.object(S, "environment", lambda override=None: self.me), \
                 mock.patch.object(S, "REGISTER", self.register), mock.patch.object(S, "DATA", self.tmp), \
                 mock.patch.object(S, "OUTSTANDING", self.tmp / "outstanding.json"), \

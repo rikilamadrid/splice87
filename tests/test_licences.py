@@ -412,7 +412,7 @@ class BuildReceipts(unittest.TestCase):
         melt = self.tmp / "melt"
         melt.touch()
         argv = [verb, "--production", str(self.production), "--sources", str(self.src), "--backend", "kdenlive-mlt",
-                "--project", str(self.project), *extra]
+                "--project", str(self.project), "--conform", "off", *extra]     # conform has its own tests
         if verb == "build":
             argv += ["--artifacts", str(self.out), "--melt", str(melt)]
         with mock.patch.object(ib, "measured", self.measured), \

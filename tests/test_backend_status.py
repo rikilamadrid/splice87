@@ -342,7 +342,7 @@ class BuildEntrypointRecords(unittest.TestCase):
         (app / "server.js").touch()
         argv = ["build", "--production", str(self.production), "--sources", str(self.src), "--project",
                 str(self.project), "--artifacts", str(self.out), "--backend", backend, "--melt", str(melt),
-                "--fablecut-app", str(app), *extra]
+                "--fablecut-app", str(app), "--conform", "off", *extra]     # conform has its own tests (empty source files here)
         with mock.patch.object(ib, "measured", self.measured(stage_ok)), \
                 mock.patch.object(ib, "find_melt", return_value=str(melt)), \
                 mock.patch.object(ib, "melt_versions", return_value=("26.08.3", "7.43.0")), \
@@ -428,10 +428,45 @@ class BuildEntrypointRecords(unittest.TestCase):
         self.assertEqual((rc, rec["backend_choice"]["recorded_by"]), (0, "this build"))
         self.assertEqual(bp.read_choice(self.project)["backend"], "kdenlive-mlt")
 
+    def test_a_conform_refusal_or_failure_records_no_backend_choice(self):
+        """Source conform (#79) refuses before any folder exists, or fails after one does; neither may choose the
+        production's backend: only a successful stage records it."""
+        rc, _ = self.build("--conform", "auto", backend="fablecut")           # empty source: conform cannot read it
+        self.assertEqual(rc, 3)
+        self.assertEqual(list(self.out.iterdir()), [], "a conform refusal makes no folder")
+        self.assertFalse(self.choice_file().exists())
+        refused = {"refused": [{"key": "clip", "reason": "no", "alternatives": [], "evidence": {}}], "clips": {}}
+        with mock.patch.object(ib, "conform_plan", return_value=refused):
+            rc, _ = self.build("--conform", "auto", backend="fablecut")
+        self.assertEqual(rc, 3)
+        self.assertEqual(list(self.out.iterdir()), [])
+        self.assertFalse(self.choice_file().exists())
+        # a conform step that fails after the folder exists
+        base = self.measured()
+
+        def failing(cmd, backend, label, folder, **kw):
+            if label == "conform":
+                receipt, path = base(cmd, backend, label, folder, **kw)
+                receipt["exit_code"] = 1
+                return receipt, path
+            return base(cmd, backend, label, folder, **kw)
+        ok = {"refused": [], "clips": {}}
+        with mock.patch.object(ib, "conform_plan", return_value=ok), \
+                mock.patch.object(ib, "conform_summary", return_value={"needs_conform": True}), \
+                mock.patch.object(ib.source_conform, "export_tables"):
+            melt = self.tmp / "melt"
+            app = self.tmp / "fablecut-app"
+            argv = ["build", "--production", str(self.production), "--sources", str(self.src), "--project",
+                    str(self.project), "--artifacts", str(self.out), "--backend", "fablecut", "--fablecut-app", str(app),
+                    "--conform", "auto"]
+            with mock.patch.object(ib, "measured", failing), mock.patch.object(ib, "intent_refusals", return_value=([], [])):
+                self.assertEqual(ib.main(argv), 1)
+        self.assertFalse(self.choice_file().exists(), "a failed conform chose nothing")
+
     def test_check_accepts_the_renderer_only_with_render(self):
         self.build("--name", "editor", backend="fablecut")
         argv = ["check", "--production", str(self.production), "--sources", str(self.src), "--project",
-                str(self.project), "--backend", "kdenlive-mlt", "--json"]
+                str(self.project), "--backend", "kdenlive-mlt", "--conform", "off", "--json"]
         with mock.patch.object(ib, "intent_refusals", return_value=([], [])):
             self.assertEqual(ib.main(argv), 3)
             self.assertEqual(ib.main(argv + ["--render"]), 0)
