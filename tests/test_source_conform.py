@@ -655,7 +655,16 @@ def find_melt():
     return ib.find_melt()
 
 
-@unittest.skipUnless(HAVE_FFMPEG and find_melt(), "ffmpeg and a Kdenlive/MLT melt are required")
+def can_list_processes():
+    """The measured render step needs `ps`; a sandbox that refuses it leaves the render gate waiting for its timeout."""
+    try:
+        return subprocess.run(["ps", "-p", str(os.getpid())], capture_output=True, timeout=10).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+@unittest.skipUnless(HAVE_FFMPEG and find_melt() and can_list_processes(),
+                     "ffmpeg, a Kdenlive/MLT melt and a usable `ps` are required")
 class MltRoute(unittest.TestCase):
     """The real MLT render on the synthetic variable-rate source: the raw route leaks the neighbouring shot's picture and
     the verification catches it; the conformed route delivers exactly the intended pictures."""
