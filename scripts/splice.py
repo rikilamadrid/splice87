@@ -1267,7 +1267,7 @@ def dashboard(root):
                         for k, lb, d, n, _ in phases]),
             "handoff": ({"route": chain["ctx"].route, "backend": chain["ctx"].backend, "mode": chain["ctx"].mode,
                          "interrupted": chain["interrupted"], "versions": len(chain["ctx"].state.get("versions", [])),
-                         "style": chain["ctx"].state.get("style")} if chain else None),
+                         "style": chain["ctx"].state.get("style"), "mode_held": chain["ctx"].mode_held} if chain else None),
             "to_confirm": [p[1] for p in gaps],
             "tasks_running": tasks_running, "orchestration": orchestration, "exports": exports_of(root),
             "decisions": decisions_of(doc, chain), "requirements": requirements_of(doc),
@@ -1281,6 +1281,9 @@ def print_handoff(h):
     print(f"hand-off: {h['mode']} mode, {h['route'] or 'no editor chosen yet'}"
           + (f" ({h['backend']})" if h.get("backend") else "") + (f", {h['versions']} version(s) built" if h["versions"] else "")
           + (f", look: {h['style']['id']} ({h['style']['source']})" if h.get("style") else ""))
+    if h.get("mode_held"):
+        print(f"note: the brief now says {h['mode_held']}, but this production ran under {h['mode']} and keeps its approval "
+              f"points until the director records the lower mode: `splice.py approve brief --by NAME --basis \"their words\"`")
     for i in h.get("interrupted", []):
         print(f"interrupted: {i['id']} ({i['state']}" + (f"; {i['why']}" if i.get("why") else "") + ")")
 
