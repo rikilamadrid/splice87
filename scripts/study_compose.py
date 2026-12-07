@@ -9,7 +9,8 @@ Standard library + ffmpeg/ffprobe. The independent route's compositor for studie
 SPEC (seconds; paths relative to the spec file):
   {"name": "s1", "size": [1920, 1080], "fps": 30, "duration_s": 12.0,
    "video":    [{"id": "ice", "src": "ice.webm", "in_s": 2.0, "start_s": 4.2, "dur_s": 7.0, "fit": "cover",
-                 "focus": [0.5, 0.5], "zoom": [1.06, 1.0], "zoom_ease": "out", "fade_in_s": 0, "fade_out_s": 0.5}],
+                 "focus": [0.5, 0.5], "zoom": [1.06, 1.0], "zoom_ease": "out", "fade_in_s": 0, "fade_out_s": 0.5,
+                 "scrim": {"side": "bottom", "strength": 0.55, "from": 0.45}}],     scrim: a black gradient under type
    "overlays": [{"id": "map", "src": "map.mov", "start_s": 0, "in_s": 0, "dur_s": 6.2}],        alpha movies on top
    "audio":    [{"id": "amb", "role": "ambience", "src": "ice.webm", "in_s": 2.0, "start_s": 4.2, "dur_s": 7.0,
                  "gain_db": -6, "fade_in_s": 0.3, "fade_out_s": 0.6},
@@ -52,6 +53,7 @@ from audio_qa import parse_ebur128_summary  # noqa: E402
 
 SR = 48000
 ROLES = ("dialogue", "music", "ambience", "camera", "sfx")
+SCRIM_SIDES = {"bottom": ("Y", False), "top": ("Y", True), "left": ("X", True), "right": ("X", False)}
 EASE = {"linear": "{u}", "out": "(1-pow(1-({u}),3))", "in": "pow({u},3)", "inout": "(({u})*({u})*(3-2*({u})))"}
 
 
@@ -121,7 +123,12 @@ def plan(spec):
             raise Refused(f"video {v.get('id')}: {src} has no picture")
         item = {"id": v["id"], "src": src, "in_s": float(v.get("in_s", 0)), "start_s": float(v.get("start_s", 0)), "dur_s": float(v["dur_s"]),
                 "fit": v.get("fit", "cover"), "focus": v.get("focus", [0.5, 0.5]), "zoom": v.get("zoom"), "zoom_ease": v.get("zoom_ease", "out"),
-                "fade_in_s": float(v.get("fade_in_s", 0)), "fade_out_s": float(v.get("fade_out_s", 0)), "hard_cut": v.get("hard_cut", True)}
+                "fade_in_s": float(v.get("fade_in_s", 0)), "fade_out_s": float(v.get("fade_out_s", 0)), "hard_cut": v.get("hard_cut", True), "scrim": v.get("scrim")}
+        sc = item["scrim"]
+        if sc is not None:
+            if not isinstance(sc, dict) or sc.get("side", "bottom") not in SCRIM_SIDES or not (0 < float(sc.get("strength", 0.5)) <= 0.9) \
+                    or not (0 <= float(sc.get("from", 0.45)) < 1):
+                raise Refused(f"video {item['id']}: scrim is {{side: {'|'.join(SCRIM_SIDES)}, strength: 0-0.9, from: 0-1}}")
         if item["in_s"] < -1e-6 or item["in_s"] + item["dur_s"] > pr["duration"] + 0.034:
             raise Refused(f"video {item['id']}: source range {item['in_s']:g}-{item['in_s'] + item['dur_s']:g} s is outside {Path(src).name} "
                           f"({pr['duration']:.2f} s)")
@@ -236,6 +243,17 @@ def video_graph(p, inputs):
             z = f"({z0:.5f}+({z1 - z0:.5f})*{EASE[v['zoom_ease']].format(u=u)})"
             ch.append(f"scale=w='trunc(iw*{z}/2)*2':h='trunc(ih*{z}/2)*2':eval=frame:flags=bicubic")
         ch.append(f"crop={W}:{H}:x='(iw-{W})*{fx:.4f}':y='(ih-{H})*{fy:.4f}'")
+        if v.get("scrim"):
+            sc = v["scrim"]
+            st, a0 = float(sc.get("strength", 0.5)), float(sc.get("from", 0.45))
+            axis, flip = SCRIM_SIDES[sc.get("side", "bottom")]
+            u = {"Y": "Y/H", "X": "X/W"}[axis]
+            u = f"(1-{u})" if flip else u
+            parts.append(f"color=c=white:s=64x64:r={fps:g}:d={d:.4f},format=gray,geq=lum='255*{st:.3f}*pow(max(0,({u}-{a0:.3f})/{1 - a0:.3f}),1.6)',"
+                         f"scale={W}:{H}:flags=bicubic,format=gray[sm{n}]")
+            parts.append(f"color=c=black:s={W}x{H}:r={fps:g}:d={d:.4f},format=yuva420p[sb{n}]")
+            parts.append(f"[sb{n}][sm{n}]alphamerge[sa{n}]")
+            ch.append(f"__SCRIM{n}__")
         fades = []
         if v["fade_in_s"]:
             fades.append(f"fade=t=in:st=0:d={v['fade_in_s']:.3f}:alpha=1")
@@ -244,7 +262,12 @@ def video_graph(p, inputs):
         ch.append("format=yuva420p" if fades else "format=yuv420p")
         ch += fades
         ch.append(f"setpts=PTS+{v['start_s']:.4f}/TB")
-        parts.append(f"[{i}:v]{','.join(ch)}[v{n}]")
+        if v.get("scrim"):
+            k = ch.index(f"__SCRIM{n}__")
+            parts.append(f"[{i}:v]{','.join(ch[:k])},format=yuv420p[pre{n}]")
+            parts.append(f"[pre{n}][sa{n}]overlay=format=auto:eof_action=pass,{','.join(ch[k + 1:]) or 'null'}[v{n}]")
+        else:
+            parts.append(f"[{i}:v]{','.join(ch)}[v{n}]")
         out = f"c{n}"
         parts.append(f"[{last}][v{n}]overlay=eof_action=pass:repeatlast=0:enable='between(t,{v['start_s']:.4f},{v['start_s'] + d:.4f})':format=auto[{out}]")
         last = out
@@ -361,7 +384,7 @@ def render(spec_path, out, keep_stems=None, no_video=False):
     out.parent.mkdir(parents=True, exist_ok=True)
     commands = []
     record = {"tool": "study_compose.py", "name": p["name"], "size": p["size"], "fps": p["fps"], "duration_s": round(p["duration_s"], 4), "frames": p["frames"],
-              "video": [{k: v[k] for k in ("id", "src", "in_s", "start_s", "dur_s", "start_frame", "end_frame", "fit", "zoom", "source_fps")} for v in p["video"]],
+              "video": [{k: v[k] for k in ("id", "src", "in_s", "start_s", "dur_s", "start_frame", "end_frame", "fit", "zoom", "scrim", "source_fps")} for v in p["video"]],
               "overlays": [{k: o[k] for k in ("id", "src", "in_s", "start_s", "dur_s", "start_frame", "end_frame")} for o in p["overlays"]],
               "audio": [{k: a.get(k) for k in ("id", "role", "src", "in_s", "start_s", "dur_s", "gain_db", "fade_in_s", "fade_out_s", "start_frame", "end_frame",
                                                "anchor_s", "split_edit")} for a in p["audio"]],

@@ -3274,12 +3274,16 @@ def c_map_window(k, ct):
     return end
 
 
+HANDOFF_EASE = "bezier(0.45,0,0.35,1)"  # an iris that eases in and out; the style's `enter` curve front-loads it
+
+
 def map_handoff(k, ct, inner, window_kind, t_open, e_in_name="enter"):
     """The map hands the picture to footage of the place it has just shown: a window opens on the place's own marker,
     grows until it has taken the whole frame, and the map is gone (the movie ends fully transparent over the footage).
 
     content: `handoff`: true | {"anchor": place name or [lon, lat] (default: the last place), "grow_s": 1.5,
-    "start_radius": 0.05 (fraction of the frame height), "feather_px": 14 (soft edge of the hole)}. The window is a
+    "start_radius": 0.05 (fraction of the frame height), "feather_px": 14 (soft edge of the hole),
+    "ease": bezier(0.45,0,0.35,1)}. The window is a
     circle centred where the map shows the anchor (the camera is still, so the marker, the label and the hole agree),
     never at a fixed rect. The footage is the editor's: on the track below, the place's own footage from the frame the
     hole opens (a push-out from 1.06x suits it). Honest limit: the map is a frozen frame while the window grows."""
@@ -3314,7 +3318,9 @@ def map_handoff(k, ct, inner, window_kind, t_open, e_in_name="enter"):
     s0 = max(r0 / R, 0.001)
     t_end_grow = t_open + grow
     end = t_end_grow + 0.5
-    e_in = k.ez(e_in_name)
+    e_in = h.get("ease") or HANDOFF_EASE
+    if not isinstance(e_in, str) or not e_in.startswith(("bezier(", "in", "out", "linear")):
+        raise KitError(f"handoff ease {e_in!r} is not an easing name or bezier(x1,y1,x2,y2)")
     keys = [{"f": 0, "v": 0.001}, {"f": k.f(t_open), "v": 0.001}, {"f": k.f(t_open) + 1, "v": s0, "ease": "linear"},
             {"f": k.f(t_end_grow), "v": 1.0, "ease": e_in}]
     rect = [round(k.fx(ax - R), 5), round(k.fy(ay - R), 5), round(k.fx(2 * R), 5), round(k.fy(2 * R), 5)]
@@ -4042,7 +4048,7 @@ COMPONENTS = {
     "map_window": {"fn": c_map_window, "opaque": True, "job": "open a window in a map onto the footage below", "schema": {
         "map": "route_map content (places) or region_highlight content (regions)", "window?": "circle | rounded", "window_rect?": "[x, y, w, h] fractions",
         "open_at_s?": "after the map has revealed", "close_at_s?": "open + 4.5",
-        "handoff?": "true | {anchor?: place name or [lon, lat] (default the last place), grow_s?: 1.5, start_radius?: 0.05, feather_px?: 14}: instead of a window that closes again, "
+        "handoff?": "true | {anchor?: place name or [lon, lat] (default the last place), grow_s?: 1.5, start_radius?: 0.05, feather_px?: 14, ease?: bezier(0.45,0,0.35,1)}: instead of a window that closes again, "
                     "a circle opens on the anchor's own marker and grows until the frame is footage (the movie ends fully transparent)"}},
     "chapter": {"fn": c_chapter, "opaque": True, "job": "start a part of the film", "schema": {
         "title": "text", "number?": "1 or '01'", "sub?": "one line", "duration_s?": "6"}},

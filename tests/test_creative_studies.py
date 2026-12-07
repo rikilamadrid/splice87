@@ -207,6 +207,8 @@ class MapHandoff(unittest.TestCase):
         self.assertLess(self.alpha(mid, ax, ay), 15, "mid-growth: the footage shows at the marker")
         far = (3, 3) if ax > 160 else (316, 176)
         self.assertGreater(self.alpha(w["open_at_s"] + 0.1, *far), 240, "early in the growth the far corner is still map")
+        late = w["open_at_s"] + 0.7 * (w["full_at_s"] - w["open_at_s"])
+        self.assertGreater(self.alpha(late, *far), 200, "the iris eases: at 70 % of the time the far corner is still map")
         for pt in ((3, 3), (316, 3), (3, 176), (316, 176), (160, 90)):
             self.assertLess(self.alpha(w["full_at_s"] + 0.2, *pt), 15, f"after the handoff nothing of the map remains at {pt}")
 
@@ -216,7 +218,8 @@ class MapHandoff(unittest.TestCase):
 
     def test_a_place_that_is_not_in_the_map_or_a_too_fast_iris_is_refused(self):
         st = WORK["tmp"] / "hstyle.json"
-        for bad, text in (({"anchor": "Nowhere"}, "not one of the map's places"), ({"grow_s": 0.3}, "at least 0.6 s")):
+        for bad, text in (({"anchor": "Nowhere"}, "not one of the map's places"), ({"grow_s": 0.3}, "at least 0.6 s"),
+                          ({"ease": "wobble"}, "not an easing name")):
             c = WORK["tmp"] / "bad.json"
             c.write_text(json.dumps({"map": ROUTE, "handoff": bad}))
             with self.assertRaises(mk.KitError) as e:

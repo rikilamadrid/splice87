@@ -22,6 +22,8 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 - `audio_duck.py`: dialogue-driven ducking automation. It finds voice regions in a dialogue stem, builds a deterministic raised-cosine gain envelope (attack before the first syllable, hold, release), applies it and measures the depth actually achieved under each phrase and the unity outside the dips.
 - `study_compose.py`: an ffmpeg compositor for short studies (footage, kit overlays, J/L split edits in whole frames, role stems with dialogue ducking, mastering to a target with a true-peak ceiling), a cut-frame verifier on the decoded export and labelled contact sheets. Writes a record of every placement in frames.
 - Map treatments accept whitelisted options (`treatment_options`, `style --map-option`): highlight, border, glow, graticule and relief tuning, range-checked and recorded in the manifest.
+- `study_compose.py` video `scrim`: a black gradient under type on footage, whose strength and start are in the record.
+- `map_window` handoff `ease` (default an in-out bezier): the style's `enter` curve front-loaded the iris so it filled the frame in about half its declared time.
 - `commons_fetch.py adopt`: copies files from a fixture set after checking their sha256 against the fixture's own `PROVENANCE.json`, and carries the records over.
 - `commons_fetch.py`: fetches Wikimedia Commons media only after reading CC0 or public domain from the live file page, and records url, licence, author, sha256 and date in `PROVENANCE.json`.
 

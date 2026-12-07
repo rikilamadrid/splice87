@@ -150,5 +150,32 @@ class Render(unittest.TestCase):
         self.assertEqual(len(self.rec["output_sha256"]), 64)
 
 
+@needs_ffmpeg
+class Scrim(unittest.TestCase):
+    def luma(self, path, x, y):
+        raw = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", str(path), "-frames:v", "1", "-vf", f"format=gray,crop=1:1:{x}:{y}",
+                              "-f", "rawvideo", "-"], capture_output=True, check=True).stdout
+        return raw[0]
+
+    def test_a_bottom_scrim_darkens_the_lower_picture_and_leaves_the_top_alone(self):
+        d = W["dir"]
+        ff("-f", "lavfi", "-i", "color=c=white:s=320x180:r=30:d=2", "-c:v", "libx264", "-pix_fmt", "yuv420p", d / "white.mp4")
+        s = spec(duration_s=1.0, video=[{"id": "w", "src": str(d / "white.mp4"), "in_s": 0, "start_s": 0, "dur_s": 1.0,
+                                         "scrim": {"side": "bottom", "strength": 0.6, "from": 0.4}}])
+        out = d / "scrim" / "s.mp4"
+        sc.render(s, out)
+        top, mid, bottom = (self.luma(out, 160, y) for y in (5, 100, 175))
+        self.assertGreater(top, 225, "above the start of the gradient the picture is untouched")
+        self.assertLess(bottom, 140, "at the bottom edge a 0.6 scrim takes roughly 60 % of the light")
+        self.assertGreater(mid, bottom)
+
+    def test_a_scrim_with_an_unknown_side_or_too_strong_is_refused(self):
+        d = W["dir"]
+        for bad in ({"side": "middle"}, {"strength": 0.99}):
+            s = spec(video=[{"id": "r", "src": str(d / "red.mp4"), "in_s": 0, "start_s": 0, "dur_s": 2.0, "scrim": bad}])
+            with self.assertRaises(sc.Refused):
+                sc.plan(sc.load_spec(s))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)
