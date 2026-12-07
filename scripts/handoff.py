@@ -384,7 +384,7 @@ def ev_delivery(ctx):
     named = ctx.root / pkg.get("master", "")
     if not named.is_file() or sha_file(named) != v["sha256"]:
         return None, "the delivery package's master is not the current build's master", None
-    return "delivery.py check: ok, definitive, master is the current build", None, sha_text(v["sha256"] + sha_file(pkg_file))
+    return "delivery.py check: ok, definitive, master is the current build", None, sha_text(v["sha256"] + package_digest(ctx.root))
 
 
 def archive_record(ctx):
@@ -424,6 +424,55 @@ EVIDENCE = {"preflight": ev_preflight, "discovery": ev_discovery, "direction": e
 
 # ---------------------------------------------------------------- approvals (the director's recorded word)
 
+def package_files(root):
+    """{relative path: sha256} of exports/delivery.json and every file it names (exports, QA records, thumbnails and
+    their sidecars, metadata, review record, editable project, the master), so an approval covers what ships."""
+    root = Path(root).resolve()
+    d = root / "exports" / "delivery.json"
+    if not d.is_file():
+        return None
+    files = {"exports/delivery.json": sha_file(d)}
+    pkg = jload(d, {})
+
+    def add(path):
+        try:
+            path = path.resolve()
+            relp = path.relative_to(root).as_posix()
+        except (OSError, ValueError):
+            return
+        if path.is_file():
+            files[relp] = sha_file(path)
+            side = path.with_name(path.name + ".json")             # a thumbnail's safe-area sidecar
+            if side.is_file():
+                files[side.relative_to(root).as_posix()] = sha_file(side)
+        elif path.is_dir():
+            for f in sorted(path.rglob("*")):
+                if f.is_file() and not f.is_symlink():
+                    files[f.relative_to(root).as_posix()] = sha_file(f)
+
+    def walk(node):
+        if isinstance(node, dict):
+            for v in node.values():
+                walk(v)
+        elif isinstance(node, list):
+            for v in node:
+                walk(v)
+        elif isinstance(node, str) and node and len(node) < 400 and "\n" not in node:
+            for base in (root, root / "exports"):
+                cand = Path(node) if os.path.isabs(node) else base / node
+                if cand.exists():
+                    add(cand)
+                    break
+
+    walk(pkg)
+    return files
+
+
+def package_digest(root):
+    files = package_files(root)
+    return sha_text(json.dumps(files, sort_keys=True)) if files else None
+
+
 def subject_of(ctx, point):
     """(digest, what) of the artifact an approval covers, or (None, why) when there is nothing to approve yet."""
     root = ctx.root
@@ -442,14 +491,14 @@ def subject_of(ctx, point):
         mv, p = master_ok(ctx)
         return (mv["sha256"], f"the master {mv['master']}") if p else (None, "there is no built master yet")
     if point == "platform-versions":
-        d = root / "exports" / "delivery.json"
-        return (sha_file(d), "exports/delivery.json") if d.is_file() else (None, "there is no delivery package yet")
+        pkg = package_digest(root)
+        return (pkg, "exports/delivery.json and every file it names") if pkg else (None, "there is no delivery package yet")
     if point == "final":
         mv, p = master_ok(ctx)
-        d = root / "exports" / "delivery.json"
-        if not (p and d.is_file()):
+        pkg = package_digest(root)
+        if not (p and pkg):
             return None, "there is no delivered master yet"
-        return sha_text(mv["sha256"] + sha_file(d)), f"the master {mv['master']} and its delivery package"
+        return sha_text(mv["sha256"] + pkg), f"the master {mv['master']} and every file of its delivery package"
     return None, f"unknown approval point {point!r}"
 
 

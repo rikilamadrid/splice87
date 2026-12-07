@@ -390,6 +390,13 @@ class Lifecycle(unittest.TestCase):
         self.assertFalse(phases["archive"]["evidence"])
         self.sx(s3, "run", "--archive-to", str(self.archive), "--dry-run")
         self.sx(s3, "approve", "final", "--by", "Test Director", "--basis", "synthetic: this is the final film")
+        credits = self.proj / "exports" / "publication" / "credits.md"          # an asset rewritten after the approval
+        keep = credits.read_bytes()
+        credits.write_bytes(keep + b"\nRewritten after the approval.\n")
+        out = self.sx(s3, "run")
+        self.assertIn("approval of the final film", out)
+        self.assertIn("changed since it was approved", self.sx(s3, "status"))
+        credits.write_bytes(keep)
 
         # 12. archive: a disposable, local-only final-products archive, re-hashed against its manifest
         out = self.sx(s3, "run")
