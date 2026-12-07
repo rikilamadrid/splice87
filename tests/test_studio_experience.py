@@ -75,7 +75,7 @@ class Base(unittest.TestCase):
 class Routing(Base):
     def test_every_verb_routes_to_a_handler_or_an_honest_fallback(self):
         for verb, (_, plain, route) in splice.VERBS.items():
-            out = self.run_splice(verb, "--help", project=False) if verb in {"checkpoint", "recover"} else self.run_splice(verb)
+            out = self.run_splice(verb, "--help", project=False) if verb in {"checkpoint", "recover", "approve", "revise"} else self.run_splice(verb)
             if route is None:
                 self.assertNotIn("is not automated", out, verb)
             else:
@@ -83,7 +83,8 @@ class Routing(Base):
                 self.assertIn(plain, out, verb)
                 self.assertIn("scripts/", out, verb)
         self.assertEqual(set(splice.VERBS), {"start", "resume", "status", "import", "inspire", "edit", "review",
-                                             "export", "archive", "doctor", "update", "help", "checkpoint", "recover"})
+                                             "export", "archive", "doctor", "update", "help", "checkpoint", "recover", "run", "approve",
+                                             "revise"})
         for route in (r for _, _, r in splice.VERBS.values() if r):
             for item in route:
                 if item.startswith("python3 scripts/"):

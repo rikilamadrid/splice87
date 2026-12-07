@@ -16,6 +16,12 @@ web_render.py and creative_styles.py, which it calls read-only. See references/s
   splice.py status [--project ROOT] [--json]     production, phase, done work, exports, open decisions, blockers,
                                                  resources and ONE next action
   splice.py resume [--project ROOT] [--json]     what is skipped because it is done, and the next step
+  splice.py run [--backend fablecut|kdenlive-mlt] [--style ID] [--archive-to DIR] [--dry-run] [--max-phases N] [--project ROOT]
+                                                 the hand-off: the brief drives preflight, discovery, creative direction, plan,
+                                                 build, review, revision, export QA, delivery and archive (handoff.py); stops
+                                                 at the mode's approval points, a person's step or a blocker
+  splice.py approve POINT --by NAME --basis "their words" [--project ROOT]   record an approval, bound to its artifact
+  splice.py revise --none|--note TEXT --by NAME --basis "their words" [--project ROOT]   the director's decision on the master
   splice.py inspire [--project ROOT]             a reasoned style menu from the brief (creative_styles suggest)
   splice.py update                               install currency and the update command (never runs it)
   splice.py import|edit|review|export|archive    not automated here: prints the plain-language request and the
@@ -51,6 +57,7 @@ HERE = Path(__file__).resolve().parent
 SKILL = HERE.parent
 sys.path.insert(0, str(HERE))
 from splice_home import data_home  # noqa: E402
+import handoff  # noqa: E402
 
 SCHEMA, KIND = 1, "splice87/production-brief"
 MARKER = "studio-experience.json"
@@ -216,6 +223,9 @@ VERBS = {
     "start": ("start a new film, or continue its brief", "Start a new film", None),
     "resume": ("continue where the production stopped", "Resume", None),
     "status": ("where are we, and what comes next", "Where are we?", None),
+    "run": ("hand the brief to the studio: run the next phases until an approval", "Make the film from my brief", None),
+    "approve": ("record the director's approval at an approval point", "I approve the creative direction", None),
+    "revise": ("record the director's decision or notes on the current cut", "No more changes / change this", None),
     "recover": ("inspect or recover production ownership", "Recover an interrupted production", None),
     "checkpoint": ("save or recover a private session checkpoint", "Resume a harness checkpoint", None),
     "doctor": ("check this machine: apps, tools, storage", "Check my setup", None),
@@ -240,7 +250,8 @@ VERBS = {
                 py("verify_export.py") + " (every export measured)",
                 "references/delivery-qa.md and references/publication.md"]),
     "archive": ("approve, archive and free space", "This is the final cut; archive it",
-                [py("lifecycle.py", "show", "--project ROOT"), py("cleanup.py", "archive-products"),
+                [py("splice.py", "run", "--project ROOT", "--archive-to DIR") + " (the hand-off archives an approved delivery)",
+                 py("lifecycle.py", "show", "--project ROOT"), py("cleanup.py", "archive-products"),
                  py("vault.py") + " (the Film Vault)", "references/lifecycle.md and references/cleanup.md"]),
 }
 
@@ -1063,6 +1074,16 @@ def open_decisions(doc):
     return out
 
 
+def decisions_of(doc, chain):
+    """open_decisions, minus the look once the hand-off has the director's recorded approval of the creative direction."""
+    out = open_decisions(doc) if doc else []
+    if chain:
+        direction = next((r for r in chain["phases"] if r["key"] == "direction"), None)
+        if direction and direction["done"]:
+            out = [x for x in out if not x.startswith("choose a look")]
+    return out
+
+
 def native_retention_of(root):
     """The last native sequence retention run (native_retention.py: report or apply), read from its record; never runs one."""
     try:
@@ -1082,19 +1103,28 @@ def native_retention_of(root):
     return out
 
 
+def files_retention_of(root):
+    """The last file-retention checkpoint of the independent route (handoff.retention_checkpoint), from its record."""
+    rec = handoff.jload(Path(root) / ".film-editor" / "retention" / "files-last.json")
+    return rec if isinstance(rec, dict) else None
+
+
 def retention_of(root):
     """Superseded editions the existing retention plan (storage_plan.py retention, latest validated + one rollback per
     format) would release, plus the last native sequence run (native_retention.py). Read-only dry run. Never raises."""
     native = native_retention_of(root)
+    files = files_retention_of(root)
     try:
         import storage_plan
         rep = storage_plan.retention_report(root)
     except Exception as e:                              # noqa: BLE001  status must never fail on retention
-        return {"available": False, "note": f"retention not evaluated ({type(e).__name__})", "native": native}
+        return {"available": False, "note": f"retention not evaluated ({type(e).__name__})", "native": native,
+                "files_last": files}
     cands = rep.get("candidates") or []
     return {"available": True, "candidates": len(cands), "bytes": sum(int(c.get("bytes") or 0) for c in cands),
             "blockers": list(rep.get("dependency_blockers") or []),
-            "command": f"python3 scripts/storage_plan.py retention {root} --report", "native": native}
+            "command": f"python3 scripts/storage_plan.py retention {root} --report", "native": native,
+            "files_last": files}
 
 
 def leases_of(root):
@@ -1138,8 +1168,8 @@ def orchestration_of(root):
     tasks = (session.load(session.tasks_path(root), {}) or {}).get("tasks", {})
     rows = []
     for phase, task in tasks.items():
-        if task.get("status") == "done" or not task.get("phase"):
-            continue
+        if task.get("status") == "done" or not task.get("phase") or phase.startswith(handoff.LEDGER_PREFIX):
+            continue                                    # the hand-off's own phases are shown as the chain, not as a run
         path = orchestration.plan_file_default(root, phase)
         if not path.is_file():
             continue
@@ -1190,10 +1220,13 @@ def dashboard(root):
     except BriefUnreadable as e:
         doc = None
         blockers.insert(0, f"brief unreadable: {e}; fix it or move it aside (start keeps a copy and never overwrites it)")
+    chain = handoff.snapshot(root, doc) if (doc and handoff.active(root)) else None
     phases = phase_state(root, doc)
     pending = next((p for p in phases if not p[2]), None)
     last_done = max((i for i, p in enumerate(phases) if p[2]), default=-1)
     gaps = [p for p in phases[:last_done] if not p[2]]
+    if chain:                                       # a production handed to `splice.py run`: its chain is the picture
+        phases, pending, gaps = [], None, []
     if res["blocks"]:
         blockers.append(f"storage is {res['tier']}: {res['advice']}")
     leases = leases_of(root)
@@ -1205,6 +1238,8 @@ def dashboard(root):
         nxt = f"begin the brief: splice.py start --project {root}"
     elif next_question(doc):
         nxt = f"answer the next brief question: splice.py start --project {root}"
+    elif chain:
+        nxt = handoff.next_action(chain, root)
     elif pending:
         nxt = (f"confirm {pending[1].lower()} (no evidence yet, although later work exists): " if pending in gaps
                else "") + pending[4]
@@ -1220,19 +1255,34 @@ def dashboard(root):
     except Exception:                                        # noqa: BLE001
         pass
     orchestration = orchestration_of(root)
-    if not blockers and not lease_next:
+    if not blockers and not lease_next and not chain:
         ready_inline = next((row for row in orchestration if row.get("productive_inline") or row.get("inline_fallback")), None)
         if ready_inline:
             nxt = ready_inline["action"]
     return {"production": root.name, "root": str(root), "mode": (doc or {}).get("mode"),
             "lifecycle": lifecycle_of(root), "stage": current_stage(root),
-            "phases": [{"key": k, "label": lb, "done": bool(d), "evidence": d, "note": n}
-                       for k, lb, d, n, _ in phases],
+            "phases": ([{k: row[k] for k in ("key", "label", "done", "evidence", "note", "awaiting")}
+                        for row in chain["phases"]] if chain else
+                       [{"key": k, "label": lb, "done": bool(d), "evidence": d, "note": n}
+                        for k, lb, d, n, _ in phases]),
+            "handoff": ({"route": chain["ctx"].route, "backend": chain["ctx"].backend, "mode": chain["ctx"].mode,
+                         "interrupted": chain["interrupted"], "versions": len(chain["ctx"].state.get("versions", [])),
+                         "style": chain["ctx"].state.get("style")} if chain else None),
             "to_confirm": [p[1] for p in gaps],
             "tasks_running": tasks_running, "orchestration": orchestration, "exports": exports_of(root),
-            "decisions": open_decisions(doc) if doc else [], "requirements": requirements_of(doc),
+            "decisions": decisions_of(doc, chain), "requirements": requirements_of(doc),
             "resources": res, "retention": retention_of(root),
             "leases": leases, "lease_notes": lease_notes, "blockers": blockers, "backend": backend, "next": nxt}
+
+
+def print_handoff(h):
+    if not h:
+        return
+    print(f"hand-off: {h['mode']} mode, {h['route'] or 'no editor chosen yet'}"
+          + (f" ({h['backend']})" if h.get("backend") else "") + (f", {h['versions']} version(s) built" if h["versions"] else "")
+          + (f", look: {h['style']['id']} ({h['style']['source']})" if h.get("style") else ""))
+    for i in h.get("interrupted", []):
+        print(f"interrupted: {i['id']} ({i['state']}" + (f"; {i['why']}" if i.get("why") else "") + ")")
 
 
 def print_requirements(reqs):
@@ -1259,6 +1309,7 @@ def cmd_status(a):
     if d["tasks_running"]:
         print("in progress: " + ", ".join(d["tasks_running"]))
     print_orchestration(d.get("orchestration", []))
+    print_handoff(d.get("handoff"))
     print("review exports: " + (", ".join(d["exports"]) or "none yet"))
     print("open decisions: " + ("; ".join(d["decisions"]) or "none"))
     print_requirements(d.get("requirements", []))
@@ -1272,8 +1323,22 @@ def cmd_status(a):
         print(f"retention: {ret['candidates']} superseded edition(s), {ret['bytes'] / 1e9:.1f} GB, beyond the latest "
               f"validated version and one rollback per format (dry run: {ret['command']}; applied with the director's "
               "approval or at a validated checkpoint in autopilot)")
+    elif ret.get("blockers") and ret.get("files_last") and all("no Premiere project" in b for b in ret["blockers"]):
+        print("retention: the Premiere-reference check does not apply to an independent-route production; "
+              "the file retention checkpoint below is its record")
     elif ret.get("blockers"):
         print("retention: kept everything (" + "; ".join(ret["blockers"][:2]) + ")")
+    elif ret.get("available"):
+        print("retention: no superseded edition beyond the latest validated version and one rollback per format")
+    elif ret.get("note"):
+        print(f"retention: {ret['note']}")
+    fl = ret.get("files_last")
+    if fl:
+        print(f"file retention (last checkpoint: {fl.get('trigger')} v{fl.get('version', '?')}, {fl.get('at')}, "
+              f"{fl.get('mode')}): {fl.get('candidates', 0)} candidate(s), {fl.get('held', 0)} held"
+              + (f"; kept everything: {fl['refused']}" if fl.get("refused")
+                 else f"; kept everything: {fl['blockers'][0]}" if fl.get("blockers") and not fl.get("held") else "")
+              + ("; restore with retention.py restore" if fl.get("held") else ""))
     for n in d.get("lease_notes", []):
         print(f"note: {n}")
     nat = ret.get("native")
@@ -1311,11 +1376,17 @@ def cmd_resume(a):
         print("Already done, not repeated:")
         for p in done:
             print(f"  - {p['label']} ({p['evidence']})")
+    waiting = [p for p in d["phases"] if p.get("evidence") and not p["done"] and p.get("awaiting")]
+    if waiting:
+        print("Done and waiting for the director (not repeated):")
+        for p in waiting:
+            print(f"  - {p['label']} ({p['evidence']}): approve {', '.join(a['label'] for a in p['awaiting'])}")
     if d["to_confirm"]:
         print("To confirm (no evidence yet, although later work exists; not assumed done):")
         for g in d["to_confirm"]:
             print(f"  - {g}")
     print_orchestration(d.get("orchestration", []))
+    print_handoff(d.get("handoff"))
     print_requirements(d.get("requirements", []))
     for p in d["phases"]:
         if p["note"]:
@@ -1325,6 +1396,51 @@ def cmd_resume(a):
     for b in d["blockers"]:
         print(f"BLOCKED: {b}")
     print(f"Next: {d['next']}")
+    return 0
+
+
+
+# ---------------------------------------------------------------- hand-off: run, approve, revise
+
+def cmd_run(a):
+    """Advance the production through the chain (handoff.py) until an approval, a person's step, a blocker or the end."""
+    root = root_of(a)
+    if load_or_refuse(root) is None:
+        raise SystemExit(f"no brief in {root}/editing: `splice.py start --project {root}` begins one; the brief drives the chain")
+    rep = handoff.run(root, a, dry_run=a.dry_run, max_phases=a.max_phases)
+    if a.json:
+        print(json.dumps(rep, indent=1))
+        return 0 if rep["stopped"] not in ("blocked",) else 1
+    for st in rep["steps"]:
+        print(f"{st['phase']}: {st['did']}" + (f" [{st['evidence']}]" if st.get("evidence") else "")
+              + (" (resumed from the ledger)" if st.get("resumed") else ""))
+    if rep.get("message"):
+        print(f"{'BLOCKED' if rep['stopped'] == 'blocked' else 'stopped'}: {rep['message']}")
+    print(f"Next: {rep['next']}")
+    return 1 if rep["stopped"] == "blocked" else 0
+
+
+def cmd_approve(a):
+    root = root_of(a)
+    if load_or_refuse(root) is None:
+        raise SystemExit(f"no brief in {root}/editing yet")
+    rec = handoff.record_approval(root, a.point, a.by, a.basis)
+    print(f"recorded: {rec['label']} approved by {rec['by']} on {rec['at']} (covers {rec['subject']}); "
+          "a record of the director's word, not proof of who said it. It lapses if that artifact changes.")
+    print(f"Next: splice.py run --project {root}")
+    return 0
+
+
+def cmd_revise(a):
+    root = root_of(a)
+    if load_or_refuse(root) is None:
+        raise SystemExit(f"no brief in {root}/editing yet")
+    e = handoff.revise(root, a.none, a.note, a.by, a.basis, a.kind)
+    print(f"recorded round {e['round']} on v{e['version']:02d}: "
+          + ("the director wants nothing more changed" if e["outcome"] == "none-requested"
+             else f"changes requested ({e['note']})"))
+    print("Next: " + (f"splice.py run --project {root}" if e["outcome"] == "none-requested" else
+                      f"apply the notes to editing/production.json (the requirements ledger holds them), then splice.py run --project {root}"))
     return 0
 
 
@@ -1355,6 +1471,22 @@ def main(argv=None):
             p.add_argument("value", nargs="+", help="the answer; put -- before an answer that starts with '-'")
         else:
             p.add_argument("--force", action="store_true", help="replace the director's own answer with the default")
+    r = sub.add_parser("run")
+    r.add_argument("--backend", help="the editor to record for this production: fablecut or kdenlive-mlt (never chosen silently)")
+    r.add_argument("--style", help="a style id from the style library (creative_styles.py list) instead of the proposal")
+    r.add_argument("--archive-to", help="a local folder, outside the production, for the final-products archive")
+    r.add_argument("--dry-run", action="store_true", help="say what runs next and write nothing")
+    r.add_argument("--max-phases", type=int, help="run at most this many phases")
+    ap_ = sub.add_parser("approve")
+    ap_.add_argument("point", help="one of: " + ", ".join(handoff.POINT_IDS))
+    ap_.add_argument("--by", required=True, help="who approved (the director)")
+    ap_.add_argument("--basis", required=True, help="the director's words")
+    rv = sub.add_parser("revise")
+    rv.add_argument("--none", action="store_true", help="the director wants nothing more changed in the current cut")
+    rv.add_argument("--note", help="what the director wants changed (recorded in the requirements ledger)")
+    rv.add_argument("--kind", default="other", help="the note's kind in the requirements ledger (intent.py kinds)")
+    rv.add_argument("--by", required=True)
+    rv.add_argument("--basis", required=True)
     b = sub.add_parser("brief")
     b.add_argument("action", choices=["show"])
     for name in ("status", "resume", "inspire", "update"):
@@ -1377,8 +1509,11 @@ def main(argv=None):
         return cmd_fallback(a)
     return {"help": cmd_help, "doctor": cmd_doctor, "start": cmd_start, "answer": cmd_answer,
             "skip": lambda x: cmd_answer(x, skip=True), "brief": cmd_brief, "status": cmd_status,
-            "resume": cmd_resume, "inspire": cmd_inspire, "update": cmd_update}[a.verb](a)
+            "resume": cmd_resume, "inspire": cmd_inspire, "update": cmd_update, "run": cmd_run, "approve": cmd_approve,
+            "revise": cmd_revise}[a.verb](a)
 
+
+handoff.bind(sys.modules[__name__])
 
 if __name__ == "__main__":
     sys.exit(main())
