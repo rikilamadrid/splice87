@@ -147,5 +147,106 @@ class EndToEnd(unittest.TestCase):
         self.assertGreater(info["floor_db"], -100.0)
 
 
+@needs_ffmpeg
+class Review(unittest.TestCase):
+    """Regressions found in review: truncation, an un-ducked pass, the padded floor, the lead ramp, held pauses."""
+
+    def dur(self, p):
+        return ad.probe_duration(p)
+
+    def test_apply_keeps_the_whole_stem_when_the_envelope_is_shorter(self):
+        regions, _ = ad.find_regions(W["dia"])
+        env, _ = ad.build_envelope(regions, 6.0, depth_db=9.0)            # the stem is 12 s; the envelope only 6 s
+        envp, out = W["dir"] / "short-env.wav", W["dir"] / "short.ducked.wav"
+        ad.write_envelope_wav(envp, env)
+        ad.apply_envelope(W["mus"], envp, out)
+        self.assertAlmostEqual(self.dur(out), DUR, delta=0.01, msg="amultiply alone would end the stem at 6 s")
+        tail = ad.window_levels(out, 8.0, 11.0, 1.0)
+        ref = ad.window_levels(W["mus"], 8.0, 11.0, 1.0)
+        for (t, a), (_, b) in zip(tail, ref):
+            self.assertAlmostEqual(a, b, delta=0.05, msg=f"unity after the envelope ends (t={t})")
+
+    def test_apply_refuses_a_short_envelope_it_cannot_continue_at_unity(self):
+        odd = W["dir"] / "env.flac"
+        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono", "-t", "3", str(odd)], check=True)
+        with self.assertRaises(ad.DuckError):
+            ad.apply_envelope(W["mus"], odd, W["dir"] / "x.wav")
+
+    def test_apply_does_not_clip_a_hot_stem(self):
+        loud = W["dir"] / "loud.wav"
+        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", str(W["mus"]), "-af", "volume=12dB", "-c:a", "pcm_f32le", "-t", "3", str(loud)], check=True)
+        env = array_unity(3.0)
+        envp, out = W["dir"] / "unity.wav", W["dir"] / "loud.out.wav"
+        ad.write_envelope_wav(envp, env)
+        ad.apply_envelope(loud, envp, out)
+        peak = subprocess.run(["ffmpeg", "-nostdin", "-hide_banner", "-i", str(out), "-af", "astats=measure_overall=Peak_level", "-f", "null", "-"],
+                              capture_output=True, text=True).stderr
+        self.assertIn("Peak level dB: ", peak)
+        level = float(peak.split("Peak level dB: ")[-1].split()[0])
+        self.assertGreater(level, 0.0, "the hot sum stays above full scale in float instead of being clipped to s16")
+
+    def test_an_unducked_stem_is_never_a_pass(self):
+        regions, _ = ad.find_regions(W["dia"])
+        res = ad.measure_depth(regions, W["mus"], W["mus"])           # "after" is the untouched stem: depth 0 dB everywhere
+        problems = ad.verdict(res, requested_db=10.0)
+        self.assertEqual(len(problems), 3)
+        self.assertTrue(all("not ducked" in p for p in problems))
+        self.assertTrue(ad.verdict(res))                                # also without a requested depth: previously []
+
+    def test_a_region_shallower_than_the_requested_depth_is_flagged_even_if_all_agree(self):
+        res = {"regions": [{"t0": 0, "t1": 1, "depth_db": 6.0}, {"t0": 2, "t1": 3, "depth_db": 6.0}], "outside": [],
+               "depth_db": {"min": 6.0, "max": 6.0, "mean": 6.0}}
+        self.assertEqual(ad.verdict(res), [], "without a request there is nothing to compare with")
+        self.assertEqual(len(ad.verdict(res, requested_db=12.0)), 2)
+        self.assertEqual(ad.verdict(res, requested_db=6.5), [])
+
+    def test_clean_speech_padded_with_digital_silence_yields_no_regions_and_a_warning(self):
+        clean = gen("clean.wav", "0.3*sin(2*PI*220*t)*between(t,1,3)", 6.0)
+        regions, info = ad.find_regions(clean)
+        self.assertEqual(regions, [])
+        self.assertIn("no noise floor", info["warning"])
+        regions, info = ad.find_regions(clean, floor_db=-60.0)           # the caller knows the floor: speech is found
+        self.assertEqual(len(regions), 1)
+        self.assertAlmostEqual(regions[0][0], 1.0, delta=0.05)
+        self.assertEqual(ad.main(["envelope", str(clean), "--out", str(W["dir"] / "none.wav")]), 2, "no voice: no envelope")
+        self.assertEqual(ad.main(["envelope", str(clean), "--out", str(W["dir"] / "some.wav"), "--floor-db", "-60"]), 0)
+
+    def test_pure_digital_silence_is_reported_not_guessed(self):
+        sil = gen("sil.wav", "0", 3.0)
+        regions, info = ad.find_regions(sil)
+        self.assertEqual(regions, [])
+        self.assertIn("digital silence", info["warning"])
+
+    def test_the_lead_ramp_is_not_measured_as_outside_the_dips(self):
+        regions = [[4.0, 5.0]]
+        lead = 1.0
+        env, dips = ad.build_envelope(regions, DUR, depth_db=9.0, attack_s=0.2, release_s=0.4, hold_s=0.2, lead_s=lead)
+        envp, out = W["dir"] / "lead-env.wav", W["dir"] / "lead.ducked.wav"
+        ad.write_envelope_wav(envp, env)
+        ad.apply_envelope(W["mus"], envp, out)
+        ramps = {"attack_s": 0.2, "release_s": 0.4, "hold_s": 0.2, "lead_s": lead}
+        res = ad.measure_depth(regions, W["mus"], out, ramps)
+        for o in res["outside"]:
+            self.assertAlmostEqual(o["change_db"], 0.0, delta=0.05, msg=f"{o} sits in the lead ramp")
+        self.assertTrue(all(o["t1"] <= 4.0 - lead - 0.2 + 1e-6 or o["t0"] >= 5.0 + 0.2 + 0.4 - 1e-6 for o in res["outside"]),
+                        "outside spans end before the lead ramp begins")
+
+    def test_hold_through_keeps_the_duck_down_in_a_short_pause(self):
+        regions = [[1.0, 3.0], [4.0, 6.0]]                              # a 1.0 s pause
+        env_open, _ = ad.build_envelope(regions, 8.0, depth_db=10.0, attack_s=0.1, release_s=0.3, hold_s=0.1)
+        env_held, dips = ad.build_envelope(regions, 8.0, depth_db=10.0, attack_s=0.1, release_s=0.3, hold_s=0.1, hold_through_s=1.5)
+        mid = int(3.55 * ad.SR)
+        self.assertEqual(env_open[mid], 32767, "by default the bed returns to unity in the pause")
+        self.assertLess(env_held[mid], 32767 * 10 ** (-9.5 / 20), "held through: still down about 10 dB mid-pause")
+        self.assertEqual(len(dips), 1)
+        _, dips_long = ad.build_envelope([[1.0, 3.0], [5.0, 7.0]], 9.0, hold_through_s=1.5)
+        self.assertEqual(len(dips_long), 2, "a pause longer than hold_through is not held")
+
+
+def array_unity(seconds):
+    import array
+    return array.array("h", [32767]) * int(seconds * ad.SR)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)
