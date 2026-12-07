@@ -39,6 +39,15 @@ KINDS = ("application", "engine", "tool", "library", "data", "font", "style", "m
          "user-media")
 DISTRIBUTION = ("bundled", "not-bundled", "downloaded-on-demand", "generated", "user-supplied", "user-supplied checkout")
 UNVERIFIED = "unverified"
+# What may ship inside the skill. A `bundled` entry needs a known licence (verified or documented) whose SPDX
+# identifiers are all on this list: permissive licences, the SIL Open Font License for fonts, CC0, public domain, and
+# CC-BY (which also needs its attribution recorded). Copyleft, proprietary, non-commercial and unknown licences are
+# not distributable with the skill; such tools stay `not-bundled` (the user installs them).
+REDISTRIBUTABLE_SPDX = {"MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "0BSD", "Zlib", "BSL-1.0",
+                        "Unlicense", "OFL-1.1", "CC0-1.0", "public-domain", "CC-BY-2.0", "CC-BY-3.0", "CC-BY-4.0"}
+ATTRIBUTION_REQUIRED = re.compile(r"CC-BY-")
+NOT_REDISTRIBUTABLE = re.compile(r"(?<![A-Za-z])L?A?GPL|proprietary|commercial|non-?commercial|\bNC\b|\bND\b|"
+                                 r"freeware|unverified|all rights reserved", re.IGNORECASE)
 # Anything with one of these extensions that ships with the skill is an asset and needs an entry, wherever it is.
 ASSET_SUFFIXES = {".ttf", ".otf", ".woff", ".woff2", ".eot", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".ico",
                   ".icns", ".tif", ".tiff", ".heic", ".mp3", ".wav", ".aif", ".aiff", ".m4a", ".flac", ".ogg", ".mp4",
@@ -130,9 +139,36 @@ def entry_problems(e):
         probs.append(f"{where}: licence_status {status} contradicts a licence of '{UNVERIFIED}'")
     if e.get("kind") == "font" and e.get("distribution") == "bundled" and not e.get("licence_files"):
         probs.append(f"{where}: a bundled font keeps its licence file next to it (licence_files)")
+    if e.get("distribution") == "bundled":
+        probs += bundled_problems(e, where)
     for k in ("covers", "exclude", "licence_files", "uses", "dependency_names", "families"):
         if k in e and not (isinstance(e[k], list) and all(isinstance(x, str) and x for x in e[k])):
             probs.append(f"{where}: {k} must be a list of non-empty strings")
+    return probs
+
+
+def spdx_ids(expression):
+    return [t for t in re.split(r"\s+(?:AND|OR|WITH)\s+|[()]|\s*,\s*", str(expression or "")) if t.strip()]
+
+
+def bundled_problems(e, where):
+    """Whether an entry may ship inside the skill: a known licence, on the redistributable list."""
+    probs = []
+    if e.get("licence_status") not in ("verified", "documented"):
+        probs.append(f"{where}: bundled, but its licence is {e.get('licence_status')!r}: only a verified or documented "
+                     "licence may ship with the skill")
+    ids = [i.strip() for i in spdx_ids(e.get("spdx"))]
+    if not ids:
+        probs.append(f"{where}: bundled, but it names no SPDX identifier (spdx) to check against the redistributable list")
+    for i in ids:
+        if i not in REDISTRIBUTABLE_SPDX:
+            probs.append(f"{where}: bundled under {i}, which is not on the redistributable list "
+                         f"({', '.join(sorted(REDISTRIBUTABLE_SPDX))})")
+    if NOT_REDISTRIBUTABLE.search(str(e.get("licence") or "")):
+        probs.append(f"{where}: bundled, but its licence text ({e.get('licence')!r}) names a licence that may not be "
+                     "redistributed with the skill")
+    if any(ATTRIBUTION_REQUIRED.match(i) for i in ids) and not (isinstance(e.get("attribution"), str) and e["attribution"].strip()):
+        probs.append(f"{where}: a CC-BY licence needs its attribution recorded (attribution)")
     return probs
 
 
@@ -178,6 +214,9 @@ def check(registry=None, manifests=None, files=None, root=SKILL):
             probs.append(f"asset {rel}: no registry entry covers it (add its licence and provenance)")
         elif len(hits) > 1:
             probs.append(f"asset {rel}: covered by more than one entry ({', '.join(hits)})")
+        elif entries[hits[0]].get("distribution") != "bundled":
+            probs.append(f"asset {rel}: ships with the skill, but {hits[0]} says it is "
+                         f"{entries[hits[0]].get('distribution')!r}, not bundled")
     # a licence file or notice an entry points at must exist and say what it should
     for e in entries.values():
         for lf in e.get("licence_files", []):

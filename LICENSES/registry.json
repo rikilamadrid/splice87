@@ -301,17 +301,19 @@
    "kind": "application",
    "distribution": "not-bundled",
    "use": "the kdenlive-mlt backend (project files; bundled melt)",
-   "licence": "GPL-3.0",
-   "spdx": "GPL-3.0",
+   "licence": "GPL (per-file, REUSE: GPL-2.0-only/GPL-3.0-only/GPL-3.0-or-later)",
+   "spdx": "GPL-2.0-only AND GPL-3.0-only AND GPL-3.0-or-later",
    "licence_status": "verified",
    "evidence": [
-    "GitHub licence API for KDE/kdenlive: GPL-3.0 (COPYING) (read 2026-12-07)"
+    "KDE/kdenlive LICENSES/ folder (REUSE): GPL-2.0-only, GPL-3.0-only, GPL-3.0-or-later (plus permissive texts for individual files), read 2026-12-07",
+    "GitHub licence API for KDE/kdenlive reports GPL-3.0 for the repository as a whole (read 2026-12-07)"
    ],
    "source": "https://github.com/KDE/kdenlive",
    "provenance": "the director installs the official application; SPLICE 87 only writes project files and runs the bundled melt as a separate program",
    "dependency_names": [
     "Kdenlive"
-   ]
+   ],
+   "note": "The licence is stated per file (REUSE), not once for the repository. SPLICE 87 bundles none of it and links nothing."
   },
   {
    "id": "lemo-opuscar-styles",
@@ -366,13 +368,14 @@
    "kind": "engine",
    "distribution": "not-bundled",
    "use": "headless render of a generated .kdenlive project",
-   "licence": "LGPL-2.1",
-   "spdx": "LGPL-2.1",
+   "licence": "LGPL-2.1-or-later; some modules GPL",
+   "spdx": "LGPL-2.1-or-later",
    "licence_status": "verified",
    "evidence": [
-    "GitHub licence API for mltframework/mlt: LGPL-2.1 (COPYING) (read 2026-12-07)"
+    "mltframework/mlt COPYING is the LGPL-2.1 text and the source headers say 'either version 2.1 of the License, or (at your option) any later version' (read 2026-12-07)",
+    "the repository also ships GPL and GPLv3 texts for its GPL modules (src/modules/plusgpl and others), read 2026-12-07"
    ],
-   "note": "The repository licence is read; whether the build inside a given Kdenlive adds GPL modules was not checked. melt runs as a separate program, nothing is linked.",
+   "note": "Which GPL modules a given Kdenlive build of melt includes was not checked. melt runs as a separate program, nothing is linked, nothing is bundled.",
    "source": "https://github.com/mltframework/mlt",
    "provenance": "the melt shipped inside the director's Kdenlive installation",
    "dependency_names": [

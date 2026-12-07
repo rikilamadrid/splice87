@@ -71,13 +71,33 @@ class TheRegistry(unittest.TestCase):
 
     def test_the_engines_named_in_this_work_have_the_licences_their_upstream_files_state(self):
         by_id = {e["id"]: e for e in registry()["entries"]}
-        for eid, spdx in (("fablecut-app", "MIT"), ("kdenlive", "GPL-3.0"), ("mlt", "LGPL-2.1"),
+        for eid, spdx in (("fablecut-app", "MIT"), ("kdenlive", "GPL-2.0-only AND GPL-3.0-only AND GPL-3.0-or-later"),
+                          ("mlt", "LGPL-2.1-or-later"),
                           ("natural-earth", None), ("font-barlow", "OFL-1.1"), ("font-ibm-plex-mono", "OFL-1.1")):
             self.assertEqual(by_id[eid]["licence_status"], "verified", eid)
             if spdx:
                 self.assertEqual(by_id[eid]["spdx"], spdx, eid)
         self.assertEqual(by_id["adobe-premiere-pro"]["licence_status"], "documented")
         self.assertIn("not bundled", by_id["adobe-premiere-pro"]["licence"])
+
+    def test_kdenlive_is_per_file_gpl_and_mlt_is_lgpl_or_later_with_some_gpl_modules(self):
+        by_id = {e["id"]: e for e in registry()["entries"]}
+        self.assertEqual(by_id["kdenlive"]["licence"],
+                         "GPL (per-file, REUSE: GPL-2.0-only/GPL-3.0-only/GPL-3.0-or-later)")
+        self.assertEqual(by_id["mlt"]["licence"], "LGPL-2.1-or-later; some modules GPL")
+        for eid in ("kdenlive", "mlt"):
+            self.assertEqual(by_id[eid]["distribution"], "not-bundled", "copyleft stays on the user's machine")
+        manifest = (SKILL / "references" / "backends" / "kdenlive-mlt.json").read_text()
+        self.assertIn("LGPL-2.1-or-later; some modules GPL", manifest)
+        self.assertIn("GPL-2.0-only/GPL-3.0-only/GPL-3.0-or-later", manifest)
+
+    def test_every_bundled_entry_is_known_and_on_the_redistributable_list(self):
+        bundled = [e for e in registry()["entries"] if e["distribution"] == "bundled"]
+        self.assertTrue(bundled)
+        for e in bundled:
+            self.assertIn(e["licence_status"], ("verified", "documented"), e["id"])
+            self.assertTrue(set(L.spdx_ids(e["spdx"])) <= L.REDISTRIBUTABLE_SPDX, e["id"])
+            self.assertEqual(L.bundled_problems(e, e["id"]), [], e["id"])
 
     def test_the_kdenlive_manifest_no_longer_says_its_licence_is_unknown(self):
         text = (SKILL / "references" / "backends" / "kdenlive-mlt.json").read_text()
@@ -174,6 +194,51 @@ class TheCheckFails(unittest.TestCase):
         reg = registry()
         next(e for e in reg["entries"] if e["id"] == "node")["licence"] = "unverified"
         self.assertTrue(any("contradicts" in p for p in self.problems(reg)))
+
+    def bundled(self, **edit):
+        reg = registry()
+        entry = next(e for e in reg["entries"] if e["id"] == "lemo-opuscar-styles")
+        entry.update(edit)
+        return self.problems(reg)
+
+    def test_a_bundled_entry_with_an_unverified_licence_is_refused(self):
+        probs = self.bundled(licence="unverified", licence_status="unverified", note="not known")
+        self.assertTrue(any("only a verified or documented licence may ship" in p for p in probs), probs)
+
+    def test_a_bundled_entry_must_use_a_redistributable_licence(self):
+        for licence, spdx in (("GPL-3.0", "GPL-3.0-only"), ("AGPL-3.0", "AGPL-3.0-only"), ("CC-BY-NC-4.0", "CC-BY-NC-4.0"),
+                              ("proprietary, all rights reserved", "LicenseRef-proprietary"),
+                              ("LGPL-2.1", "LGPL-2.1-only")):
+            probs = self.bundled(licence=licence, spdx=spdx)
+            self.assertTrue(any("not on the redistributable list" in p for p in probs), (licence, probs))
+        probs = self.bundled(licence="MIT, or GPL-3.0 at your option", spdx="MIT")
+        self.assertTrue(any("may not be redistributed" in p for p in probs), probs)
+        probs = self.bundled(spdx=None)
+        self.assertTrue(any("names no SPDX identifier" in p for p in probs), probs)
+        probs = self.bundled(spdx="MIT AND GPL-2.0-only")
+        self.assertTrue(any("GPL-2.0-only" in p and "redistributable" in p for p in probs), probs)
+
+    def test_the_permissive_font_cc0_public_domain_and_cc_by_licences_are_accepted(self):
+        for licence, spdx in (("MIT", "MIT"), ("Apache-2.0", "Apache-2.0"), ("BSD-3-Clause", "BSD-3-Clause"),
+                              ("SIL Open Font License 1.1", "OFL-1.1"), ("CC0-1.0", "CC0-1.0"),
+                              ("public domain", "public-domain")):
+            self.assertEqual([p for p in self.bundled(licence=licence, spdx=spdx) if "lemo-opuscar" in p], [], licence)
+
+    def test_cc_by_is_accepted_only_with_its_attribution(self):
+        without = self.bundled(licence="CC-BY-4.0", spdx="CC-BY-4.0", attribution="")
+        self.assertTrue(any("needs its attribution" in p for p in without), without)
+        ok = self.bundled(licence="CC-BY-4.0", spdx="CC-BY-4.0", attribution="Photo by A. Author, CC BY 4.0")
+        self.assertEqual([p for p in ok if "lemo-opuscar" in p], [])
+
+    def test_a_non_bundled_entry_is_not_held_to_the_list_but_may_not_cover_a_shipped_asset(self):
+        reg = registry()
+        kdenlive = next(e for e in reg["entries"] if e["id"] == "kdenlive")
+        self.assertEqual(L.entry_problems(kdenlive), [], "copyleft is fine when the user installs it")
+        kdenlive["covers"] = ["assets/**/*.png"]
+        reg["entries"] = [e for e in reg["entries"] if e["id"] != "splice87-original"] + [
+            {**next(e for e in registry()["entries"] if e["id"] == "splice87-original"), "exclude": ["assets/**/*.png"]}]
+        probs = self.problems(reg, files=["assets/adobe/x/icon.png"])
+        self.assertTrue(any("not bundled" in p and "kdenlive" in p for p in probs), probs)
 
     def test_a_bundled_font_needs_its_licence_file_and_the_file_must_exist(self):
         reg = registry()
