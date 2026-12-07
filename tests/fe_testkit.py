@@ -42,6 +42,34 @@ def fake_audio_meter(folder, stderr, status=0):
     return os.pathsep.join((str(folder), os.environ["PATH"]))
 
 
+def authorise_ambient(home):
+    """Register the environment this test runs in (a developer's own Claude Code or Codex session, or none under CI)
+    in the test's data home, so a build that holds a project lease passes the claim gates (`session.claim_gates`)
+    in this process and in the children it starts, whatever harness happens to be running the tests. Without a
+    harness process nothing can own a lease and nothing is registered. -> the register path, or None."""
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"))
+    import session
+    env = session.environment()
+    if not env.get("pid"):
+        return None
+    register = os.path.join(str(home), "environments.json")
+    with open(register, "w") as f:
+        json.dump({"environments": [{"harness": env["harness"], "config_dir": str(env["config_dir"]),
+                                     "account": env["account"], "label": "unit tests", "basis": "scratch test"}]}, f)
+    return register
+
+
+def authorise_for(testcase, home):
+    """authorise_ambient() for one test: this process reads the register of `home` until the test is over."""
+    import session
+    from unittest import mock
+    register = authorise_ambient(home)
+    if register:
+        patcher = mock.patch.object(session, "REGISTER", type(session.REGISTER)(register))
+        patcher.start()
+        testcase.addCleanup(patcher.stop)
+
+
 class ModuleEnv:
     """Environment variables a test module needs while its tests run. None removes a variable."""
 
@@ -66,10 +94,19 @@ class ModuleEnv:
                 os.environ.pop(k, None)
             else:
                 os.environ[k] = str(v)
+        self._register = None
+        if self.values.get("FILM_EDITOR_HOME") and "session" in sys.modules:
+            register = authorise_ambient(self.values["FILM_EDITOR_HOME"])
+            if register:                      # this process reads the register from the module-level constant
+                self._register = (sys.modules["session"], sys.modules["session"].REGISTER)
+                sys.modules["session"].REGISTER = type(self._register[1])(register)
 
     def restore(self):
         if self._saved is None:
             return
+        if getattr(self, "_register", None):
+            self._register[0].REGISTER = self._register[1]
+            self._register = None
         for k, v in self._saved.items():
             if v is UNSET:
                 os.environ.pop(k, None)

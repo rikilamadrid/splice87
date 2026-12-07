@@ -16,6 +16,7 @@ from unittest.mock import patch
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 import audio_master as am  # noqa: E402
+import fe_testkit  # noqa: E402
 import independent_build as ib  # noqa: E402
 
 HAVE_FFMPEG = bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
@@ -288,6 +289,7 @@ class BuildMasterWiring(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.home = Path(tmp.name)
+        fe_testkit.authorise_for(self, self.home)      # the build holds a lease: pass its gates under any harness
         self.render_fixture = make(self.home / "fixture.mp4", "anoisesrc=d=4:c=pink:a=0.03:r=48000:seed=5",
                                    seconds=4)
         prod = {"name": "wired", "width": 160, "height": 90, "rate": {"numerator": 25, "denominator": 1},
