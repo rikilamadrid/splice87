@@ -512,7 +512,7 @@ class Hardening(Fake):
         self.assertTrue(r["ok"] or r["refused"])
         self.assertTrue(all(isinstance(w["warning"], str) for w in r["warnings"]))
         for e in r["elements"]:
-            if bp.VRANK[e["validation"]] < bp.VRANK["synthetic-tested"]:
+            if bp.VRANK[e["status"]] < bp.VRANK["synthetic-tested"]:
                 self.assertTrue(e["warning"])
 
     def test_warnings_are_printed_and_keep_ok_true(self):

@@ -8,6 +8,7 @@ from pathlib import Path
 
 import production_model as pm
 from backend_plan import read_choice
+import backends
 from backends import Unsupported, audio
 from storage_plan import digest_file
 
@@ -44,7 +45,7 @@ def capabilities():
         {"op": op["op"], "reason": "requires a creative route outside the direct MLT executor"}
         for op in candidates if op["op"] not in supported
     ]
-    return manifest
+    return backends.normalize_capabilities(manifest)
 
 
 def plan(element):
@@ -179,6 +180,13 @@ def verify(production, actual):
             "missing": list((wanted - observed).elements()), "unexpected": list((observed - wanted).elements())}
 
 
+def build_status(ok):
+    """A generated project that reads back as intended is synthetic-tested; never above the manifest, and a failed
+    or mismatched build is capped at "implemented"."""
+    word = backends.weakest("synthetic-tested", backends.status_of(capabilities())[0])
+    return {"status": word if ok else backends.cap(word, backends.FAILED_CEILING), "status_basis": "run-evidence"}
+
+
 def build(production, *, sources, project, artifacts, kdenlive_version, mlt_version, variant="default"):
     choice = read_choice(project)
     if choice and choice["backend"] != BACKEND_ID:
@@ -192,6 +200,7 @@ def build(production, *, sources, project, artifacts, kdenlive_version, mlt_vers
         native_path.write_text(mapper.generate(compiled[0], sources, kdenlive_version, mlt_version))
         observed = read_native(native_path)
     except (OSError, ValueError, KeyError, SystemExit) as error:
-        return {"ok": False, "artifacts": [str(folder)], "readback": None, "reason": str(error)}
+        return {"ok": False, "artifacts": [str(folder)], "readback": None, "reason": str(error), **build_status(False)}
     result = verify(production, {"sources": sources, "variant": variant, "saved": observed})
-    return {"ok": result["ok"], "artifacts": [str(native_path)], "readback": result, "mode": "render"}
+    return {"ok": result["ok"], "artifacts": [str(native_path)], "readback": result, "mode": "render",
+            **build_status(result["ok"])}

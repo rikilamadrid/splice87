@@ -49,6 +49,26 @@ Validation status, used per capability and never claimed without evidence: `rese
 `production-proven` (used in a delivered film and reviewed). Director approval has its own `director-approved` evidence; it does not change technical status. A round trip on synthetic media is at most
 `synthetic-tested`; when in doubt a status is downgraded. No capability is production-proven yet.
 
+### One status vocabulary in every record
+
+The words are defined once, in `scripts/backends/__init__.py` (`TECHNICAL_STATUS`; `director-approved` is a separate
+axis, never a technical word). `backend_plan.py`, `build_receipt.py`, `independent_build.py` and the adapters all import
+that definition; an unknown word is rejected (`StatusError`, a manifest problem, a refused choice file, an argparse
+error), never guessed.
+
+| Record | Field | How it is set |
+|---|---|---|
+| Capability record (each op, `native_editing` and `rendering` entry, and the manifest overall) | `status` (the shipped manifests spell the per-capability word `validation`; both are read, and two that disagree are an error) | evidence in the manifest; `normalize_capabilities()` gives every record an explicit `status` |
+| Backend selection (`editing/backend.json`) | `status`, `status_basis: "manifest"` | what the selected backend's capability record supports when `select` ran; history entries keep theirs |
+| Plan output (`plan --json`) | `primary.status`, `elements[].status` | the capability record that resolved each element |
+| Build receipt (`splice87.build-receipt/2`) | `status`, `status_basis` | what the caller's evidence supports (`--status`, default none asserted = `researched`); a run that did not succeed is capped at `implemented` |
+| Independent build result and pointer | `status`, `status_basis: "run-evidence"`, `outcome` | the weakest of what the run proved and the backend's manifest status. `outcome` keeps the old labels (`synthetic-tested`, `draft-validated`, `render-validated`, `failed`); a proxy draft is `synthetic-tested`, a failed run `implemented` |
+| Premiere adapter build | `status` | the adapter cannot tell a real application from a simulated connector, so it claims `fake-connector-tested` unless the caller passes `evidence="native-tested"` for a real, leased run; capped by the manifest and by failure |
+
+Records written before the vocabulary load at the lowest status, `researched`, with `status_basis: "legacy-default"`
+and are never upgraded; `draft-validated` loads as `synthetic-tested` and `failed` as `implemented`
+(`legacy-alias`). A status can only be lowered by a cap, never raised by a reader.
+
 Every manifest has a `role`: `editor` (premiere-native, fablecut, kdenlive-mlt), `engine` (kit-swift, web-render),
 `compositor` (ffmpeg-composite) or `import` (resolve-import), consistent with its `kind`. Only an editor can be the
 primary or recorded backend; the rest take the elements an editor hands off (`role` is validated).
@@ -175,7 +195,10 @@ Commands:
                                [--target LUFS] [--tp dBTP] [--short-term-max LUFS] [--limiter] [--bitrate 192k]
 
 - **Backend choice is explicit.** Pass `--backend`, or record the choice with `backend_plan.py select`. A build that
-  disagrees with the recorded choice is refused. Changing it requires `select --change-reason`.
+  disagrees with the recorded choice is refused. Changing it requires `select ID --change-backend "reason"`. The first
+  explicit build records its backend (through `select`), so the next build with another one is a refused change, not a
+  silent one. A production that already has Premiere work (a `.prproj` or a native build journal) and no recorded
+  choice counts as Premiere's: `select`, `plan` and this command refuse to move it without a reason.
 - **Negotiation covers every element.** `check` reports native elements, rendered overlays (never counted as native),
   refusals with reasons, and explicit skips. It also checks whole plans, including media kinds, digests and source
   windows. Any refusal stops `build` before anything is written. Missing title fonts produce a warning.
@@ -283,9 +306,10 @@ Commands:
   exercised on the 220 s fixture: a title edited and saved through FableCut, restarted and reopened, came back as
   exactly the independently written canonical revision; the MLT master from the originals then differed from the
   baseline master only inside that title's window (1–4 s), with identical audio.
-- **Status uses fixed words.** A staged build is `synthetic-tested`, an output that passes the check is
-  `render-validated`, and a proxy export that passes it is `draft-validated` (`"master": false` in the record and its
-  pointer). Neither is native-tested, production-proven or director-approved. Keep keyframed video, other
+- **Status uses fixed words.** `status` is always a word of the one vocabulary above. A staged build is
+  `synthetic-tested`, an output that passes the check is `render-validated`, and a proxy export that passes it stays
+  `synthetic-tested` with `outcome: "draft-validated"` and `"master": false` in the record and its pointer.
+  Neither is native-tested, production-proven or director-approved. Keep keyframed video, other
   transitions and other title moves on a creative route such as web_render or an overlay that keeps its
   `editable_source`.
 

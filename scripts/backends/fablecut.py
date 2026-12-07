@@ -9,6 +9,7 @@ from urllib.parse import quote
 
 import production_model as pm
 from backend_plan import read_choice
+import backends
 from backends import Unsupported, audio
 from storage_plan import digest_file
 
@@ -45,7 +46,7 @@ def capabilities():
         {"op": op["op"], "reason": "requires a creative route outside the direct production executor"}
         for op in candidates if op["op"] not in SUPPORTED_OPS
     ]
-    return manifest
+    return backends.normalize_capabilities(manifest)
 
 
 def plan(element):
@@ -172,6 +173,13 @@ def verify(production, actual):
     return {"ok": not differences and placement["ok"], "differences": differences, "placement": placement}
 
 
+def build_status(ok):
+    """A staged, saved, reopened and read-back project is synthetic-tested (the shared convention for a staged
+    build); it never exceeds the manifest, and a failed or mismatched build is capped at "implemented"."""
+    word = backends.weakest("synthetic-tested", backends.status_of(capabilities())[0])
+    return {"status": word if ok else backends.cap(word, backends.FAILED_CEILING), "status_basis": "run-evidence"}
+
+
 def build(production, *, sources, project, artifacts, app, variant="default", proxies=None):
     """Save and reopen a new editable project in an isolated application data directory."""
     choice = read_choice(project)
@@ -201,10 +209,12 @@ def build(production, *, sources, project, artifacts, app, variant="default", pr
                 raise driver.ProjectError(f"{media['id']}: {'proxy' if entry else 'source'} changed while staging")
         saved = json.loads((opened_dir / "reopened.json").read_text())
     except (OSError, ValueError, driver.ProjectError) as error:
-        return {"ok": False, "artifacts": [str(folder)], "readback": None, "reason": str(error)}
+        return {"ok": False, "artifacts": [str(folder)], "readback": None, "reason": str(error),
+                **build_status(False)}
     result = verify(production, {"sources": sources, "variant": variant, "saved": saved, "proxies": proxies})
     record = {"ok": result["ok"], "artifacts": [str(plan_path), str(opened_dir / "editor")], "readback": result,
-              "project_id": trip["project"], "editor_data": str(opened_dir / "editor"), "media": "original"}
+              "project_id": trip["project"], "editor_data": str(opened_dir / "editor"), "media": "original",
+              **build_status(result["ok"])}
     if proxies:
         record.update(media="proxy", proxies=proxies)
     return record

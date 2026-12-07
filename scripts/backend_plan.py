@@ -43,7 +43,8 @@ HERE = Path(__file__).resolve().parent
 SKILL = HERE.parent
 sys.path.insert(0, str(HERE))
 import production_model as pm  # noqa: E402
-from backends import ROLES, ROUTES, STATUS, TECHNICAL_STATUS  # noqa: E402
+from backends import (ROLES, ROUTES, STATUS, TECHNICAL_STATUS, StatusError, check_status,  # noqa: E402
+                      normalize_capabilities, normalize_record, stamp, status_of, weakest)
 
 MANIFESTS = SKILL / "references" / "backends"
 SCHEMA = "splice87.backend/1"
@@ -112,8 +113,7 @@ def validate_manifest(m):
         seen.add(o.get("op"))
         if o.get("editability") not in pm.EDITABILITY:
             probs.append(f"{o.get('op')}: editability must be one of {', '.join(pm.EDITABILITY)}")
-        if o.get("validation") not in VRANK:
-            probs.append(f"{o.get('op')}: validation must be one of {', '.join(VALIDATION)}")
+        probs += _status_problems(o, f"{o.get('op')}")
         evidence = o.get("evidence")
         if not isinstance(evidence, list) or not evidence or not all(isinstance(item, str) and item for item in evidence):
             probs.append(f"{o.get('op')}: a status needs its evidence")
@@ -138,11 +138,33 @@ def validate_manifest(m):
             probs.append(f"dependency {d.get('name')}: needs name, required, detect and licence")
     for sec in ("native_editing", "rendering"):
         for c in m.get(sec, []):
-            if c.get("validation") not in VRANK:
-                probs.append(f"{sec} {c.get('capability')}: validation must be one of {', '.join(VALIDATION)}")
+            probs += _status_problems(c, f"{sec} {c.get('capability')}")
     if (m.get("validation") or {}).get("overall") not in VRANK:
         probs.append("validation.overall must be one of the status words")
+    if "status" in m and m["status"] != (m.get("validation") or {}).get("overall"):
+        probs.append("status must equal validation.overall (one overall status per backend)")
     return probs
+
+
+def _status_problems(record, where):
+    """The capability record's status word: `status` or its older spelling `validation`, never two that disagree."""
+    probs = []
+    if "status" in record and "validation" in record and record["status"] != record["validation"]:
+        probs.append(f"{where}: status and validation disagree (they are one field)")
+    try:
+        check_status(record.get("status", record.get("validation")), where)
+    except StatusError as e:
+        probs.append(f"{e}")
+    return probs
+
+
+def _st(record):
+    """The status word of a capability record (explicit `status`, else the manifest's `validation`)."""
+    return status_of(record)[0]
+
+
+def _overall(m):
+    return status_of(m)[0]
 
 
 # ---------------------------------------------------------------- discovery
@@ -244,7 +266,7 @@ def discover(env=None, manifests=None, versions=False):
         else:
             status = "available" if any(d["found"] for d in deps) else "missing"
         out[bid] = {"id": bid, "name": m["name"], "kind": m["kind"], "status": status, "missing": missing,
-                    "dependencies": deps, "overall_validation": m["validation"]["overall"]}
+                    "dependencies": deps, "overall_validation": _overall(m), "evidence_status": _overall(m)}
     return out
 
 
@@ -291,7 +313,34 @@ def read_choice(root):
         raise PlanError(f"{p} is not readable JSON ({e}); fix it or move it aside, it is never overwritten silently")
     if not (isinstance(doc, dict) and isinstance(doc.get("backend"), str)):
         raise PlanError(f"{p} has no backend field; fix it or move it aside")
+    try:        # a record from before the status vocabulary loads at the lowest status; an unknown word is refused
+        doc = normalize_record(doc, str(p))
+        doc["history"] = [normalize_record(h, f"{p} history") for h in doc.get("history", [])]
+    except StatusError as e:
+        raise PlanError(f"{e}; fix it or move it aside, it is never overwritten silently")
     return doc
+
+
+IMPLIED_BACKEND = "premiere-native"
+
+
+def implied_choice(root):
+    """A production with Premiere work but no `editing/backend.json` already belongs to Premiere: a project file or
+    a native build journal is evidence enough that moving it to another backend would be a migration. Returns a
+    choice-shaped dict (never written to disk) or None. A recorded choice always wins; see `effective_choice`."""
+    root = Path(root)
+    found = [str(p.relative_to(root)) for pattern in ("*.prproj", "editing/*.prproj", ".film-editor/builds/*.jsonl")
+             for p in sorted(root.glob(pattern)) if p.is_file()]
+    if not found:
+        return None
+    return stamp({"schema": CHOICE_SCHEMA, "backend": IMPLIED_BACKEND, "implied": True, "selected_at": None,
+                  "reason": "implied by existing Premiere work: " + ", ".join(found[:3]), "evidence": found,
+                  "history": []}, "researched", "legacy-default")
+
+
+def effective_choice(root):
+    """The recorded choice, else the one implied by existing Premiere work, else None."""
+    return read_choice(root) or implied_choice(root)
 
 
 def _now():
@@ -321,19 +370,24 @@ def select(root, backend, disc, manifests, reason=None, change_reason=None, prod
     p.parent.mkdir(parents=True, exist_ok=True)
     with open(p.parent / ".backend.lock", "a") as lock:          # held across the whole read-check-write
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
-        cur = read_choice(root)
+        cur = effective_choice(root)
         _AFTER_READ()                                             # test hook: a competing writer would run here
         hist = list(cur.get("history", [])) if cur else []
         if cur and cur["backend"] != backend:
-            if not change_reason:
-                raise PlanError(f"this production already records {cur['backend']} (since {cur.get('selected_at', '?')}): "
+            if not (change_reason or "").strip():
+                since = ("implied by existing Premiere work" if cur.get("implied")
+                         else f"since {cur.get('selected_at', '?')}")
+                raise PlanError(f"this production already records {cur['backend']} ({since}): "
                                 f"refusing to switch to {backend} without --change-backend \"reason\"")
             hist.append({"backend": cur["backend"], "selected_at": cur.get("selected_at"), "reason": cur.get("reason"),
+                         "status": cur["status"], "status_basis": cur["status_basis"],
                          "replaced_at": _now(), "change_reason": change_reason})
-        if cur and cur["backend"] == backend:
+        if cur and cur["backend"] == backend and not cur.get("implied"):
             return cur, False
         doc = {"schema": CHOICE_SCHEMA, "backend": backend, "selected_at": _now(),
                "reason": change_reason or reason or "selected", "production": production, "history": hist}
+        # the evidence the backend's own capability record supports when it was chosen; nothing here raises it
+        stamp(doc, _overall(m), "manifest")
         _write_atomic(p, doc)
     return doc, True
 
@@ -389,8 +443,8 @@ def _eligible(manifest, op, min_rank, floor_rank):
     e = _entry(manifest, op)
     if not e:
         return None, _why_not(manifest, op)
-    if VRANK[e["validation"]] < min_rank:
-        return None, f"only {e['validation']} (needs {VALIDATION[min_rank]}): {e.get('note') or e['evidence'][0]}"
+    if VRANK[_st(e)] < min_rank:
+        return None, f"only {_st(e)} (needs {VALIDATION[min_rank]}): {e.get('note') or e['evidence'][0]}"
     if floor_rank is not None and pm.EDITABILITY_RANK[e["editability"]] > floor_rank:
         return None, f"would reduce the recorded editability to {e['editability']}"
     return e, ""
@@ -398,11 +452,11 @@ def _eligible(manifest, op, min_rank, floor_rank):
 
 def _best(cands):
     """Most editable, then best validated, then id."""
-    return min(cands, key=lambda c: (pm.EDITABILITY_RANK[c[1]["editability"]], -VRANK[c[1]["validation"]], c[0]))
+    return min(cands, key=lambda c: (pm.EDITABILITY_RANK[c[1]["editability"]], -VRANK[_st(c[1])], c[0]))
 
 
 def _warn(e):
-    return (f"only {e['validation']}: " + (e.get("note") or e["evidence"][0])) if VRANK[e["validation"]] < WARN_BELOW else None
+    return (f"only {_st(e)}: " + (e.get("note") or e["evidence"][0])) if VRANK[_st(e)] < WARN_BELOW else None
 
 
 def resolve(rows, manifests, avail, primary, min_validation="implemented"):
@@ -414,7 +468,7 @@ def resolve(rows, manifests, avail, primary, min_validation="implemented"):
 
     def done(base, backend, placed_by, e, note):
         res.append({**base, "backend": backend, "placed_by": placed_by, "editability": e["editability"],
-                    "validation": e["validation"], "route": e.get("route"), "note": note, "warning": _warn(e)})
+                    "status": _st(e), "route": e.get("route"), "note": note, "warning": _warn(e)})
 
     for r in rows:
         floor = pm.EDITABILITY_RANK.get(r["editability"]) if r["editability"] else None
@@ -463,7 +517,7 @@ def _score(rows, manifests, avail, primary, min_validation):
     res, refused, _ = resolve(rows, manifests, avail, primary, min_validation)
     native = sum(1 for x in res if x["placed_by"] is None)
     return (-len(refused), native, -sum(pm.EDITABILITY_RANK[x["editability"]] for x in res),
-            sum(VRANK[x["validation"]] for x in res))
+            sum(VRANK[x["status"]] for x in res))
 
 
 def plan(doc, disc, manifests, prefer=None, recorded=None, change_reason=None, assume=(), min_validation="implemented"):
@@ -478,12 +532,14 @@ def plan(doc, disc, manifests, prefer=None, recorded=None, change_reason=None, a
         raise PlanError(f"--assume names unknown backend(s) {', '.join(unknown)} (known: {', '.join(manifests)})")
     avail = available(disc, assume)
     rec = recorded["backend"] if recorded else None
-    if prefer and rec and prefer != rec and not change_reason:
+    if prefer and rec and prefer != rec and not (change_reason or "").strip():
         raise PlanError(f"this production records {rec}: refusing to plan with {prefer} without "
                         f"--change-backend \"reason\" (plan never writes; select does)")
     rows = pm.all_ops(doc)
     if prefer or rec:
         primary, source = prefer or rec, ("--prefer" if prefer else "recorded in editing/backend.json")
+        if recorded and recorded.get("implied") and not prefer:
+            source = "implied by existing Premiere work (nothing recorded; `select` records it)"
         if prefer and rec and prefer != rec:
             source += f" (change from {rec}: {change_reason})"
         m = manifests.get(primary)
@@ -523,7 +579,7 @@ def plan(doc, disc, manifests, prefer=None, recorded=None, change_reason=None, a
     mode = "edit" if manifests[primary].get("editable_workflow", True) else "render"
     return {"production": doc.get("name"), "warnings": warnings,
             "primary": {"backend": primary, "source": source, "mode": mode,
-                        "validation": manifests[primary]["validation"]["overall"]},
+                        "status": _overall(manifests[primary])},
             "assumed": sorted(set(assume)), "min_validation": min_validation, "elements": res, "refused": refused,
             "skipped": skipped, "manual_interventions": manual,
             "summary": {"resolved": len(res), "refused": len(refused), "skipped": len(skipped),
@@ -539,7 +595,7 @@ def default_project(production):
 
 def _print_plan(p):
     pr = p["primary"]
-    print(f"primary backend: {pr['backend']} ({pr['source']}; {pr['mode']} mode; overall validation {pr['validation']})")
+    print(f"primary backend: {pr['backend']} ({pr['source']}; {pr['mode']} mode; overall status {pr['status']})")
     if p["assumed"]:
         print("ASSUMED available (not installed): " + ", ".join(p["assumed"]))
     s = p["summary"]
@@ -605,7 +661,7 @@ def main(argv=None):
         if a.verb == "plan":
             doc = pm.read_json(a.production)
             root = Path(a.project).resolve() if a.project else default_project(a.production)
-            result = plan(doc, discover(), manifests, a.prefer, read_choice(root), a.change_backend,
+            result = plan(doc, discover(), manifests, a.prefer, effective_choice(root), a.change_backend,
                           [x for x in a.assume.split(",") if x], a.min_validation)
             if a.json:
                 print(json.dumps(result, indent=1))

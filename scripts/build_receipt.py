@@ -31,6 +31,10 @@ Measured by the tool:
 Reported by explicit input (never inferred) under "benchmark", with "benchmark_sources" saying cli or events:
   render_passes, manual_interventions, interventions[], failed_ops, recovery_ops, tool_calls, save_reopen
 Identity: "backend_identity" {backend, version, deps{}, probes[{cmd, ok, first_line, stream, error}]}.
+Status: every receipt carries "status", one word of the single vocabulary (backends.TECHNICAL_STATUS), and
+"status_basis". A caller states what its evidence supports (--status); without one the receipt says "researched"
+(nothing asserted), and a command that did not run or exited non-zero is capped at "implemented". Receipts written
+before this field load through backends.status_of at the lowest status, never upgraded.
 
 The default gate watches renderer jobs and the owned FableCut export wrapper. Idle editors and application
 connectors do not establish renderer activity. Conflict entries contain PID, UID, group, start time and role.
@@ -52,6 +56,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import host_memory  # noqa: E402
+import backends  # noqa: E402
 
 SCHEMA = "splice87.build-receipt/2"
 READABLE_SCHEMAS = ("splice87.build-receipt/1", SCHEMA)
@@ -363,8 +368,12 @@ class _Signals:
 
 def run(cmd, backend, label=None, watch=(), apps=(), journals=(), interval=0.5, sample=None, tree=tree_stats,
         gate=None, gate_sampler=None, sleep=time.sleep, version=None, deps=None, probes=(), probe_timeout=10.0,
-        reported=None, events_file=None, outputs=(), free_pct=host_free_pct, poll=0.05, group=process_group):
-    """Run cmd and return the receipt. gate: None or {min_free_pct, timeout_s, poll_s, processes}."""
+        reported=None, events_file=None, outputs=(), free_pct=host_free_pct, poll=0.05, group=process_group,
+        status=None):
+    """Run cmd and return the receipt. gate: None or {min_free_pct, timeout_s, poll_s, processes}.
+    status: the status word the caller's evidence supports (backends.TECHNICAL_STATUS); None asserts nothing."""
+    if status is not None:
+        backends.check_status(status)
     sample = sample or (lambda: host_memory.sample_host(tuple(apps) or host_memory.DEFAULT_APPS))
     reported = dict(reported or {})
     started = time.time()
@@ -392,6 +401,10 @@ def run(cmd, backend, label=None, watch=(), apps=(), journals=(), interval=0.5, 
                interrupted={"signal": sig} if sig else None,
                started_at=time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(started)))
     rec["not_measured"] = _not_measured(rec, bench, interval)
+    word, basis = (status, "caller-asserted") if status is not None else (backends.LOWEST, "default-not-asserted")
+    if not rec.get("ran") or rec.get("exit_code") != 0:
+        word, basis = backends.cap(word, backends.FAILED_CEILING), basis + "; capped: the command did not succeed"
+    backends.stamp(rec, word, basis)
     return rec
 
 
@@ -587,6 +600,8 @@ def main(argv=None):
     r.add_argument("--dep", action="append", type=_dep, default=[])
     r.add_argument("--probe", action="append", default=[])
     r.add_argument("--probe-timeout", type=float, default=10.0)
+    r.add_argument("--status", choices=backends.TECHNICAL_STATUS,
+                   help="what the evidence behind this run supports (default: nothing asserted)")
     for k in COUNT_KEYS:
         r.add_argument("--" + k.replace("_", "-"), type=_nonneg, dest=k)
     r.add_argument("--intervention", action="append")
@@ -627,7 +642,7 @@ def main(argv=None):
                 "processes": a.gate_process or list(DEFAULT_GATE_PROCESSES)}
     receipt = run(cmd, a.backend, a.label, a.watch, a.app, a.journal, a.interval, gate=gate, version=a.backend_version,
                   deps=dict(a.dep), probes=a.probe, probe_timeout=a.probe_timeout, reported=reported,
-                  events_file=a.events, outputs=a.output)
+                  events_file=a.events, outputs=a.output, status=a.status)
     out = write_atomic(a.out, receipt)
     code = receipt.get("exit_code")
     if not receipt.get("ran"):

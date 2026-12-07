@@ -58,7 +58,9 @@ sys.path.insert(0, str(SCRIPTS))
 import build_receipt  # noqa: E402
 import production_model as pm  # noqa: E402
 import source_conform  # noqa: E402
+import backend_plan  # noqa: E402
 from backend_plan import PlanError, read_choice  # noqa: E402
+import backends  # noqa: E402
 from backends import Unsupported  # noqa: E402
 
 BACKENDS = ("fablecut", "kdenlive-mlt")
@@ -76,22 +78,53 @@ def adapter(backend):
 
 
 def resolve_backend(requested, project):
-    """(backend, None) or (None, reason). Explicit choices only; a disagreement is refused, never migrated."""
+    """(backend, None) or (None, reason). Explicit choices only; a disagreement is refused, never migrated.
+    A production that already has Premiere work counts as Premiere's even before anything is recorded."""
     try:
         recorded = read_choice(project) if project else None
+        if recorded is None and project:
+            recorded = backend_plan.implied_choice(project)
     except PlanError as e:
         return None, str(e)
+    implied = bool((recorded or {}).get("implied"))
     recorded = (recorded or {}).get("backend")
     backend = requested or recorded
     if backend is None:
         return None, ("no backend chosen: pass --backend fablecut|kdenlive-mlt, or record one with "
                       "`backend_plan.py select`")
     if requested and recorded and requested != recorded:
-        return None, (f"this production records {recorded}; changing it is a decision "
-                      "(`backend_plan.py select --change-reason ...`), not a build option")
+        return None, (f"this production {'already has ' + recorded + ' work' if implied else 'records ' + recorded}; "
+                      "changing it is a decision (`backend_plan.py select ID --change-backend \"reason\"`), "
+                      "not a build option")
     if backend not in BACKENDS:
         return None, f"{backend} is not an independent backend (this command builds {', '.join(BACKENDS)})"
     return backend, None
+
+
+# What each outcome of this command proves, in the one status vocabulary (backends.TECHNICAL_STATUS). `outcome`
+# keeps the words this command always printed. A draft from proxies is not a validated master, so it earns only
+# the staging word; a failed run is capped at "implemented".
+OUTCOME_STATUS = {"synthetic-tested": "synthetic-tested", "draft-validated": "synthetic-tested",
+                  "render-validated": "render-validated", "failed": backends.FAILED_CEILING}
+
+
+def run_status(outcome, backend, manifests=None):
+    """The status of a build record: what the run proved, never more than the backend's own capability record
+    supports. -> (status, basis)."""
+    manifests = manifests if manifests is not None else backend_plan.load_manifests()
+    evidence = OUTCOME_STATUS[outcome]
+    ceiling = backend_plan._overall(manifests[backend]) if backend in manifests else backends.LOWEST
+    return backends.weakest(evidence, ceiling), "run-evidence"
+
+
+def load_result(path):
+    """A persisted build result with an explicit status. An older record that has none loads at the lowest status
+    (never upgraded) and one that used the old `draft-validated` word loads as the staging word."""
+    record = json.loads(Path(path).read_text())
+    outcome = record.get("outcome") or record.get("status")
+    if outcome in OUTCOME_STATUS and "outcome" not in record:
+        record["outcome"] = outcome
+    return backends.normalize_record(record, str(path))
 
 
 def negotiate(production, backend, variant="default", sources=None):
@@ -214,6 +247,12 @@ def measured(cmd, backend, label, folder, outputs=(), gate=None, version=None):
     return receipt, path
 
 
+def restamp(receipt, path, status, basis):
+    """Raise or lower a measured step's status once its output has been checked (the check runs after the step)."""
+    backends.stamp(receipt, status, basis)
+    build_receipt.write_atomic(path, receipt)
+
+
 # ------------------------------------------------------------------ steps run as their own measured processes
 
 def step_stage(a):
@@ -228,7 +267,8 @@ def step_stage(a):
         kwargs["kdenlive_version"], kwargs["mlt_version"] = a.kdenlive_version, a.mlt_version
     result = mod.build(production, **kwargs)
     if isinstance(result, Unsupported):
-        result = {"ok": False, "unsupported": result.reason, "alternatives": list(result.alternatives)}
+        result = backends.stamp({"ok": False, "unsupported": result.reason, "alternatives": list(result.alternatives)},
+                                backends.FAILED_CEILING, "run-evidence")
     Path(a.out).write_text(json.dumps(result, indent=2, default=str) + "\n")
     return 0 if result.get("ok") else 1
 
@@ -405,6 +445,11 @@ def cmd_build(a):
             print(json.dumps([{k: r[k] for k in ("key", "reason", "alternatives", "evidence")} for r in analysis["refused"]],
                              indent=2), file=sys.stderr)
             return 3
+    try:
+        choice = record_first_choice(a.project, backend)
+    except PlanError as e:
+        print(f"refused: {e}", file=sys.stderr)
+        return 3
     name = a.name or f"{production.get('name') or 'production'}-{a.variant}".replace("/", "-")
     folder = Path(a.artifacts).resolve() / f"{name}-{time.strftime('%Y%m%dT%H%M%S')}"
     folder.mkdir(parents=True)
@@ -479,13 +524,17 @@ def cmd_build(a):
         evidence_path.write_text(json.dumps(conform_record, indent=2, default=str) + "\n")
         conform["evidence"] = str(evidence_path)
     stage_receipt, stage_receipt_path = measured(cmd, backend, "stage", folder, version=version)
-    stage = json.loads(stage_out.read_text()) if stage_out.is_file() else {"ok": False, "reason": "stage wrote nothing"}
+    if stage_receipt.get("exit_code") == 0:        # the stage wrote and read back its project: the staging word
+        restamp(stage_receipt, stage_receipt_path, *run_status("synthetic-tested", backend))
+    stage = json.loads(stage_out.read_text()) if stage_out.is_file() else backends.stamp(
+        {"ok": False, "reason": "stage wrote nothing"}, backends.FAILED_CEILING, "run-evidence")
     record = {"schema": "splice87.independent-build/1", "backend": backend, "variant": a.variant, "name": name,
               "negotiation": report, "stage": stage, "receipts": receipts + [str(stage_receipt_path)],
               "media": stage.get("media", "proxy" if a.proxies else "original"), "proxies": stage.get("proxies"),
               "production_sha256": hashlib.sha256(Path(a.production).read_bytes()).hexdigest(),
               "conform": conform,
-              "status": "synthetic-tested" if stage.get("ok") else "failed", "render": None}
+              "outcome": "synthetic-tested" if stage.get("ok") else "failed", "render": None,
+              "backend_choice": choice}
     if stage.get("ok") and a.render:
         output = folder / (f"{name}.unmastered.mp4" if a.master else f"{name}.mp4")
         if backend == "fablecut":
@@ -501,10 +550,14 @@ def cmd_build(a):
         check = check_render(output, expected_output(production, a.variant)) if render_receipt.get("exit_code") == 0 \
             else {"ok": False, "reason": render_receipt.get("error") or f"exit {render_receipt.get('exit_code')}"}
         record["render"] = {"output": str(output), **check}
+        if render_receipt.get("exit_code") == 0:
+            restamp(render_receipt, render_receipt_path, *run_status(
+                ("draft-validated" if record["media"] == "proxy" else "render-validated") if check["ok"]
+                else "synthetic-tested", backend))
         if record["media"] == "proxy":
             record["render"]["master"] = False      # a draft from proxies; a master renders from the originals
         # a draft from proxies is validated as a draft, never with the word a master earns
-        record["status"] = ("draft-validated" if record["media"] == "proxy" else "render-validated") if check["ok"] \
+        record["outcome"] = ("draft-validated" if record["media"] == "proxy" else "render-validated") if check["ok"] \
             else "failed"
         if check["ok"] and conform.get("evidence") and a.render:
             readback = conform_readback(production, a, conform["evidence"], output, folder, name)
@@ -512,12 +565,14 @@ def cmd_build(a):
             if not readback["ok"]:
                 # the picture or sound at a clip boundary is not what was planned: this is not a successful render
                 # (intent.render_receipt_note reads render.ok), and nothing downstream may master it
-                record["status"] = "failed"
+                record["outcome"] = "failed"
+                restamp(render_receipt, render_receipt_path, *run_status("failed", backend))
                 record["render"]["ok"] = False
                 record["render"]["problems"] = record["render"].get("problems", []) + readback["problems"]
                 check = {**check, "ok": False}
-            elif readback["unverified_count"] and record["status"] == "render-validated":
-                record["status"] = "synthetic-tested"     # something at a boundary could not be proved against the source
+            elif readback["unverified_count"] and record["outcome"] == "render-validated":
+                record["outcome"] = "synthetic-tested"     # something at a boundary could not be proved against the source
+                restamp(render_receipt, render_receipt_path, *run_status("synthetic-tested", backend))
         if a.master and check["ok"]:
             master_audio = master_step(a, backend, folder, name, output, production, version)
             record["receipts"].append(master_audio.pop("receipt"))
@@ -526,18 +581,20 @@ def cmd_build(a):
                 record["render"]["unmastered"] = str(output)
                 record["render"]["output"] = master_audio["output"]
             else:
-                record["status"] = "failed"     # mastering was asked for and nothing was delivered
-    record["master"] = record["media"] != "proxy" and bool(record["render"]) and record["status"] == "render-validated"
-    record["ok"] = record["status"] != "failed"
+                record["outcome"] = "failed"    # mastering was asked for and nothing was delivered
+    record["master"] = record["media"] != "proxy" and bool(record["render"]) and record["outcome"] == "render-validated"
+    record["ok"] = record["outcome"] != "failed"
+    status, basis = run_status(record["outcome"], backend)
+    backends.stamp(record, status, basis)
     master_audio = (record["render"] or {}).get("master_audio")
     (folder / f"{name}.result.json").write_text(json.dumps(record, indent=2, default=str) + "\n")
     pointer = Path(a.project) / ".film-editor" / "independent" / f"{name}.json"
     pointer.parent.mkdir(parents=True, exist_ok=True)
     pointer.write_text(json.dumps({"result": str(folder / f"{name}.result.json"), "status": record["status"],
-                                   "media": record["media"], "master": record["master"], "backend": backend,
+                                   "outcome": record["outcome"], "status_basis": record["status_basis"], "media": record["media"], "master": record["master"], "backend": backend,
                                    "master_audio": master_audio and master_audio["status"],
                                    "at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}, indent=2) + "\n")
-    summary = f"{backend} {name}: {record['status']}; project {', '.join(stage.get('artifacts') or [])}"
+    summary = f"{backend} {name}: {record['outcome']} (status {record['status']}); project {', '.join(stage.get('artifacts') or [])}"
     if record["render"]:
         summary += f"; render {record['render']['output']} " + ("ok" if record["render"]["ok"] else str(record["render"]))
     if master_audio:
@@ -572,6 +629,21 @@ def conform_readback(production, a, evidence_path, output, folder, name):
             "fully_verified": bool(report.get("fully_verified")),
             "audio_tolerance_ms": report.get("audio_tolerance_ms"),
             "evidence_level": report.get("evidence_level")}
+
+
+def record_first_choice(project, backend):
+    """The first explicit build on a production records its backend (through `backend_plan.select`, the only
+    writer), so a later build with another backend is a refused change instead of a silent one. A production that
+    already records this backend, or has Premiere work and so never reaches here, is left as it is. -> the choice."""
+    root = Path(project)
+    root.mkdir(parents=True, exist_ok=True)       # the pointer written after the build creates it anyway
+    current = read_choice(root)
+    if current is not None:
+        return {"backend": current["backend"], "recorded_by": "earlier selection"}
+    manifests = backend_plan.load_manifests()
+    doc, wrote = backend_plan.select(root, backend, {backend: {"status": "available"}}, manifests,
+                                     reason="first explicit build")
+    return {"backend": doc["backend"], "recorded_by": "this build" if wrote else "earlier selection"}
 
 
 def master_step(a, backend, folder, name, unmastered, production, version):
@@ -634,7 +706,7 @@ def cmd_import(a):
     """Read a saved FableCut project back into a canonical revision (only mapped, verified fields)."""
     from backends import fablecut_import as fi
     production = json.loads(Path(a.production).read_text())
-    record = json.loads(Path(a.result).read_text())
+    record = load_result(a.result)
     stage = record.get("stage") or {}
     if record.get("backend") != "fablecut" or not stage.get("project_id") or not stage.get("ok"):
         print("the result is not a successfully staged FableCut build", file=sys.stderr)

@@ -111,7 +111,7 @@ class IndependentBuildEntrypoint(unittest.TestCase):
             self.assertEqual(self.ib.resolve_backend(None, self.root), ("kdenlive-mlt", None))
             backend, why = self.ib.resolve_backend("fablecut", self.root)
         self.assertIsNone(backend)
-        self.assertIn("change-reason", why)
+        self.assertIn("change-backend", why)
 
     def test_premiere_is_not_an_independent_build(self):
         with patch.object(self.ib, "read_choice", return_value={"backend": "premiere-native"}):

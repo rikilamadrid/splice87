@@ -9,6 +9,7 @@ from pathlib import Path
 import build_receipt
 import native_build as nb
 import production_model as pm
+import backends
 from backends import Unsupported
 from storage_plan import digest_file
 
@@ -23,7 +24,19 @@ AUDIO = {"gain_db", "fade_in", "fade_out", "fade_in_frames", "fade_out_frames"}
 
 def capabilities():
     manifest = SCRIPTS.parent / "references" / "backends" / f"{BACKEND_ID}.json"
-    return json.loads(manifest.read_text())
+    return backends.normalize_capabilities(json.loads(manifest.read_text()))
+
+
+def _status(word):
+    return {"status": word, "status_basis": "run-evidence"}
+
+
+def build_status(evidence, ok):
+    """Status of a build record: the evidence the caller can vouch for, never more than the manifest supports and
+    never more than "implemented" for a build that failed or whose readback found problems."""
+    ceiling = backends.status_of(capabilities())[0]
+    word = backends.weakest(evidence, ceiling)
+    return word if ok else backends.cap(word, backends.FAILED_CEILING)
 
 
 def plan(element):
@@ -188,8 +201,13 @@ def verify(production, actual):
 
 
 def build(production, *, sources, project, expect_project, name, artifacts, variant="default", update_from=None,
-          resume=False, max_ops=0):
-    """Execute through the existing guarded CLI and measure every build invocation."""
+          resume=False, max_ops=0, evidence="fake-connector-tested"):
+    """Execute through the existing guarded CLI and measure every build invocation.
+
+    `evidence` is the strongest status the caller can vouch for. The adapter cannot tell a real application from
+    a simulated connector, so the default claims the weaker; pass "native-tested" only for a real, leased
+    application run (a disposable project)."""
+    backends.check_status(evidence)
     from backend_plan import read_choice
 
     choice = read_choice(project)
@@ -211,14 +229,16 @@ def build(production, *, sources, project, expect_project, name, artifacts, vari
     receipt = build_receipt.run(cmd, BACKEND_ID, label=name, watch=[str(folder)],
                                 apps=["Adobe Premiere Pro"], outputs=[str(report_path)],
                                 journals=[str(nb.journal_path(project, name))],
-                                events_file=str(report_path.with_suffix(".events.json")))
+                                events_file=str(report_path.with_suffix(".events.json")),
+                                status=build_status(evidence, True))
     build_receipt.write_atomic(receipt_path, receipt)
     if receipt.get("exit_code") != 0 or not report_path.is_file():
-        return {"ok": False, "exit": receipt.get("exit_code"), "artifacts": [str(folder)], "readback": None}
+        return {"ok": False, "exit": receipt.get("exit_code"), "artifacts": [str(folder)], "readback": None,
+                **_status(build_status(evidence, False))}
     actual = json.loads(report_path.read_text()) | {"variant": variant}
     readback = verify(production, actual)
     artifacts = [str(plan_path), str(report_path), str(receipt_path)]
     if actual.get("saved") and (save := actual.get("last_verified_save") or {}).get("path"):
         artifacts.append(save["path"])
-    return {"ok": readback["ok"] and actual.get("saved") is True,
-            "artifacts": artifacts, "readback": readback}
+    ok = readback["ok"] and actual.get("saved") is True
+    return {"ok": ok, "artifacts": artifacts, "readback": readback, **_status(build_status(evidence, ok))}
