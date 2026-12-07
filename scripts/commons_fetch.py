@@ -19,7 +19,7 @@ A re-fetch of a recorded path replaces its record.
 
 What else is refused. A page that says attribution is required, or that lists usage restrictions (personality,
 trademark and so on), is refused even when it says CC0 or public domain. Downloads go only to https hosts
-commons.wikimedia.org and upload.wikimedia.org, and every redirect is checked against the same list. An original
+commons.wikimedia.org, upload.wikimedia.org and thumb.wikimedia.org (where a scaled photograph is served), and every redirect is checked against the same list. An original
 (video, audio, unscaled image) is verified against the sha1 Commons reports; a scaled photograph cannot be, and its
 record says `sha1_verified: false`.
 
@@ -63,7 +63,7 @@ PAGE = "https://commons.wikimedia.org/wiki/File:"
 CC0_URL = "https://creativecommons.org/publicdomain/zero/1.0/"
 PD_URL = "https://creativecommons.org/publicdomain/mark/1.0/"
 IMAGE_MIME = ("image/jpeg", "image/png", "image/webp", "image/tiff")
-ALLOWED_HOSTS = ("commons.wikimedia.org", "upload.wikimedia.org")
+ALLOWED_HOSTS = ("commons.wikimedia.org", "upload.wikimedia.org", "thumb.wikimedia.org")
 OVER_LIMIT_SLACK = 1_000_000
 
 
@@ -254,23 +254,25 @@ def fetch(titles, dest, role="", width=2400, max_mb=120.0, provenance=None, dry_
     except FileExistsError:
         raise Refused(f"{folder} already exists; a fetch always writes into a fresh subfolder")
     records = []
-    for info, name in zip(infos, names):
-        scaled = info["mime"] in IMAGE_MIME and bool(width)
-        info["width_requested"] = width if scaled else None
-        url = check_url(download_url(info, width))
-        cap = max_mb * 1e6
-        if allow_over_limit and info["bytes"] and not scaled:
-            cap = max(cap, info["bytes"] + OVER_LIMIT_SLACK)
-        target = folder / name
-        with opener(url) as r:
-            n, sha1 = _stream(r, target, cap)
-        if not scaled and info["sha1"] and sha1 != info["sha1"]:
-            target.unlink(missing_ok=True)
-            raise Refused(f"{info['title']}: sha1 {sha1} differs from the {info['sha1']} Commons reports; file removed")
-        info["sha1_verified"] = bool(not scaled and info["sha1"])
-        records.append(record_for(target, str(Path(dest.name) / sub / name), info, url, role or info["description"] or "fetched file", when))
-    if provenance:
-        write_provenance(provenance, records)
+    try:
+        for info, name in zip(infos, names):
+            scaled = info["mime"] in IMAGE_MIME and bool(width)
+            info["width_requested"] = width if scaled else None
+            url = check_url(download_url(info, width))
+            cap = max_mb * 1e6
+            if allow_over_limit and info["bytes"] and not scaled:
+                cap = max(cap, info["bytes"] + OVER_LIMIT_SLACK)
+            target = folder / name
+            with opener(url) as r:
+                n, sha1 = _stream(r, target, cap)
+            if not scaled and info["sha1"] and sha1 != info["sha1"]:
+                target.unlink(missing_ok=True)
+                raise Refused(f"{info['title']}: sha1 {sha1} differs from the {info['sha1']} Commons reports; file removed")
+            info["sha1_verified"] = bool(not scaled and info["sha1"])
+            records.append(record_for(target, str(Path(dest.name) / sub / name), info, url, role or info["description"] or "fetched file", when))
+    finally:
+        if provenance and records:      # a later file failing never leaves earlier, kept files without their record
+            write_provenance(provenance, records)
     return records
 
 

@@ -163,6 +163,7 @@ class Hardening(unittest.TestCase):
             shutil.rmtree(d, ignore_errors=True)
 
     def test_only_https_wikimedia_hosts_and_their_redirects(self):
+        cf.check_url("https://thumb.wikimedia.org/wikipedia/commons/thumb/a/ab/x.jpg/2400px-x.jpg")
         for bad in ("http://upload.wikimedia.org/x", "https://example.com/x.webm", "https://upload.wikimedia.org.evil.net/x", "file:///etc/passwd"):
             with self.assertRaises(cf.Refused, msg=bad):
                 cf.check_url(bad)
@@ -204,6 +205,19 @@ class Hardening(unittest.TestCase):
             api2 = fake_api({"x.webm": page("x.webm", size=len(body))})
             with self.assertRaises(cf.Refused):
                 cf.fetch(["x.webm"], d / "m", max_mb=1, allow_over_limit=True, call=api2, opener=lambda u: FakeResponse(b"z" * 4_000_000), subfolder="g")
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_a_later_failure_still_records_the_files_already_kept(self):
+        d = Path(tempfile.mkdtemp())
+        try:
+            api = fake_api({"a.webm": page("a.webm", sha1=sha1(b"AAA")), "b.webm": page("b.webm", sha1=sha1(b"expected"))})
+            bodies = {"a.webm": b"AAA", "b.webm": b"corrupt"}
+            with self.assertRaises(cf.Refused):
+                cf.fetch(["a.webm", "b.webm"], d / "m", call=api, opener=lambda u: FakeResponse(bodies[u.rsplit("/", 1)[1]]), subfolder="f", provenance=d / "P.json")
+            doc = json.loads((d / "P.json").read_text())
+            self.assertEqual([f["path"] for f in doc["files"]], ["m/f/a.webm"])
+            self.assertFalse((d / "m" / "f" / "b.webm").exists())
         finally:
             shutil.rmtree(d, ignore_errors=True)
 
