@@ -19,11 +19,17 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import commons_fetch as cf  # noqa: E402
 
 
-def page(title, licence="CC0", key="cc0", mime="video/webm", size=1000, artist="<a href='x'>A. Photographer</a>"):
+def page(title, licence="CC0", key="cc0", mime="video/webm", size=1000, artist="<a href='x'>A. Photographer</a>", sha1="abc", url=None, extra=None):
+    em = {"LicenseShortName": {"value": licence}, "License": {"value": key}, "Artist": {"value": artist},
+          "ImageDescription": {"value": "<b>A brook</b> in a park"}}
+    em.update(extra or {})
     return {"query": {"pages": {"1": {"title": "File:" + title, "imageinfo": [{
-        "size": size, "mime": mime, "url": "https://upload.wikimedia.org/x/" + title, "sha1": "abc", "width": 100, "height": 50,
-        "extmetadata": {"LicenseShortName": {"value": licence}, "License": {"value": key}, "Artist": {"value": artist},
-                        "ImageDescription": {"value": "<b>A brook</b> in a park"}}}]}}}}
+        "size": size, "mime": mime, "url": url or "https://upload.wikimedia.org/x/" + title, "sha1": sha1, "width": 100, "height": 50,
+        "extmetadata": em}]}}}}
+
+
+def sha1(b):
+    return hashlib.sha1(b).hexdigest()
 
 
 def fake_api(table):
@@ -77,16 +83,17 @@ class Record(unittest.TestCase):
     def test_download_is_recorded_in_the_fixture_format_with_sha_and_date(self):
         d = Path(tempfile.mkdtemp())
         try:
-            api = fake_api({"Brook, one.webm": page("Brook, one.webm")})
+            api = fake_api({"Brook, one.webm": page("Brook, one.webm", sha1=sha1(b"VIDEO-BYTES"))})
             urls = []
 
             def opener(u):
                 urls.append(u)
                 return FakeResponse(b"VIDEO-BYTES")
             recs = cf.fetch(["File:Brook, one.webm"], d / "commons", role="real footage", provenance=d / "PROVENANCE.json", call=api, opener=opener,
-                            now="2026-12-07")
+                            now="2026-12-07", subfolder="f1")
             (r,) = recs
-            self.assertEqual(r["path"], "commons/Brook_one.webm")
+            self.assertEqual(r["path"], "commons/f1/Brook_one.webm")
+            self.assertTrue(r["sha1_verified"])
             self.assertEqual(r["sha256"], hashlib.sha256(b"VIDEO-BYTES").hexdigest())
             self.assertEqual((r["licence"], r["fetch_date"], r["author"]), ("CC0", "2026-12-07", "A. Photographer"))
             self.assertTrue(r["licence_page"].startswith("https://commons.wikimedia.org/wiki/File:Brook"))
@@ -95,10 +102,12 @@ class Record(unittest.TestCase):
             self.assertEqual(urls, ["https://upload.wikimedia.org/x/Brook, one.webm"], "video is the original file, not a scaled thumbnail")
             doc = json.loads((d / "PROVENANCE.json").read_text())
             self.assertEqual(doc["total_bytes"], len(b"VIDEO-BYTES"))
-            cf.fetch(["Brook, one.webm"], d / "commons", provenance=d / "PROVENANCE.json", call=api, opener=lambda u: FakeResponse(b"AGAIN"), now="2026-12-08")
-            doc = json.loads((d / "PROVENANCE.json").read_text())
-            self.assertEqual([f["path"] for f in doc["files"]], ["commons/Brook_one.webm"], "a re-fetch replaces its record")
-            self.assertEqual(doc["files"][0]["fetch_date"], "2026-12-08")
+            with self.assertRaises(cf.Refused):
+                cf.fetch(["Brook, one.webm"], d / "commons", provenance=d / "PROVENANCE.json", call=api, opener=lambda u: FakeResponse(b"AGAIN"), subfolder="f1")
+            self.assertEqual((d / "commons" / "f1" / "Brook_one.webm").read_bytes(), b"VIDEO-BYTES", "a second fetch never overwrites")
+            api2 = fake_api({"Brook, one.webm": page("Brook, one.webm", sha1=sha1(b"AGAIN"))})
+            r2 = cf.fetch(["Brook, one.webm"], d / "commons", provenance=d / "PROVENANCE.json", call=api2, opener=lambda u: FakeResponse(b"AGAIN"), now="2026-12-08")
+            self.assertTrue(r2[0]["path"].startswith("commons/fetch-"), "the default is a fresh timestamped subfolder")
         finally:
             shutil.rmtree(d, ignore_errors=True)
 
@@ -111,6 +120,112 @@ class Record(unittest.TestCase):
             rows = cf.fetch(["p.jpg"], d / "m", dry_run=True, call=api, opener=lambda u: self.fail("downloaded"))
             self.assertEqual(rows[0]["licence"], "CC0")
             self.assertFalse((d / "m").exists())
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+
+class Hardening(unittest.TestCase):
+    def fetch_one(self, d, pg, body=b"DATA", **kw):
+        api = fake_api({"x.webm": pg})
+        return cf.fetch(["x.webm"], d / "m", call=api, opener=lambda u: FakeResponse(body), subfolder="f", **kw)
+
+    def test_attribution_required_and_restrictions_are_refused_even_for_cc0(self):
+        d = Path(tempfile.mkdtemp())
+        try:
+            with self.assertRaises(cf.Refused) as e:
+                self.fetch_one(d, page("x.webm", extra={"AttributionRequired": {"value": "true"}}))
+            self.assertIn("attribution", str(e.exception))
+            with self.assertRaises(cf.Refused) as e:
+                self.fetch_one(d, page("x.webm", extra={"Restrictions": {"value": "personality"}}))
+            self.assertIn("restrictions", str(e.exception))
+            self.assertFalse((d / "m").exists())
+            self.fetch_one(d, page("x.webm", sha1=sha1(b"DATA"), extra={"AttributionRequired": {"value": "false"}}))
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_a_sha1_mismatch_removes_the_file_and_refuses(self):
+        d = Path(tempfile.mkdtemp())
+        try:
+            with self.assertRaises(cf.Refused) as e:
+                self.fetch_one(d, page("x.webm", sha1=sha1(b"other")))
+            self.assertIn("sha1", str(e.exception))
+            self.assertEqual(list((d / "m" / "f").iterdir()), [])
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_a_scaled_photograph_cannot_be_verified_and_says_so(self):
+        d = Path(tempfile.mkdtemp())
+        try:
+            api = fake_api({"x.webm": page("x.webm", mime="image/jpeg", sha1="whatever")})
+            (r,) = cf.fetch(["x.webm"], d / "m", call=api, opener=lambda u: FakeResponse(b"JPG"), subfolder="f")
+            self.assertFalse(r["sha1_verified"])
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_only_https_wikimedia_hosts_and_their_redirects(self):
+        for bad in ("http://upload.wikimedia.org/x", "https://example.com/x.webm", "https://upload.wikimedia.org.evil.net/x", "file:///etc/passwd"):
+            with self.assertRaises(cf.Refused, msg=bad):
+                cf.check_url(bad)
+        cf.check_url("https://upload.wikimedia.org/wikipedia/commons/a/ab/x.webm")
+        d = Path(tempfile.mkdtemp())
+        try:
+            with self.assertRaises(cf.Refused):
+                cf.fetch(["x.webm"], d / "m", call=fake_api({"x.webm": page("x.webm", url="https://evil.example/x.webm")}), opener=lambda u: self.fail("fetched"))
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+        h = cf._Redirects()
+        req = cf.urllib.request.Request("https://commons.wikimedia.org/wiki/Special:FilePath/x.jpg")
+        with self.assertRaises(cf.Refused):
+            h.redirect_request(req, None, 302, "Found", {}, "https://evil.example/x.jpg")
+        self.assertIsNotNone(h.redirect_request(req, None, 302, "Found", {}, "https://upload.wikimedia.org/x.jpg"))
+
+    def test_the_download_is_cut_off_at_the_cap_while_streaming(self):
+        d = Path(tempfile.mkdtemp())
+        try:
+            api = fake_api({"x.webm": page("x.webm", size=10)})
+            big = FakeResponse(b"x" * 3_000_000)
+            with self.assertRaises(cf.Refused) as e:
+                cf.fetch(["x.webm"], d / "m", max_mb=1, call=api, opener=lambda u: big, subfolder="f")
+            self.assertIn("cap", str(e.exception))
+            self.assertEqual(list((d / "m" / "f").iterdir()), [], "no partial file is left behind")
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_allow_over_limit_lets_one_file_through_up_to_its_reported_size(self):
+        d = Path(tempfile.mkdtemp())
+        try:
+            body = b"y" * 2_000_000
+            api = fake_api({"x.webm": page("x.webm", size=len(body), sha1=sha1(body))})
+            with self.assertRaises(cf.Refused) as e:
+                cf.fetch(["x.webm"], d / "m", max_mb=1, call=api, opener=lambda u: FakeResponse(body), subfolder="f")
+            self.assertIn("--allow-over-limit", str(e.exception))
+            (r,) = cf.fetch(["x.webm"], d / "m", max_mb=1, allow_over_limit=True, call=api, opener=lambda u: FakeResponse(body), subfolder="f")
+            self.assertEqual(r["bytes"], len(body))
+            api2 = fake_api({"x.webm": page("x.webm", size=len(body))})
+            with self.assertRaises(cf.Refused):
+                cf.fetch(["x.webm"], d / "m", max_mb=1, allow_over_limit=True, call=api2, opener=lambda u: FakeResponse(b"z" * 4_000_000), subfolder="g")
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_local_names_are_sanitised_and_collisions_refused(self):
+        self.assertEqual(cf.safe_name("../../etc/pass wd.webm"), "pass_wd.webm")
+        self.assertEqual(cf.safe_name(".hidden"), "hidden")
+        self.assertEqual(cf.safe_name("A\\B/C d,e;f.ogg"), "C_def.ogg")
+        self.assertEqual(cf.safe_name("Brook, one.webm"), "Brook_one.webm")
+        api = fake_api({"a b.webm": page("a b.webm"), "a_b.webm": page("a_b.webm")})
+        with self.assertRaises(cf.Refused) as e:
+            cf.fetch(["a b.webm", "a_b.webm"], tempfile.mkdtemp(), call=api, opener=lambda u: self.fail("fetched"))
+        self.assertIn("same local file name", str(e.exception))
+
+    def test_a_subfolder_that_exists_or_climbs_is_refused(self):
+        d = Path(tempfile.mkdtemp())
+        try:
+            api = fake_api({"x.webm": page("x.webm")})
+            (d / "m" / "f").mkdir(parents=True)
+            with self.assertRaises(cf.Refused):
+                cf.fetch(["x.webm"], d / "m", call=api, opener=lambda u: self.fail("fetched"), subfolder="f")
+            with self.assertRaises(cf.Refused):
+                cf.fetch(["x.webm"], d / "m", call=api, opener=lambda u: self.fail("fetched"), subfolder="../up")
         finally:
             shutil.rmtree(d, ignore_errors=True)
 
@@ -133,6 +248,44 @@ class Adopt(unittest.TestCase):
             self.assertEqual(rows[0]["licence"], "CC0")
             self.assertEqual(rows[0]["adopted_from"], str(fx / "PROVENANCE.json"))
             self.assertEqual(json.loads((d / "media" / "PROVENANCE.json").read_text())["files"][0]["sha256"], rows[0]["sha256"])
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_adopt_refuses_a_licence_that_is_not_cc0_or_pd_but_reads_the_licence_url_too(self):
+        d = Path(tempfile.mkdtemp())
+        try:
+            fx = self.fixture(d)
+            for lic, url, ok in (("CC BY-SA 4.0", "https://creativecommons.org/licenses/by-sa/4.0/", False), ("", None, False),
+                                 ("original, generated here (CC0)", "https://creativecommons.org/publicdomain/zero/1.0/", True),
+                                 ("Public Domain", None, True)):
+                row = {"path": "video/a.mp4", "sha256": hashlib.sha256(b"clip").hexdigest(), "licence": lic, "bytes": 4}
+                if url:
+                    row["licence_url"] = url
+                (fx / "PROVENANCE.json").write_text(json.dumps({"files": [row]}))
+                if ok:
+                    cf.adopt(fx, ["video/a.mp4"], d / "media")
+                else:
+                    with self.assertRaises(cf.Refused, msg=lic) as e:
+                        cf.adopt(fx, ["video/a.mp4"], d / "media2")
+                    self.assertIn("not CC0 or public domain", str(e.exception))
+            self.assertFalse((d / "media2").exists())
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_adopt_keeps_every_path_inside_the_fixture_and_the_destination(self):
+        d = Path(tempfile.mkdtemp())
+        try:
+            fx = self.fixture(d)
+            (d / "secret.txt").write_text("secret")
+            rows = [{"path": p, "sha256": hashlib.sha256(b"clip").hexdigest(), "licence": "CC0"} for p in ("../secret.txt", str(d / "secret.txt"), "video/link.mp4")]
+            (fx / "PROVENANCE.json").write_text(json.dumps({"files": rows}))
+            (fx / "video" / "link.mp4").symlink_to(d / "secret.txt")
+            for rel in ("../secret.txt", str(d / "secret.txt"), "video/link.mp4"):
+                with self.assertRaises(cf.Refused, msg=rel):
+                    cf.adopt(fx, [rel], d / "media")
+            self.assertFalse((d / "media").exists())
+            with self.assertRaises(cf.Refused):
+                cf.adopt(fx, ["video/../../secret.txt"], d / "media")
         finally:
             shutil.rmtree(d, ignore_errors=True)
 
