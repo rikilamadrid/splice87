@@ -1842,6 +1842,8 @@ def lease_blockers(root):
         if state == "held":
             out.append(f"the {name} of {root.name} is held by another live session "
                        f"({session.describe(lease.get('holder'))})")
+    if session.live_holds(session.lease_path(root)):      # a build of this very session still runs under it
+        out.append(f"a build is still running under the project lease of {root.name}")
     return out
 
 

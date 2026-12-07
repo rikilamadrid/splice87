@@ -419,6 +419,44 @@ class Leases(unittest.TestCase):
         self.assertEqual([e["event"] for e in self.events()].count("release"), 2,
                          "once when A left alone, once when C did: never under a running build")
 
+    def stale_took_then_operator_claim(self):
+        """A build took the lease and died without running its finally (SIGKILL, OOM): `took` and a dead .hold are
+        left. The operator then reclaims the lease with `session.py claim`, which knows nothing of lease.holds/."""
+        holds = self.proj / ".film-editor" / "lease.holds"
+        holds.mkdir(parents=True)
+        (holds / "took").write_text("dead-build")
+        (holds / "dead-build.hold").write_text(json.dumps({"pid": gone_pid()}))
+        self.assertIsNotNone(S.claim_one(self.lease, self.me, self.proj, "the build that died"))
+        self.assertIsNotNone(S.claim_one(self.lease, self.me, self.proj, "operator reclaims"))
+        return holds
+
+    def test_a_stale_took_marker_never_releases_a_lease_the_operator_reclaimed(self):
+        holds = self.stale_took_then_operator_claim()
+        self.assertFalse((holds / "took").exists(), "a claim is a new owner: the old marker is cleared")
+        with self.quiet(), self.hold() as report:
+            self.assertEqual([x["action"] for x in report["leases"]], ["already-held"])
+        self.assertTrue(self.lease.exists(), "the operator's lease is still there after the build")
+        self.assertEqual(json.loads(self.lease.read_text())["note"], "operator reclaims")
+        self.assertNotIn("release", [e["event"] for e in self.events()])
+
+    def test_the_hold_itself_discards_a_stale_marker_even_if_the_claim_did_not_clear_it(self):
+        with mock.patch.object(S, "clear_hold_marker", lambda path: None):
+            holds = self.stale_took_then_operator_claim()
+        self.assertTrue((holds / "took").exists(), "the claim side was disabled for this test")
+        with self.quiet(), self.hold() as report:
+            self.assertEqual([x["action"] for x in report["leases"]], ["already-held"])
+        self.assertTrue(self.lease.exists(), "no live hold was using it, so the stale marker is not believed")
+
+    def test_a_live_hold_keeps_its_marker_when_another_build_joins(self):
+        with self.quiet():
+            first, second = self.hold(), self.hold()
+            first.__enter__()
+            second.__enter__()
+            self.assertTrue((self.proj / ".film-editor" / "lease.holds" / "took").exists())
+            second.__exit__(None, None, None)
+            first.__exit__(None, None, None)
+        self.assertFalse(self.lease.exists(), "the build that took it still releases it")
+
     def test_a_hold_that_died_does_not_keep_the_lease_forever(self):
         with self.quiet():
             with self.hold():

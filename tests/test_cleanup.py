@@ -548,6 +548,15 @@ class FailClosed(Base):
         for c in plan["candidates"]:
             self.assertTrue((self.prod / c["path"]).is_file(), c["path"])
 
+    def test_a_build_still_running_under_the_project_lease_blocks_cleanup(self):
+        holds = self.prod / ".film-editor" / "lease.holds"
+        holds.mkdir(parents=True)
+        self.assertEqual(C.lease_blockers(self.prod), [])
+        (holds / "gone.hold").write_text(json.dumps({"pid": 2 ** 22 + 12345}))      # a dead registration is no blocker
+        self.assertEqual(C.lease_blockers(self.prod), [])
+        (holds / "live.hold").write_text(json.dumps({"pid": os.getpid()}))
+        self.assertTrue(any("build is still running" in b for b in C.lease_blockers(self.prod)))
+
     def test_project_saved_after_the_plan_refuses_the_whole_plan(self):
         plan = self.plan()
         data = (self.prod / "Trip.prproj").read_bytes()

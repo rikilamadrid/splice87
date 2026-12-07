@@ -155,7 +155,10 @@ environment, no other session open in the project, no uncleared handoff leftover
 releases only what it took, and only when no other build of the same session is still using the lease: each hold
 registers a nonce in `.film-editor/lease.holds/` and the last one to leave releases (a registration whose process is
 gone is ignored and pruned). The folder's `.lock` file is never unlinked (a lock file that comes and goes lets two holds
-lock two different inodes), and a holder checks after `flock` that it locked the file now at that path. The project path is resolved first, so a link or relative path names one lease. A live holder, or native
+lock two different inodes), and a holder checks after `flock` that it locked the file now at that path. The `took` marker records that a hold took
+the lease: a hold that finds the lease already its own with no live build registered discards a stale marker, and every
+`claim_one` clears it (a claim is a new owner), so a build that died cannot make a later build release the operator's
+lease. Cleanup treats a live registration as a blocker (`lease_blockers`). The project path is resolved first, so a link or relative path names one lease. A live holder, or native
 operations in flight that nobody has confirmed, refuse it; a stale or zombie holder goes through the same recovery path
 as `session.py recover` (#69, #89). An application lease is verified, never claimed. Without a harness session no lease
 can be owned, so nothing is written: a free lease passes (reported `checked-only`) and a held one refuses. `plan`

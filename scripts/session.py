@@ -1126,7 +1126,47 @@ def claim_one(path, env, project, note, acknowledge_inflight=False, *, already_l
         save(gen_file(path), gen)
         save(path, body)
         log_event(project, {"event": "claim", "lease": path.name, "by": env, "note": note, "generation": gen})
+        clear_hold_marker(path)
     return gen
+
+
+def holds_dir(path):
+    """Where backends.safety registers the builds that hold a project lease (beside the lease file)."""
+    return path.parent / (path.stem + ".holds")
+
+
+def clear_hold_marker(path):
+    """A claim is a new owner: the `took` marker of an earlier build (one that may have died without releasing) no
+    longer says that a build took this lease, so a later build must not release it. Best effort, never raises."""
+    try:
+        (holds_dir(path) / "took").unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def live_holds(path):
+    """The builds still running under a project lease (registrations in lease.holds/ whose process is alive).
+    Read only: nothing is pruned."""
+    live = []
+    try:
+        files = sorted(holds_dir(path).glob("*.hold"))
+    except OSError:
+        return live
+    for f in files:
+        try:
+            pid = json.loads(f.read_text()).get("pid")
+        except (OSError, ValueError):
+            continue
+        if not isinstance(pid, int):
+            continue
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            continue
+        except OSError:
+            pass                              # alive, but not ours to signal
+        live.append(f.stem)
+    return live
 
 
 def cmd_claim(a):

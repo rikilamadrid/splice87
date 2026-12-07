@@ -197,6 +197,10 @@ def hold(manifest, project, *, harness=None, note="independent build", acknowled
             with (holds.locked() if holds else contextlib.nullcontext()):
                 state, _ = session.lease_state(path, env)
                 if state == "mine":
+                    if holds and not holds.others():
+                        # no live build is using it: a `took` marker left by one that died is stale, and the lease
+                        # may since have been reclaimed by the operator. This hold did not take it.
+                        (holds.dir / "took").unlink(missing_ok=True)
                     report["leases"].append({"lease": name, "action": "already-held"})
                 elif not env.get("pid"):
                     if state != "free":
