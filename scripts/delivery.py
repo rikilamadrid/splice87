@@ -20,7 +20,7 @@ Package (exports/delivery.json, paths relative to the project root):
    "reel_cover": {...same...},
    "metadata": {"title": "exports/publication/title.txt", "description": "exports/publication/description.md",
                 "credits": "exports/publication/credits.md"},
-   "premiere_project": "My Film.prproj",
+   "premiere_project": "My Film.prproj",           (or "editable_project": "path/timeline.kdenlive" on the independent route)
    "creative_review": {"file": "editing/review-notes.md", "reviewer": "...", "author": "...",
                        "record": "editing/review-record.json",     (bound to the master's sha256: story_review.py)
                        "plan": "editing/plan.json",                (optional: also checks the plan hash at review)
@@ -548,9 +548,17 @@ def check(root, package=None):
                 problems.append("publication credits: name the music and give a rights assessment (headings Music, Rights)")
             else:
                 verified.append("music credits and rights assessment")
-    pj = path(pkg.get("premiere_project"), "editable Premiere project")
-    if pj and pj.suffix != ".prproj":
-        problems.append(f"editable Premiere project: {pj.name} is not a .prproj")
+    if pkg.get("premiere_project") is None and pkg.get("editable_project") is not None:
+        # an independent-route production (Kdenlive/MLT): its editable project is the .kdenlive the build wrote
+        ep = path(pkg.get("editable_project"), "editable project")
+        if ep and ep.suffix.lower() not in (".kdenlive", ".prproj"):
+            problems.append(f"editable project: {ep.name} is not a .kdenlive or .prproj project")
+        elif ep:
+            verified.append(f"editable project: {pkg['editable_project']}")
+    else:
+        pj = path(pkg.get("premiere_project"), "editable Premiere project")
+        if pj and pj.suffix != ".prproj":
+            problems.append(f"editable Premiere project: {pj.name} is not a .prproj")
     cr = pkg.get("creative_review")
     cr = cr if isinstance(cr, dict) else {}
     if path(cr.get("file"), "independent creative review"):
