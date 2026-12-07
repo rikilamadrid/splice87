@@ -173,6 +173,25 @@ class Classification(Base):
         self.reload()
         self.assertEqual(len(self.versions()["v04"]["validated"]["sha256"]), 64)
 
+    def test_native_edition_is_bound_only_to_its_exact_validated_master(self):
+        project = self.root / "fixture.prproj"
+        project.write_text("<PremiereData><Sequence><Name>Film v04</Name></Sequence></PremiereData>")
+        master = self.root / "exports" / "Film v04.mp4"
+        qa_path = Path(f"{master}.qa.json")
+        qa = {
+            "sha256": SP.digest_file(master), "loudness_ok": True, "true_peak_ok": True,
+            "native_sequence": {"project": str(project), "sequence_id": "id-04", "name": "Film v04",
+                                "width": 64, "height": 64, "duration": 1, "fps": 25},
+            "probe": {"duration": 1, "streams": [{"codec_type": "video", "width": 64, "height": 64}]},
+        }
+        qa_path.write_text(json.dumps(qa))
+        version = R.validate(self.root, "*", "v04", master, "tester")
+        self.assertEqual(version["native_editions"]["1x1"]["sequence_id"], "id-04")
+        self.assertEqual(version["native_editions"]["1x1"]["project"], "fixture.prproj")
+        qa["sha256"] = "0" * 64
+        qa_path.write_text(json.dumps(qa))
+        self.assertIsNone(R.native_edition(self.root, master, SP.digest_file(master), 4, "*"))
+
     def test_the_default_archive_comes_from_the_configured_archive_role_root(self):
         cfg = self.tmp / "roots.json"
         cfg.write_text(json.dumps({"roots": [{"path": str(self.tmp / "arch"), "kind": "internal", "role": "archive"}]}))

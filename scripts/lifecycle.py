@@ -547,6 +547,42 @@ def sequence_media(prproj, names):
     return out
 
 
+def sequence_nesting(prproj):
+    """({sequence name: sorted names of the OTHER sequences reachable from it}, [every sequence name in the file]).
+    Same object-graph walk as sequence_media (ObjectRef / ObjectURef), so a nested sequence, a sequence inside a
+    subclip or a multicam counts, transitively. Over-inclusion only makes a guard stricter. Duplicated names merge."""
+    root = _read_prproj(prproj)
+    by_id = {}
+    for el in root.iter():
+        for attr in ("ObjectID", "ObjectUID"):
+            if el.get(attr):
+                by_id[el.get(attr)] = el
+
+    def name_of(seq):
+        return next((c.text.strip() for c in seq if _local(c.tag) == "Name" and c.text), None)
+    nested, names = {}, []
+    for seq in (el for el in root.iter() if _local(el.tag) == "Sequence"):
+        name = name_of(seq)
+        if name is None:
+            continue
+        names.append(name)
+        seen, stack, found = set(), [seq], set()
+        while stack:
+            el = stack.pop()
+            if id(el) in seen:
+                continue
+            seen.add(id(el))
+            if _local(el.tag) == "Sequence" and el is not seq and name_of(el):
+                found.add(name_of(el))
+            for d in el.iter():
+                for attr in ("ObjectRef", "ObjectURef"):
+                    target = by_id.get(d.get(attr)) if d.get(attr) else None
+                    if target is not None and id(target) not in seen:
+                        stack.append(target)
+        nested.setdefault(name, set()).update(found - {name})
+    return {n: sorted(v) for n, v in nested.items()}, list(dict.fromkeys(names))
+
+
 # ---------------------------------------------------------------- vault verification
 
 def vault_root(vault_config=None, inspector=None):

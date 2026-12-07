@@ -77,6 +77,47 @@ def gate(root, film=None):
 versions_locked = C.versions_locked        # one lock for every writer of versions.json
 
 
+def native_edition(root, master, digest, version, film):
+    """Read exact export QA from native_finish and bind it to a saved native edition."""
+    from math import gcd
+    from native_retention import parse_identity, words
+
+    sidecar = Path(f"{master}.qa.json")
+    if sidecar.is_symlink() or not sidecar.is_file():
+        return None
+    try:
+        qa = json.loads(sidecar.read_text())
+        info = qa["native_sequence"]
+        if qa["sha256"] != digest or qa.get("loudness_ok") is not True or qa.get("true_peak_ok") is not True:
+            return None
+        if not isinstance(info["sequence_id"], str) or not info["sequence_id"]:
+            return None
+        ident = parse_identity(info["name"])
+        if ident["kind"] != "version" or ident["version"] != version or film not in (None, "*") and ident["film"] != words(film):
+            return None
+        project = Path(info["project"]).resolve(strict=True)
+        project_rel = project.relative_to(root).as_posix()
+        if info["name"] not in C.sequences_of(project):
+            return None
+        width, height = info["width"], info["height"]
+        if type(width) is not int or type(height) is not int or min(width, height) <= 0:
+            return None
+        divisor = gcd(width, height)
+        ratio = f"{width // divisor}x{height // divisor}"
+        if ident["format"] not in ("unlabelled", ratio):
+            return None
+        probe = qa["probe"]
+        if not any(s.get("codec_type") == "video" and (s.get("width"), s.get("height")) == (width, height)
+                   for s in probe["streams"]):
+            return None
+        duration, fps = float(info["duration"]), float(info["fps"])
+        if not duration > 0 or not fps > 0 or not abs(float(probe["duration"]) - duration) <= 1 / fps + 0.001:
+            return None
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, SyntaxError):
+        return None
+    return ratio, {"project": project_rel, "sequence_id": info["sequence_id"], "name": info["name"]}
+
+
 def validate(root, film, version, master, by, now=None):
     root = Path(root).resolve()
     master = Path(master)
@@ -90,6 +131,7 @@ def validate(root, film, version, master, by, now=None):
     if n is None:
         raise Refused(f"{version!r} is not a version (v04)")
     digest = SP.digest_file(master)
+    native = native_edition(root, master, digest, n, film)
     p = root / C.VERSIONS_FILE
     p.parent.mkdir(parents=True, exist_ok=True)
     with versions_locked(root):                     # read-modify-write: two validations never lose each other's record
@@ -97,6 +139,9 @@ def validate(root, film, version, master, by, now=None):
         fdoc = doc["films"].setdefault(film or "*", {"versions": {}})
         rec = fdoc.setdefault("versions", {}).setdefault(f"v{n:02d}", {})
         rec["validated"] = dict(at=time.strftime("%Y-%m-%dT%H:%M:%S"), by=by or "", master=str(master), sha256=digest)
+        if native is not None:
+            ratio, identity = native
+            rec.setdefault("native_editions", {})[ratio] = {**rec["validated"], **identity}
         arts = rec.setdefault("artifacts", [])
         if str(master) not in arts:
             arts.append(str(master))

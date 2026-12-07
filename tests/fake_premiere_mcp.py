@@ -43,6 +43,12 @@ Behaviour from the environment:
   FAKE_IMPORT_HANG_AT  N: the Nth import_media imports its files, then answers only after FAKE_HANG_SECS (default 3)
   FAKE_LEASE_FILE / FAKE_LEASE_LOSE_AFTER  N: after the Nth mutating call the fake writes "lost" into that file
                   (native_build --assume-lease FILE reads it as the lease check: a lease lost mid-build)
+  Sequence retention (native_retention.py): a seeded sequence may carry "media" (absolute paths) and "nests" (names of
+  sequences it contains); save_project then writes a gzip Premiere-like project of exactly those (gzip XML, the shape
+  lifecycle.sequence_media reads), so the saved file always mirrors the fake's sequences.
+  FAKE_DELETE_FAIL      a sequence name whose delete_sequence answers an error
+  FAKE_DELETE_NOOP      a sequence name whose delete_sequence answers success and removes nothing
+  FAKE_DELETE_COLLATERAL  "A=B": deleting sequence A also removes sequence B (a kept one)
   FAKE_BASE_DB    export level offset in dB (default 0): export_sequence writes a 4 s 440 Hz tone with ffmpeg at
                   this level plus the mean track volume, so loudness passes can be measured for real
 """
@@ -64,7 +70,7 @@ TOOLS = ["get_status", "get_project_info", "get_active_sequence", "get_timeline_
          "fade_clip_volume", "get_track_info",
          "add_markers", "set_track_locked", "remove_empty_tracks", "save_project", "set_active_sequence",
          "export_sequence", "get_track_volume", "set_track_volume", "create_bin",
-         "clone_sequence", "create_checkpoint", "save_project_as", "close_project", "create_proxy", "relink_media", "set_scratch_disks", "set_xmp_metadata"]
+         "clone_sequence", "delete_sequence", "create_checkpoint", "save_project_as", "close_project", "create_proxy", "relink_media", "set_scratch_disks", "set_xmp_metadata"]
 TOOLS += [t for t in os.environ.get("FAKE_EXPOSE", "").split(",") if t]
 
 # name -> (has video, has audio, Video Info)
@@ -93,6 +99,41 @@ def load_state():
         state.update(saved)
         for n, info in state["media"].items():
             ITEMS[n] = tuple(info)
+
+
+def prproj_bytes():
+    """A gzip Premiere-like project of the fake's sequences: Sequence -> track group -> track -> item -> subclip -> clip ->
+    source -> Media (paths) or, for a nested sequence, source -> Sequence."""
+    import gzip
+    from xml.sax.saxutils import escape
+    parts, n = ['<?xml version="1.0" encoding="UTF-8"?>', '<PremiereData Version="3">'], [0]
+
+    def oid():
+        n[0] += 1
+        return str(n[0])
+    uids = {q["name"]: f"seq-uid-{i}" for i, q in enumerate(state["sequences"])}
+    for q in state["sequences"]:
+        tg, tr = oid(), f"track-{oid()}"
+        parts.append(f'<Sequence ObjectUID="{uids[q["name"]]}"><Node Version="1"/><Name>{escape(q["name"])}</Name>'
+                     f'<TrackGroups><TrackGroup><Second ObjectRef="{tg}"/></TrackGroup></TrackGroups></Sequence>')
+        items = []
+        sources = [("media", m) for m in q.get("media", [])] + [("nest", m) for m in q.get("nests", []) if m in uids]
+        for kind, m in sources:
+            ti, sc, cl, so = oid(), oid(), oid(), oid()
+            items.append(f'<TrackItem ObjectRef="{ti}"/>')
+            parts.append(f'<VideoClipTrackItem ObjectID="{ti}"><ClipTrackItem><SubClip ObjectRef="{sc}"/></ClipTrackItem></VideoClipTrackItem>')
+            parts.append(f'<SubClip ObjectID="{sc}"><Clip ObjectRef="{cl}"/></SubClip>')
+            parts.append(f'<VideoClip ObjectID="{cl}"><Clip><Source ObjectRef="{so}"/></Clip></VideoClip>')
+            if kind == "media":
+                mu = f"media-{oid()}"
+                parts.append(f'<VideoMediaSource ObjectID="{so}"><MediaSource><Media ObjectURef="{mu}"/></MediaSource></VideoMediaSource>')
+                parts.append(f'<Media ObjectUID="{mu}"><FilePath>{escape(m)}</FilePath><ActualMediaFilePath>{escape(m)}</ActualMediaFilePath></Media>')
+            else:
+                parts.append(f'<SequenceSource ObjectID="{so}"><Source><Sequence ObjectURef="{uids[m]}"/></Source></SequenceSource>')
+        parts.append(f'<VideoTrackGroup ObjectID="{tg}"><TrackGroup><Tracks><Track Index="0" ObjectURef="{tr}"/></Tracks></TrackGroup></VideoTrackGroup>')
+        parts.append(f'<VideoClipTrack ObjectUID="{tr}"><ClipTrack><ClipItems><TrackItems>{"".join(items)}</TrackItems></ClipItems></ClipTrack></VideoClipTrack>')
+    parts.append("</PremiereData>")
+    return gzip.compress("\n".join(parts).encode())
 
 
 def save_state():
@@ -155,7 +196,7 @@ def seq():
 
 
 def seq_summary(q):
-    return {"name": q["name"], "id": q["id"], "width": 1920, "height": 1080, "fps": round(q.get("fps", 30), 4), "duration": 0,
+    return {"name": q["name"], "id": q["id"], "width": q.get("width", 1920), "height": q.get("height", 1080), "fps": round(q.get("fps", 30), 4), "duration": 0,
             "videoTracks": q["videoTracks"], "audioTracks": q["audioTracks"]}
 
 
@@ -288,6 +329,21 @@ def tool(name, args):
         state["sequences"].append(copy)
         state["items"][args["newName"]] = {"nodeId": f"s{len(state['sequences'])}", "name": args["newName"], "type": "sequence"}
         return text(seq_summary(copy), {"changes": ["sequence"]})
+    if name == "delete_sequence":
+        target = next((q for q in state["sequences"] if args.get("sequence") in (q.get("id"), q["name"])), None)
+        if target is None:
+            return text({"error": f"no sequence {args.get('sequence')!r}"}, error=True)
+        if os.environ.get("FAKE_DELETE_FAIL") == target["name"]:
+            return text({"error": f"cannot delete {target['name']!r}"}, error=True)
+        if os.environ.get("FAKE_DELETE_NOOP") != target["name"]:
+            state["sequences"].remove(target)
+            state["items"].pop(target["name"], None)
+            if state.get("active") == target["name"]:
+                state["active"] = None
+            collateral = dict(x.split("=", 1) for x in os.environ.get("FAKE_DELETE_COLLATERAL", "").split(",") if "=" in x)
+            if target["name"] in collateral:
+                state["sequences"] = [q for q in state["sequences"] if q["name"] != collateral[target["name"]]]
+        return text({"deleted": target["name"]}, {"changes": ["sequence"]})
     if name == "find_project_items":
         q, t = args.get("query", ""), args.get("type")
         hits = [dict(v) for v in state["items"].values() if q.lower() in v["name"].lower()
@@ -393,8 +449,12 @@ def tool(name, args):
         # a real save rewrites the project file; FAKE_SAVE_NOOP leaves it alone, FAKE_SAVE_EMPTY truncates it
         target = os.environ.get("FAKE_PROJECT_PATH")
         if target and not os.environ.get("FAKE_SAVE_NOOP"):
-            with open(target, "w") as f:
-                f.write("" if os.environ.get("FAKE_SAVE_EMPTY") else json.dumps(state.get("sequences", []))[:2000] or "x")
+            if any("media" in q or "nests" in q for q in state["sequences"]) and not os.environ.get("FAKE_SAVE_EMPTY"):
+                with open(target, "wb") as f:
+                    f.write(prproj_bytes())
+            else:
+                with open(target, "w") as f:
+                    f.write("" if os.environ.get("FAKE_SAVE_EMPTY") else json.dumps(state.get("sequences", []))[:2000] or "x")
         state["saves"] = state.get("saves", 0) + 1
         return text({"saved": True}, {"changes": []})
     if name in ("get_clip_volume", "set_clip_volume"):

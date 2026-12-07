@@ -1063,18 +1063,30 @@ def open_decisions(doc):
     return out
 
 
+def native_retention_of(root):
+    """The last native sequence retention run (native_retention.py: report or apply), read from its record; never runs one."""
+    try:
+        import native_retention
+        last = native_retention.last_run(root)
+    except Exception:                                   # noqa: BLE001  status must never fail on retention
+        return None
+    return {k: last.get(k) for k in ("at", "mode", "planned_removals", "removed", "kept", "ambiguous", "blockers", "backup",
+                                     "exit", "error", "next")} if last else None
+
+
 def retention_of(root):
     """Superseded editions the existing retention plan (storage_plan.py retention, latest validated + one rollback per
-    format) would release. Read-only dry run; native sequences follow issue #67. Never raises."""
+    format) would release, plus the last native sequence run (native_retention.py). Read-only dry run. Never raises."""
+    native = native_retention_of(root)
     try:
         import storage_plan
         rep = storage_plan.retention_report(root)
     except Exception as e:                              # noqa: BLE001  status must never fail on retention
-        return {"available": False, "note": f"retention not evaluated ({type(e).__name__})"}
+        return {"available": False, "note": f"retention not evaluated ({type(e).__name__})", "native": native}
     cands = rep.get("candidates") or []
     return {"available": True, "candidates": len(cands), "bytes": sum(int(c.get("bytes") or 0) for c in cands),
             "blockers": list(rep.get("dependency_blockers") or []),
-            "command": f"python3 scripts/storage_plan.py retention {root} --report"}
+            "command": f"python3 scripts/storage_plan.py retention {root} --report", "native": native}
 
 
 def leases_of(root):
@@ -1256,6 +1268,12 @@ def cmd_status(a):
         print("retention: kept everything (" + "; ".join(ret["blockers"][:2]) + ")")
     for n in d.get("lease_notes", []):
         print(f"note: {n}")
+    nat = ret.get("native")
+    if nat:
+        print(f"native sequences ({nat['mode']}, {nat['at']}): {nat['planned_removals']} planned, {nat['removed']} removed, "
+              f"{nat['kept']} kept" + (f", {len(nat['ambiguous'])} ambiguous kept" if nat.get("ambiguous") else "")
+              + (f"; exit {nat['exit']}: {nat['error']}" if nat.get("exit") else "")
+              + (f"; to apply: {nat['next']}" if nat.get("next") else ""))
     for b in d["blockers"]:
         print(f"BLOCKED: {b}")
     print(f"Next: {d['next']}")

@@ -327,6 +327,19 @@ class StatusResume(Base):
         self.assertEqual((r["candidates"], r["bytes"]), (1, 2_000_000_000))
         self.assertIn("storage_plan.py retention", r["command"])
 
+    def test_status_shows_the_last_native_sequence_retention_run(self):
+        self.run_splice("start", "a", "trip")
+        rec = self.proj / ".film-editor" / "retention"
+        rec.mkdir(parents=True, exist_ok=True)
+        (rec / "native-last.json").write_text(json.dumps(dict(at="2026-12-05T10:00:00", mode="report", planned_removals=3,
+                                                              removed=0, kept=5, ambiguous=["X"], blockers=[], exit=0,
+                                                              next="python3 scripts/native_retention.py apply")))
+        d = json.loads(self.run_splice("status", "--json"))
+        self.assertEqual((d["retention"]["native"]["mode"], d["retention"]["native"]["planned_removals"]), ("report", 3))
+        out = self.run_splice("status")
+        self.assertIn("native sequences (report", out)
+        self.assertIn("3 planned", out)
+
     def complete_autopilot_brief(self):
         self.run_splice("start", "--mode", "autopilot", "a", "trip")
         self.run_splice("skip", "sources")

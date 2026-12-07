@@ -661,6 +661,43 @@ def check_open_project(call, expect_name, project_root):
 
 
 
+class SaveUnverified(BuildError):
+    def __init__(self, why):
+        super().__init__(f"the save could not be verified: {why}", 2)
+        self.why = why
+
+
+def save_and_verify(call, expect_project, project_root, before=None, require_write=False):
+    """Save the open project and prove it: still the expected project (name, path inside the project root, nothing
+    else open) before and after, `before()` (lease and active-sequence checks) passes, and the project file on disk is
+    non-empty and was written by this save. Returns {path, bytes}; raises SaveUnverified. Shared by the build's
+    checkpoints and by native_retention, so both stand on the same verified save."""
+    info = check_open_project(call, expect_project, project_root)
+    path = Path(info.get("path") or "")
+    if require_write:
+        previous = path.stat()
+    started = time.time()
+    if before:
+        before()
+    call("save_project")
+    after = check_open_project(call, expect_project, project_root)
+    try:
+        st = path.stat()
+    except OSError as e:
+        raise SaveUnverified(f"the project file {str(path)!r} cannot be read after the save ({e.__class__.__name__})")
+    if after.get("path") != info.get("path"):
+        raise SaveUnverified("the open project changed during the save")
+    if require_write and (st.st_ino, st.st_mtime_ns, st.st_size) == (
+            previous.st_ino, previous.st_mtime_ns, previous.st_size):
+        raise SaveUnverified("the project file did not change during the save")
+    if st.st_size <= 0:
+        raise SaveUnverified(f"the project file {str(path)!r} is empty after the save")
+    if st.st_mtime < started - 2:
+        raise SaveUnverified(f"the project file {str(path)!r} was not written by the save (modified "
+                             f"{time.time() - st.st_mtime:.0f}s ago)")
+    return {"path": str(path), "bytes": st.st_size}
+
+
 def read_generation(project):
     """The project-lease generation this session holds now (lease.json), recorded once at the start of a run."""
     try:
@@ -1114,32 +1151,16 @@ class Builder:
         project root, nothing else open), the lease is still held, and the project file on disk is non-empty and
         was written by this save. Anything else stops the build: a checkpoint that cannot be shown saved is not one."""
         a = self.a
-        info = check_open_project(self.call, a.expect_project, a.project)
-        path = Path(info.get("path") or "")
-        started = time.time()
-        self.verify_lease()
-        self.verify_active()
-        self.call("save_project")
-        after = check_open_project(self.call, a.expect_project, a.project)
         try:
-            st = path.stat()
-        except OSError as e:
-            st = None
-            why = f"the project file {str(path)!r} cannot be read after the save ({e.__class__.__name__})"
-        else:
-            why = None
-            if after.get("path") != info.get("path"):
-                why = "the open project changed during the save"
-            elif st.st_size <= 0:
-                why = f"the project file {str(path)!r} is empty after the save"
-            elif st.st_mtime < started - 2:
-                why = f"the project file {str(path)!r} was not written by the save (modified {time.time() - st.st_mtime:.0f}s ago)"
-        if why:
+            saved = save_and_verify(self.call, a.expect_project, a.project,
+                                    before=lambda: (self.verify_lease(), self.verify_active()))
+        except SaveUnverified as e:
             self.j.append(ev="checkpoint", why="save", ops=self.ops, placed=len(placed), verified=True, saved=False,
-                          problem=why)
-            raise BuildError(f"checkpoint save could not be verified: {why}. Nothing further was sent; inspect the "
+                          problem=e.why)
+            raise BuildError(f"checkpoint save could not be verified: {e.why}. Nothing further was sent; inspect the "
                              "project in Premiere before continuing", 2)
-        self.last_save = dict(ops=self.ops, placed=len(placed), path=str(path), bytes=st.st_size,
+        path, st = Path(saved["path"]), saved
+        self.last_save = dict(ops=self.ops, placed=len(placed), path=str(path), bytes=st["bytes"],
                               t=time.strftime("%Y-%m-%dT%H:%M:%S"))
         return self.last_save
 
@@ -2100,11 +2121,11 @@ class Builder:
             items.append(dict(id=item.get("id"), kind=evidence["trackType"], src=item["src"],
                               t0=item["t0"], t1=item["t1"], track=evidence["trackIndex"], hash=spec_hash(item),
                               clipId=cid, evidence=evidence))
-        self.j.append(ev="state", name=self.seqname, items=items, readback_problems=len(problems),
-                      markers=normalise_markers(self.plan.get("markers") or []))
         saved_final = None
         if (a.save or self.production) and not problems:
             saved_final = self.durable_save([cid for _, cid, _ in placed])
+        self.j.append(ev="state", name=self.seqname, sequenceId=self.seqid, items=items, saved=bool(saved_final),
+                      readback_problems=len(problems), markers=normalise_markers(self.plan.get("markers") or []))
         report = dict(sequence=self.seqname, plan=str(a.plan), packages=[str(p) for p in a.pkg],
                     built_at=time.strftime("%Y-%m-%dT%H:%M:%S"), video_items=len(self.vids), audio_items=len(self.auds),
                     video_tracks=nv, audio_tracks=na, limiter_ceiling_db=a.limiter_ceiling, readback_problems=problems,
@@ -2701,6 +2722,10 @@ def main(argv=None):
                     help="this is a disposable test project (needs the marker file .film-editor/DISPOSABLE in the project "
                          "root): checkpoints save only with --save. Without it a build is a PRODUCTION build: every "
                          "checkpoint and the final readback save the project and verify the save")
+    ap.add_argument("--retention", choices=("auto", "off", "report", "apply"), default="auto",
+                    help="native sequence retention (native_retention.py) after a clean, verified-saved build: report = plan only "
+                         "(never deletes), apply = remove the obsolete version sequences (verified save, project copy, "
+                         "journaled, read back). auto (default) applies in Autopilot and reports in other modes")
     ap.add_argument("--force-production", dest="production", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--assume-lease", nargs="?", const=True, default=False, help=argparse.SUPPRESS)   # tests against a fake server only
     ap.add_argument("--storage-verified", action="store_true",
@@ -2811,6 +2836,15 @@ def main(argv=None):
                               saved=False, journal=str(journal.path))
                 if isinstance(e, Paused):
                     report["paused"] = dict(e.info, message=str(e))
+            retention_exit = 0
+            if (report.get("saved") and not report.get("readback_problems") and not report.get("paused")
+                    and a.retention != "off"):
+                volumes.check()
+                import native_retention as NR
+                mode = NR.resolve_mode(a.project, a.retention)
+                report["retention"] = NR.at_checkpoint(client, a.project, a.expect_project, mode, lease=lease,
+                                                       protect=[target, a.name, str(b.seqid)])
+                retention_exit = report["retention"].get("exit", 0) if mode == "apply" else 0
         volumes.check()
         if report.get("paused") and out.exists():
             out = out.with_name(out.stem + ".paused.json")      # never clobber an earlier complete report
@@ -2824,7 +2858,7 @@ def main(argv=None):
         if report.get("paused"):
             print(f"native_build: {report['paused']['message']}", file=sys.stderr)
             return host_memory.EXIT_PAUSED
-        return 6 if report["readback_problems"] else 0
+        return 6 if report["readback_problems"] else retention_exit
     except production_storage.Unavailable as e:
         if client is None or not client.sent_calls:
             print("native_build: " + STORAGE_STARTUP.format(why=e), file=sys.stderr)
