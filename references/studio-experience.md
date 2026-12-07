@@ -14,6 +14,9 @@ A guided way in for someone with no filmmaking, Adobe or engineering background,
 | `inspire` | a reasoned style menu from the brief (`scripts/creative_styles.py` suggest) | automated |
 | `update` | install currency and the update command; never runs it | automated |
 | `help` | the syntax for this host and every verb | automated |
+| `run [--backend fablecut\|kdenlive-mlt] [--style ID] [--archive-to DIR] [--dry-run] [--max-phases N]` | the orchestration hand-off: from `editing/brief.json` it runs the next phase through the existing scripts, or reports it, until an approval point, a person's step or a blocker; `--dry-run` writes nothing | automated (independent route); the native Premiere build is reported, never run |
+| `approve POINT --by NAME --basis "their words"` | records the director's decision at an approval point, bound to the exact artifact it covers | automated |
+| `revise --none\|--note TEXT --by NAME --basis "their words"` | the director's decision on the reviewed master: nothing more to change, or notes (added to the requirements ledger by `intent.py`) that open a new round | automated |
 | `import`, `edit`, `review`, `export`, `archive` | prints the plain-language request and the existing scripts to use | guided by the agent |
 
 | Host | Explicit form |
@@ -55,6 +58,31 @@ First use is the absence of `studio-experience.json` in the data home; only `sta
 For a substantial new creative identity, the [animated study](creative-lab/creative-studies.md) serves as the creative-direction review in Director mode. Expert mode also reviews the concept and frames. In Autopilot, finish the study's internal QA and proceed with the selected direction unless the director requested an intermediate screening. Straightforward edits use the existing treatment workflow.
 
 Modes never remove a gate. In every mode: originals read-only, the storage preflight, the Premiere startup check and lease, factual integrity (stamps, dates, places and song titles match the media), privacy and exclusions (asked in every mode), technical and audio QA, and no deletion without an approved plan. The list is `SAFETY_GATES` in `scripts/splice.py`, written into every brief.
+
+## Orchestration hand-off (`run`, `approve`, `revise`)
+
+Label: synthetic-tested (`tests/test_handoff.py` and `tests/test_handoff_e2e.py`, tiny generated media, a `melt` stand-in in place of a real Kdenlive/MLT render, no director involved). The native Premiere route is report-only here and has not been exercised by this increment.
+
+`editing/brief.json` drives one chain, with no manual specialist or model choice (`orchestrate_plan.py` routing and the harness-discovered options decide those; they are `unknown` when none were discovered):
+
+| Phase | Done by | Done only when |
+|---|---|---|
+| preflight | brief, tools, storage, leases, backend, sources checks (the backend is chosen once with `--backend`, never silently) | every check passed; recorded with the brief's digest |
+| discovery | `analyze_footage.py` | a non-empty catalogue exists |
+| creative direction | `creative_styles.py compose` from the style library, a drafted `editing/creative-direction.md`, then `creative_direction.py check` | the check says READY (and, in Director and Expert modes, the director approved it) |
+| plan | a first assembly (`production_model.py`) and a paper edit, negotiated with `independent_build.py negotiate` | the paper edit is filled and the production is the one the backend accepted |
+| build | `independent_build.py build --render` (with `--master` on `kdenlive-mlt`) | a render-validated master whose production hash is the current production's |
+| review | `lifecycle.py` to review, `story_review.py` record bound to the master's SHA-256 | an independent reviewer (never the author) filled it and `review-check` passes |
+| revision | `splice.py revise` (the director's decision on that master) | the director said "nothing more" for the current master |
+| export QA | `verify_export.py`, `audio_qa.py`, then the file-retention checkpoint | QA passed and is bound to the master's SHA-256 |
+| delivery | the agent assembles `exports/delivery.json` | `delivery.py check` is ok, stage definitive (on this route `editable_project` names the `.kdenlive` instead of `premiere_project`) |
+| archive | `lifecycle.py` approved, `cleanup.py archive-products` to a local folder the director named | the archive re-hashes against its manifest and holds the current master |
+
+Rules. Completion is evidence only: each time, from the files, never from a ledger `done`, a later phase or a file merely existing; change the production and the build and everything after it are open again. Every phase is also a task in the session ledger (`handoff-<phase>`, with the evidence it was accepted on), so a session that ends mid-phase leaves an open phase another session reclaims and finishes (`splice.py resume` and `status` show it, with one next action). A build killed mid-render keeps its partial folder under `.film-editor/independent/artifacts` (recorded as interrupted) and is rebuilt into a new one; finished discovery and planning are not repeated; the originals are read-only. The archive is a local, disposable folder (`--archive-to DIR`) outside the production; no drive is chosen for the director, and local cleanup of the working files stays an explicit step (`splice.py archive`).
+
+Modes change the approval points only. Autopilot runs to the final film; Director also stops at the creative direction and the rough cut; Expert stops at every point in the table above. `approve` is a recorded word, not proof of who spoke, and it lapses when its artifact changes. The rough-cut approval is not asked again for later versions of the same production. Safety, factual-integrity and QA gates are the existing scripts' and apply in every mode.
+
+Retention (issue #67). At the export-QA checkpoint the hand-off validates the master as the version's good edition and runs `retention.checkpoint` (Autopilot applies, other modes report). `splice.py status` shows the retention candidates (`storage_plan.py retention`) and the last checkpoint (`file retention (last checkpoint: ...)`, from `.film-editor/retention/files-last.json`; native sequence runs show as before). On the independent route there is no Premiere project to prove a superseded edition unreferenced, so the guard keeps everything and says so: nothing is held or deleted there yet.
 
 ## Status and resume
 
