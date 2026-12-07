@@ -2663,7 +2663,7 @@ def region_layer(k, view, scale, names, color, t, draw_s, labels=None, glow=True
     if glow and not quiet and m.get("glow"):
         k.add({"type": "geo", "view": view, "geojson": countries_path(k, scale), "fill": "#00000000", "stroke": "#00000000", "highlight": admin,
                "highlightColor": "#00000000", "highlightStroke": color, "highlightWidth": 3.0, "z": 1, "sfx": {"cue": "none"},
-               "effects": {"glow": {"color": color, "radius": m.get("glow_radius", 11), "intensity": 1.5}},
+               "effects": {"glow": {"color": color, "radius": m.get("glow_radius", 11), "intensity": m.get("glow_intensity", 1.5)}},
                "animate": {"borderDraw": keys["borderDraw"]}}, base + "-edge")
     L = {"type": "geo", "view": view, "geojson": countries_path(k, scale), "fill": "#00000000", "stroke": "#00000000", "highlight": admin,
          "highlightColor": alpha(color, m.get("highlight_alpha", 0.3) * (0.7 if quiet else 1.0)), "highlightStroke": color,
@@ -3283,10 +3283,14 @@ def map_handoff(k, ct, inner, window_kind, t_open, e_in_name="enter"):
 
     content: `handoff`: true | {"anchor": place name or [lon, lat] (default: the last place), "grow_s": 1.5,
     "start_radius": 0.05 (fraction of the frame height), "feather_px": 14 (soft edge of the hole),
-    "ease": bezier(0.45,0,0.35,1)}. The window is a
-    circle centred where the map shows the anchor (the camera is still, so the marker, the label and the hole agree),
-    never at a fixed rect. The footage is the editor's: on the track below, the place's own footage from the frame the
-    hole opens (a push-out from 1.06x suits it). Honest limit: the map is a frozen frame while the window grows."""
+    "ease": bezier(0.45,0,0.35,1), "labels_out_s": 0.5, "rim": false, "drift_px": [0, 0]}. The window is a
+    circle centred where the map shows the anchor, never at a fixed rect. The map's text fades out over `labels_out_s`
+    and is gone when the hole opens, so the iris never wipes a word mid-read (0 keeps the text until the iris covers it).
+    `rim` draws a stroked ring on the iris edge; it is off by default because it reads as a magnifier. `drift_px`
+    [dx, dy] slides the whole map slowly from half a second before the hole opens to its full size, the way a held
+    plate breathes; the hole's centre carries the same slide, so the iris stays on the marker for the whole growth.
+    The footage is the editor's: on the track below, the place's own footage from the frame the hole opens (a push-out
+    from 1.06x suits it). Honest limit: without `drift_px` the map is a frozen frame while the window grows."""
     h = ct["handoff"] if isinstance(ct["handoff"], dict) else {}
     if "places" not in inner:
         raise KitError("handoff needs a route map (places): the window opens on one of its places")
@@ -3326,15 +3330,48 @@ def map_handoff(k, ct, inner, window_kind, t_open, e_in_name="enter"):
     rect = [round(k.fx(ax - R), 5), round(k.fy(ay - R), 5), round(k.fx(2 * R), 5), round(k.fy(2 * R), 5)]
     rim_keys = keys + [{"f": k.f(t_end_grow + 0.2), "v": 1.0}]
     shown = [{"f": 0, "v": 0}, {"f": k.f(t_open), "v": 0}, {"f": k.f(t_open) + 1, "v": 1}]      # nothing at all before the window opens
-    k.add({"type": "rect", "rect": rect, "stroke": alpha(k.pal["ink"], 0.85), "strokeWidth": 3, "radius": R, "z": 1,
-           "effects": k.shadow(18, 4, 0.35), "animate": {"scale": rim_keys, "opacity": shown}, "sfx": {"cue": "none"}}, "window-rim")
+    # the map's text goes before the iris does
+    out_s = float(h.get("labels_out_s", 0.5))
+    if out_s < 0 or out_s > max(t_open - 0.5, 0):
+        raise KitError(f"handoff labels_out_s must be between 0 and open_at_s - 0.5 ({max(t_open - 0.5, 0):g} s), not {out_s:g}")
+    faded = []
+    if out_s > 0:
+        f1 = k.f(t_open)
+        f0 = f1 - k.f(out_s)
+        for L in k.layers:
+            if L["type"] != "text":
+                continue
+            fade = L.setdefault("animate", {}).setdefault("fade", [])
+            if any(q["f"] >= f0 for q in fade):
+                fade[:] = [q for q in fade if q["f"] < f0]       # the exit it was given for the end of the clip comes later than this one
+            fade.append({"f": f0, "v": 1.0})
+            fade.append({"f": f1, "v": 0.0, "ease": "inOutCubic"})
+            faded.append(L.get("id"))
+    # a slow slide of the whole map; the hole's centre moves with it so the iris stays on the marker
+    drift = h.get("drift_px") or [0, 0]
+    if not (isinstance(drift, (list, tuple)) and len(drift) == 2 and all(isinstance(v, (int, float)) and abs(v) <= 80 for v in drift)):
+        raise KitError("handoff drift_px is [dx, dy] in px at 1080p, each at most 80")
+    hole_anim = {"scale": keys, "opacity": shown}
+    if any(drift):
+        f_a, f_b = max(k.f(t_open) - k.f(0.5), 0), k.f(t_end_grow) + k.f(0.5)
+        for axis, dv in (("x", drift[0]), ("y", drift[1])):
+            if dv:
+                # camera x/y move the picture the other way (y is screen-down); the hole's x/y are picture offsets (y up)
+                k.cam.setdefault(axis, [{"f": 0, "v": 0}])
+                k.cam[axis] += [{"f": f_a, "v": 0}, {"f": f_b, "v": round(float(dv), 3), "ease": "linear"}]
+                hole_anim[axis] = [{"f": 0, "v": 0}, {"f": f_a, "v": 0}, {"f": f_b, "v": round(-float(dv) * (1 if axis == "x" else -1), 3), "ease": "linear"}]
+    rim = bool(h.get("rim", False))
+    if rim:
+        k.add({"type": "rect", "rect": rect, "stroke": alpha(k.pal["ink"], 0.85), "strokeWidth": 3, "radius": R, "z": 1,
+               "effects": k.shadow(18, 4, 0.35), "animate": {"scale": rim_keys, "opacity": shown}, "sfx": {"cue": "none"}}, "window-rim")
     feather = float(h.get("feather_px", 14))
     k.meta["window"] = {"kind": "handoff", "shape": window_kind, "anchor": {"place": name, "lon": lon, "lat": lat, "frame": [round(fx, 4), round(fy, 4)]},
                         "open_at_s": t_open, "full_at_s": round(t_end_grow, 3), "grow_s": grow, "feather_px": feather,
                         "start_radius_px": round(r0 * k.unit, 1), "rect": rect,
                         "matte": {"size": [k.W, k.H], "fps": k.fps, "frames": k.f(end), "background": "#000000", "safe": 0.9,
                                   "layers": [{"id": "hole", "type": "rect", "rect": rect, "color": "#ffffff", "radius": R, "z": 0,
-                                              "animate": {"scale": keys, "opacity": shown}}]}}
+                                              "animate": hole_anim}]}}
+    k.meta["window"].update({"rim": rim, "labels_faded": faded, "labels_out_s": out_s, "drift_px": [float(v) for v in drift]})
     k.meta["note"] = ("handoff: the movie is the map with a hole that grows from the place's marker until the frame is footage; put the place's "
                       "footage on the track below, starting at the first frame of the hole; nothing of the map remains after full_at_s")
     k.meta["timeline"]["handoff_open"] = round(t_open, 2)

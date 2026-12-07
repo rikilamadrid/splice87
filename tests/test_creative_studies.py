@@ -236,6 +236,83 @@ class MapHandoff(unittest.TestCase):
         self.assertIn("places", str(e.exception))
 
 
+@needs_render
+class HandoffCalm(unittest.TestCase):
+    """The handoff's restraint: the text goes before the iris, no rim, and a slide of the map under an iris that stays on the marker."""
+    DRIFT = [-60, 30]
+
+    @classmethod
+    def setUpClass(cls):
+        cls.out = WORK["tmp"] / "calm"
+        c = WORK["tmp"] / "calm.json"
+        c.write_text(json.dumps({"map": ROUTE, "handoff": {"anchor": "Cuzco-U", "grow_s": 1.2, "feather_px": 0, "drift_px": cls.DRIFT}, "open_at_s": 7.0}))
+        st = WORK["tmp"] / "calmstyle.json"
+        st.write_text(json.dumps(mk.make_style("clean-editorial", 0, "f")))
+        mk.render_component("map_window", st, c, cls.out, size=(320, 180), do_preview=False)
+        cls.spec = json.loads((cls.out / "spec.json").read_text())
+        cls.manifest = json.loads((cls.out / "manifest.json").read_text())
+
+    def hole_bbox(self, t):
+        raw = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-ss", str(t), "-i", str(self.out / "calm.mov"), "-frames:v", "1", "-vf", "alphaextract,format=gray",
+                              "-f", "rawvideo", "-"], capture_output=True, check=True).stdout
+        pts = [(i % 320, i // 320) for i, v in enumerate(raw) if v < 128]
+        xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+        return (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2, len(pts)
+
+    def test_every_text_layer_is_gone_before_the_hole_opens_and_there_is_no_rim_by_default(self):
+        w = self.manifest["window"]
+        f_open = round(w["open_at_s"] * 30)
+        texts = [L for L in self.spec["layers"] if L["type"] == "text"]
+        self.assertTrue(texts)
+        for L in texts:
+            fade = L["animate"]["fade"]
+            self.assertEqual(fade[-1]["f"], f_open)
+            self.assertEqual(fade[-1]["v"], 0.0, f"{L['id']} is fully faded when the hole opens")
+            self.assertEqual(fade[-2]["v"], 1.0)
+            self.assertGreater(fade[-1]["f"] - fade[-2]["f"], 8, "a fade of at least a quarter second, not a cut")
+        self.assertEqual(sorted(w["labels_faded"]), sorted(L["id"] for L in texts))
+        self.assertFalse(any(L.get("id", "").startswith("window-rim") for L in self.spec["layers"]), "no magnifier rim unless asked for")
+        self.assertFalse(w["rim"])
+
+    def test_the_iris_follows_the_slide_so_it_stays_on_the_marker_for_the_whole_growth(self):
+        w = self.manifest["window"]
+        ax, ay = w["anchor"]["frame"][0] * 320, w["anchor"]["frame"][1] * 180
+        cam, hole = self.spec["camera"]["animate"], self.manifest_matte_hole()
+        for axis in ("x", "y"):
+            self.assertEqual([q["f"] for q in cam[axis]], [q["f"] for q in hole[axis]])
+            for a, b in zip(cam[axis], hole[axis]):     # the camera moves the picture the other way; y is down for the camera and up for the hole
+                self.assertAlmostEqual(b["v"], -a["v"] if axis == "x" else a["v"], places=3)
+        for L in self.spec["layers"]:
+            self.assertIn(L.get("z", 1), (0, 1), f"{L.get('id')}: a layer at another depth would slide differently from the hole")
+        f_a, f_b = cam["x"][1]["f"], cam["x"][2]["f"]
+        for t in (w["open_at_s"] + 0.15, w["open_at_s"] + 0.25):      # while the circle is still whole inside the frame
+            frac = (t * 30 - f_a) / (f_b - f_a)
+            cx, cy, n = self.hole_bbox(t)
+            self.assertGreater(n, 30)
+            self.assertAlmostEqual(cx, ax - self.DRIFT[0] * frac / 6, delta=1.6, msg=f"hole centre x at {t:.2f}s")
+            self.assertAlmostEqual(cy, ay + self.DRIFT[1] * frac / 6, delta=1.6, msg=f"hole centre y at {t:.2f}s")
+
+    def manifest_matte_hole(self):
+        return json.loads((self.out / "window.spec.json").read_text())["layers"][0]["animate"]
+
+    def test_rim_and_the_old_text_hold_are_available_on_request_and_bad_values_are_refused(self):
+        st = WORK["tmp"] / "calmstyle.json"
+        c = WORK["tmp"] / "calm-rim.json"
+        c.write_text(json.dumps({"map": ROUTE, "handoff": {"anchor": "Cuzco-U", "rim": True, "labels_out_s": 0}, "open_at_s": 7.0}))
+        out = WORK["tmp"] / "calm-rim"
+        mk.render_component("map_window", st, c, out, size=(320, 180), do_preview=False, spec_only=True)
+        sp = json.loads((out / "spec.json").read_text())
+        self.assertTrue(any(L.get("id", "").startswith("window-rim") for L in sp["layers"]))
+        self.assertTrue(all("fade" not in L["animate"] or all(q["v"] == 1 for q in L["animate"]["fade"][:-1]) for L in sp["layers"] if L["type"] == "text"),
+                        "labels_out_s 0 leaves the text for the iris to cover")
+        for bad, text in (({"labels_out_s": 9}, "labels_out_s"), ({"drift_px": [500, 0]}, "drift_px"), ({"drift_px": [1]}, "drift_px")):
+            c.write_text(json.dumps({"map": ROUTE, "handoff": {"anchor": "Cuzco-U", **bad}, "open_at_s": 7.0}))
+            with self.assertRaises(mk.KitError) as e:
+                mk.render_component("map_window", st, c, WORK["tmp"] / "calm-bad", size=(320, 180), do_preview=False, spec_only=True)
+            self.assertIn(text, str(e.exception))
+            shutil.rmtree(WORK["tmp"] / "calm-bad", ignore_errors=True)
+
+
 class TreatmentOptions(unittest.TestCase):
     """Knobs on a treatment change how loud the map is, never what it says."""
 
@@ -278,6 +355,18 @@ class TreatmentOptions(unittest.TestCase):
         with self.assertRaises(mk.KitError) as e:
             self.spec("minimal-editorial", {"relief_brightness": 0.1})
         self.assertIn("flat land", str(e.exception))
+
+    def test_glow_intensity_halves_the_edge_glow_of_the_documentary_treatment(self):
+        def edge(spec):
+            return next(L for L in spec["layers"] if "-edge" in L.get("id", ""))["effects"]["glow"]
+        region = {"regions": ["Andoria"], "counter": ["Boliland"], "label": "Two neighbours"}
+        _, full = self.spec("documentary", comp="region_highlight", content=region)
+        k, half = self.spec("documentary", {"glow_radius": 5.5, "glow_intensity": 0.75}, comp="region_highlight", content=region)
+        self.assertEqual((edge(full)["radius"], edge(full)["intensity"]), (11, 1.5))
+        self.assertEqual((edge(half)["radius"], edge(half)["intensity"]), (5.5, 0.75))
+        self.assertEqual(k.meta["map_treatment"]["options"], {"glow_radius": 5.5, "glow_intensity": 0.75})
+        with self.assertRaises(mk.KitError):
+            self.spec("documentary", {"glow_intensity": 3}, comp="region_highlight", content=region)
 
     def test_unknown_and_out_of_range_options_are_refused(self):
         for bad, text in (({"loudness": 1}, "unknown treatment option"), ({"highlight_alpha": 1.5}, "between"), ({"glow": "yes"}, "true or false"),
