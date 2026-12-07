@@ -8,6 +8,7 @@ tests/test_handoff_e2e.py (synthetic-tested, unsandboxed).
 import contextlib
 import io
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -148,6 +149,45 @@ class LedgerCriteria(Base):
     def test_the_build_output_names_the_next_version(self):
         H.update_state(self.root, lambda d: d.update(versions=[{"n": 1}]))
         self.assertEqual(H.ledger_output(self.root, "build"), "exports/Summer Film v02.mp4")
+
+
+class RunLock(Base):
+    """Two `splice.py run` from one harness session are both "yours" to the ledger: the run lock keeps them apart."""
+
+    def holder(self):
+        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        self.addCleanup(lambda: (proc.kill(), proc.wait()))
+        import session
+        started = (session.proc(proc.pid) or (None, None))[1]
+        write(H.run_lock_path(self.root), json.dumps({"pid": proc.pid, "pid_started": started, "at": "now"}))
+        return proc
+
+    def test_a_second_run_is_refused_while_the_first_is_alive(self):
+        proc = self.holder()
+        ok, why = H.acquire_run(self.root)
+        self.assertFalse(ok)
+        self.assertIn(f"pid {proc.pid}", why)
+        out = H.run(self.root, SimpleNamespace())
+        self.assertEqual(out["stopped"], "blocked")
+        self.assertIn("another `splice.py run`", out["message"])
+        self.assertEqual(json.loads(H.run_lock_path(self.root).read_text())["pid"], proc.pid)    # the holder's lock is untouched
+
+    def test_a_killed_runs_lock_is_taken_over_and_released_at_the_end(self):
+        proc = self.holder()
+        proc.kill()
+        proc.wait()
+        ok, why = H.acquire_run(self.root)
+        self.assertTrue(ok, why)
+        self.assertEqual(json.loads(H.run_lock_path(self.root).read_text())["pid"], os.getpid())
+        ok, _ = H.acquire_run(self.root)                           # the same process may take its own lock again
+        self.assertTrue(ok)
+        H.release_run(self.root)
+        self.assertFalse(H.run_lock_path(self.root).exists())
+
+    def test_release_never_removes_another_runs_lock(self):
+        proc = self.holder()
+        H.release_run(self.root)
+        self.assertEqual(json.loads(H.run_lock_path(self.root).read_text())["pid"], proc.pid)
 
 
 class Approvals(Base):

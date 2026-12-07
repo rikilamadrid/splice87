@@ -1363,7 +1363,54 @@ def ACT_HINT(ctx, key):
 
 # ---------------------------------------------------------------- run
 
+def run_lock_path(root):
+    return Path(root) / DIR / "run.lock"
+
+
+def acquire_run(root):
+    """One `splice.py run` per production at a time. Two runs from one harness session are both "yours" to the ledger, so
+    the second would reclaim the first's running phase and start another build: the run lock refuses it while its holder
+    (recorded with pid and start time, checked the way session checks a lease holder) is alive. A holder that is gone
+    (killed) is taken over. Returns (True, None) or (False, why)."""
+    import session
+    path = run_lock_path(root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    me = os.getpid()
+    with session.locked(path):
+        held = jload(path)
+        if isinstance(held, dict) and held.get("pid") not in (None, me) and session.alive(held):
+            return False, (f"another `splice.py run` (pid {held['pid']}, started {held.get('at')}) is working on this "
+                           "production: wait for it to finish, or stop it, then run again. Two runs at once would "
+                           "reclaim each other's phase and start a second build")
+        started = (session.proc(me) or (None, None))[1]
+        jsave(path, {"pid": me, "pid_started": started, "at": now()})
+    return True, None
+
+
+def release_run(root):
+    import session
+    path = run_lock_path(root)
+    with session.locked(path):
+        held = jload(path)
+        if isinstance(held, dict) and held.get("pid") == os.getpid():
+            path.unlink(missing_ok=True)
+
+
 def run(root, opts=None, dry_run=False, max_phases=None):
+    """Advance the production through the chain (one run at a time: see acquire_run)."""
+    root = Path(root).resolve()
+    if dry_run:
+        return _run(root, opts, dry_run, max_phases)
+    ok, why = acquire_run(root)
+    if not ok:
+        return dict(steps=[], stopped="blocked", message=why, next=why, phases=[])
+    try:
+        return _run(root, opts, dry_run, max_phases)
+    finally:
+        release_run(root)
+
+
+def _run(root, opts=None, dry_run=False, max_phases=None):
     """Advance the production through the chain until an approval, a person's step, a blocker or the end.
     Returns {steps, stopped, next, phases}: `steps` is what ran (each with its evidence), `stopped` why it stopped."""
     root = Path(root).resolve()
