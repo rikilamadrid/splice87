@@ -88,12 +88,14 @@ class Keys(unittest.TestCase):
         self.assertLessEqual(last_unit_end, 120)
         self.assertLess(f0, 120)
 
-    def test_a_masked_exit_ends_in_a_four_frame_opacity_tail_not_a_hard_cut(self):
+    def test_a_masked_exit_ends_in_an_opacity_tail_not_a_hard_cut(self):
         for ex_text, mk_kw in ((["Across the", "Pyrenees"], {"mask": True}), (["Oulu"], {})):
             L = text_layer(ex_text, **mk_kw)
-            life.apply_exit(L, life.choose("rise", "calm"), 120)
+            f0 = life.apply_exit(L, life.choose("rise", "calm"), 120)
             fade = L["animate"]["fade"]
-            self.assertEqual([(k["f"], k["v"]) for k in fade[-2:]], [(116, 1), (120, 0)], "letters that the mask leaves behind fade over the last 4 frames")
+            n = max(4, round((120 - f0) * 0.6))
+            self.assertGreaterEqual(n, 4)
+            self.assertEqual([(k["f"], k["v"]) for k in fade[-2:]], [(120 - n, 1), (120, 0)], "letters the mask leaves behind fade over the slow end of the exit (60 %, at least 4 frames)")
             self.assertEqual(life._gone_frame(L), 120)
         short = text_layer(["Oulu"])
         life.apply_exit(short, {"exit": "drop", "exit_s": 3 / 30, "relation": "mirror", "order": "reverse", "ease": "outCubic"}, 120)

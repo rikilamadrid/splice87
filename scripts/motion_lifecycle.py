@@ -219,7 +219,8 @@ def apply_hold(layer, hold, f_from, f_to):
         raise LifecycleError(f"unknown hold {hold!r} ({', '.join(HOLDS)})")
 
 
-TAIL_F = 4              # frames of opacity tail at the end of a masked or moving exit
+TAIL_F = 4              # at least this many frames of opacity tail at the end of a masked or moving exit
+TAIL_SHARE = 0.6        # ... or this share of the exit, if that is more
 
 
 def apply_exit(layer, life, f_end, fps=30):
@@ -231,9 +232,12 @@ def apply_exit(layer, life, f_end, fps=30):
     ease = life.get("ease") or "outCubic"
     size = float(layer.get("size", 60))
     gone = [{"f": f_end - 1, "v": 1}, {"f": f_end, "v": 0}]
-    # A masked or moving exit leaves its last pixels (letter crumbs) behind a hard cut; an opacity tail over the last
-    # TAIL_F frames takes them out softly. Exits too short for a tail keep the one-frame cut.
-    tail = [{"f": f_end - TAIL_F, "v": 1}, {"f": f_end, "v": 0, "ease": "linear"}] if exit_f > TAIL_F else gone
+    # A masked or moving exit leaves its last pixels (letter crumbs: the dots and bars the eased travel has not yet cleared)
+    # behind a hard cut, for as many frames as the ease's slow end takes (about the last 60 % of a 15-frame outCubic exit,
+    # measured on a render). An opacity tail over the last max(TAIL_F, 60 % of the exit) frames takes them out softly.
+    # Exits of TAIL_F frames or fewer keep the one-frame cut.
+    tail_f = max(TAIL_F, int(round(exit_f * TAIL_SHARE)))
+    tail = [{"f": f_end - tail_f, "v": 1}, {"f": f_end, "v": 0, "ease": "linear"}] if exit_f > TAIL_F else gone
     if ex == "fade":
         _append(a, "fade", [{"f": f0, "v": 1}, {"f": f_end, "v": 0, "ease": ease}])
         return f0
