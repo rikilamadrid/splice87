@@ -177,6 +177,38 @@ def jwrite(path, doc):
     return path
 
 
+class RetentionCopies(unittest.TestCase):
+    """native_retention.py keeps a verified copy of the project before it removes a sequence: cleanup must treat it as a
+    record, never as an old project backup to age out (the copy is the only way back for the removed sequence)."""
+
+    def test_pre_retention_copies_are_never_candidates_and_do_not_displace_the_real_autosave(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve() / "Film"
+            clip = blob(root / "footage" / "a.mov")
+            gone = blob(root / "graphics" / "only_in_removed_v01.mov")
+            prproj(root / "Film.prproj", {"Film v05": [clip]})
+            prproj(root / "Adobe Premiere Pro Auto-Save" / "Film-2026-01-01.prproj", {"Film v05": [clip]})
+            copies = [root / C.RETENTION_DIR / "backups" / run / "Film.prproj" for run in ("20260101T000000-a", "20260102T000000-b")]
+            for n, copy in enumerate(copies):
+                prproj(copy, {"Film v01": [gone]})
+                os.utime(copy, (1_700_000_000 + n, 1_700_000_000 + n))
+            jwrite(root / C.VERSIONS_FILE, {"kind": C.VERSIONS_KIND, "films": {"*": {"approved": "v05"}}})
+            ctx = C.Context(root, S.load_policy(), "approve-version", None, {5}, set(), None, C.lifecycle_doc(root),
+                            C.load_versions(root))
+            classes = ctx.classify_all()
+            rels = [c.relative_to(root).as_posix() for c in copies]
+            for rel in rels:
+                self.assertEqual(classes[rel]["class"], C.RECORD, rel)
+                self.assertNotIn(rel, ctx.candidate_projects)
+            self.assertEqual(ctx.main_projects, ["Film.prproj"])
+            self.assertEqual(ctx.backups, ["Adobe Premiere Pro Auto-Save/Film-2026-01-01.prproj"])
+            self.assertEqual(ctx.newest_backup, ctx.backups[0])
+            # the media only a removed sequence used stays referenced by the copy: cleanup cannot release it either
+            self.assertNotEqual(classes["graphics/only_in_removed_v01.mov"]["class"], C.REDUNDANT)
+            plan, _ = C.make_plan(root, "approve-version", version="v05", pol=S.load_policy())
+            self.assertFalse([c["path"] for c in plan["candidates"] if C.in_retention(c["path"])])
+
+
 def build_production(base):
     """A production with four versions of one film, disposable work, protected sources and a second production
     sharing one file. Returns (production root, production roots folder, outside folder)."""

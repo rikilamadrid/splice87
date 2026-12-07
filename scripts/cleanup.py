@@ -72,6 +72,7 @@ CLEANUP_DIR = ".film-editor/cleanup"
 QUARANTINE_DIR = ".film-editor/quarantine"
 BUCKET = "SPLICE 87 cleanup {plan_id}"
 PRUNE = {CLEANUP_DIR, QUARANTINE_DIR}
+RETENTION_DIR = ".film-editor/retention"        # native_retention.py: journal, last run and the pre-retention project copies
 
 # classes
 ORIGINAL, REQUIRED, DELIVERABLE = "protected-original", "required-final-dependency", "approved-deliverable"
@@ -300,6 +301,12 @@ def _link(p, rel, real_root):
 
 def signature(info):
     return [info["size"], info["mtime_ns"], info["ctime_ns"], info["inode"], info["device"]]
+
+
+def in_retention(rel):
+    """Is REL (production-relative, any case or Unicode form) under native retention's own folder? Its project copies are
+    the only way back for a removed sequence: never auto-saves to age out, never main projects, never candidates."""
+    return fold(rel).startswith(fold(RETENTION_DIR) + "/")
 
 
 def is_autosave(rel):
@@ -720,14 +727,15 @@ class Context:
         self.permanent = {x.casefold() for x in S.config(root).get("permanent_dirs") or []}
         # Premiere projects of this production: main projects and auto-saves/backups
         self.projects = sorted(r for r in self.files if r.lower().endswith(".prproj"))
-        self.main_projects = [r for r in self.projects if not is_autosave(r)]
-        self.backups = [r for r in self.projects if is_autosave(r)]
+        self.retention_copies = {r for r in self.projects if in_retention(r)}
+        self.main_projects = [r for r in self.projects if not is_autosave(r) and r not in self.retention_copies]
+        self.backups = [r for r in self.projects if is_autosave(r) and r not in self.retention_copies]
         newest = max(self.backups, key=lambda r: self.files[r]["mtime_ns"], default=None)
         self.candidate_projects = set()
         if "project-backup" in self.cats:
             self.candidate_projects |= {r for r in self.backups if r != newest}
         if "editable-project" in self.cats:
-            self.candidate_projects |= set(self.projects)
+            self.candidate_projects |= set(self.projects) - self.retention_copies
         self.newest_backup = newest
         # references from every project that stays, here and in every other production
         self.refs = {}
@@ -882,6 +890,8 @@ class Context:
         ext = p.suffix.lower()
         low = rel.casefold()
         parts = [x.casefold() for x in p.parts]
+        if in_retention(rel):
+            return RECORD, None, "native retention record or pre-retention project copy (removed only by native_retention.py prune)", None
         if self.approved_artifacts:
             records = sorted(self.approved_artifacts[key] for key in keys_of(self.root / rel)
                              if key in self.approved_artifacts)

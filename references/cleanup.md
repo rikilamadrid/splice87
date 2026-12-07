@@ -167,7 +167,7 @@ inside the production with no symlink component; no candidate open in another pr
 on a verified vault archive, the archive re-verified. With no vault configured the vault is skipped. Each file is
 re-hashed right before it moves; a mismatch stops the run. Moves are same-volume renames into
 `SPLICE 87 cleanup <plan_id>` in the Trash, `--quarantine DIR` (same volume, outside every production), or
-`.film-editor/quarantine/<plan_id>/` when there is no Trash; parked files are never scanned again. The bucket is
+`.film-editor/quarantine/<plan_id>/` when there is no Trash; parked files are never scanned again. `.film-editor/retention/` (native sequence retention's journal and its pre-retention project copies, `references/premiere.md`) is a protected record: its project copies are not auto-saves to age out and never candidates; only `native_retention.py prune` deletes them. The bucket is
 bound to the plan's key when apply starts, and `recover` trusts only journal entries parked inside it; nothing
 is ever emptied or deleted. Every move is journalled in the plan folder: an interrupted apply resumes where it
 stopped, and applying a completed plan again reports `already-done`.
