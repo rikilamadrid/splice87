@@ -285,6 +285,8 @@ def conform_summary(analysis):
 def step_conform(a):
     production = json.loads(Path(a.production).read_text())
     spec = json.loads(Path(a.spec).read_text()) if a.spec else None
+    if a.tables:
+        source_conform.import_tables(a.tables)
     try:
         derived, media_root, record = source_conform.conform_production(production, a.sources, Path(a.folder), a.variant, spec)
     except (source_conform.ConformRefused, OSError, ValueError, KeyError) as error:
@@ -455,6 +457,8 @@ def cmd_build(a):
                     str(folder), "--variant", a.variant, "--out", str(conform_out)]
             if a.conform_spec:
                 ccmd += ["--spec", str(Path(a.conform_spec).resolve())]
+            source_conform.export_tables(folder / "tables")      # the subprocess reuses what this process probed
+            ccmd += ["--tables", str(folder / "tables")]
             conform_receipt, conform_receipt_path = measured(ccmd, backend, "conform", folder, version=version)
             receipts.append(str(conform_receipt_path))
             made = json.loads(conform_out.read_text()) if conform_out.is_file() else {"ok": False}
@@ -506,7 +510,14 @@ def cmd_build(a):
             readback = conform_readback(production, a, conform["evidence"], output, folder, name)
             record["render"]["conform_check"] = readback
             if not readback["ok"]:
-                record["status"] = "failed"      # the picture or sound at a clip boundary is not what was planned
+                # the picture or sound at a clip boundary is not what was planned: this is not a successful render
+                # (intent.render_receipt_note reads render.ok), and nothing downstream may master it
+                record["status"] = "failed"
+                record["render"]["ok"] = False
+                record["render"]["problems"] = record["render"].get("problems", []) + readback["problems"]
+                check = {**check, "ok": False}
+            elif readback["unverified_count"] and record["status"] == "render-validated":
+                record["status"] = "synthetic-tested"     # something at a boundary could not be proved against the source
         if a.master and check["ok"]:
             master_audio = master_step(a, backend, folder, name, output, production, version)
             record["receipts"].append(master_audio.pop("receipt"))
@@ -553,7 +564,12 @@ def conform_readback(production, a, evidence_path, output, folder, name):
         report = {"ok": False, "problems": [f"export readback failed: {error}"], "clips": []}
     path = folder / f"{name}.conform-verify.json"
     path.write_text(json.dumps(report, indent=2, default=str) + "\n")
-    return {"ok": report["ok"], "report": str(path), "problems": report["problems"],
+    statuses = [{"clip": c["clip"], "pictures": [x.get("status") for x in c["checks"]],
+                 "audio": c["audio"]["status"]} for c in report.get("clips", [])]
+    unverified = report.get("unverified", [])
+    return {"ok": report["ok"], "report": str(path), "problems": report["problems"], "clips": statuses,
+            "unverified_count": len(unverified), "unverified": unverified,
+            "fully_verified": bool(report.get("fully_verified")),
             "audio_tolerance_ms": report.get("audio_tolerance_ms"),
             "evidence_level": report.get("evidence_level")}
 
@@ -698,6 +714,7 @@ def main(argv=None):
     for k in ("production", "sources", "folder", "variant", "out"):
         cf.add_argument("--" + k, required=True)
     cf.add_argument("--spec")
+    cf.add_argument("--tables")
     cf.set_defaults(f=step_conform)
     pr = sub.add_parser("_proxies")
     for k in ("production", "sources", "proxies", "variant", "proxy-height", "proxy-gop", "out"):

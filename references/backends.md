@@ -192,33 +192,48 @@ Commands:
   picture timestamps (`analyze_footage.py picture_table`, the same evidence as `source-window`) and decides:
   1. Source time 0 is the first presented picture; audio is placed against that origin, so audio that starts earlier or
      later than the picture is measured, never assumed.
-  2. The unit is the picture displayed at an instant (last timestamp at or before it). A trim within one tick of the
-     video timebase of a picture is that picture; a trim between pictures is ambiguous and the build is refused with both
-     neighbours and the millisecond distances. `--conform-spec` can record the explicit choice `between_frames: display`.
+  2. The unit is the picture displayed at an instant (last timestamp at or before it). A trim within the tolerance of a
+     picture is that picture. The tolerance is one video-timebase tick, never more than a quarter of the shortest picture
+     interval or of a timeline slot, and a source whose timebase cannot represent half a picture interval (for example a
+     video timescale of 30 at 30 fps) is refused with a remux hint instead of being guessed at. A trim between
+     pictures is ambiguous and the build is refused with both neighbours and the millisecond distances. `--conform-spec` can record the explicit choice `between_frames: display`.
   3. A range whose first or last picture lies outside a `confirmed_shot` is refused unless the spec records
      `allow_cross_shot: true` with a `reason` (the v1.21.0 intentional cross-shot mechanism, kept verbatim in the evidence).
   4. Retimed ranges (`speed`, `reverse`, `freeze`, remap, hold) are refused with the reason and alternatives, not approximated.
   5. VFR and mixed-rate sources map slot by slot (timeline slot k shows the picture displayed at in + k/rate); repeated
      and skipped source pictures are counted in the evidence.
-  A clip whose source is already constant-rate at the timeline rate with zero origins passes through unchanged. Any
-  other clip is rendered as an all-intra constant-rate segment (video re-encoded at CRF 8, audio PCM) holding exactly the
+  Picture times come from the demuxer's packet timestamps when they are valid (no decode, so a long 4K file costs
+  seconds) and from the decoder otherwise; the table is cached by file identity and handed to the conform subprocess, so a
+  build probes and hashes each source once. The nominal rate is measured over the whole span (a 1 ms Matroska timebase
+  does not make 29.97 fps look like 30.3). A clip whose source is already constant-rate at the timeline rate with zero origins
+  passes through unchanged. Any other clip is rendered as an all-intra constant-rate segment (video re-encoded at CRF 8,
+  audio PCM, bit depth and chroma kept: 8-bit and 10-bit 4:2:0, 4:2:2 and 4:4:4; any other pixel format is refused with its
+  name) holding exactly the
   intended pictures and `frames x sample rate / rate` audio samples with both streams starting at zero. The segment is
-  checked against the source (picture by picture, sample count, timestamps) before use. The canonical production is not
-  edited: the build reads a derived production in the artifacts folder that swaps only those clips' media, and keeps the
-  original digests. Evidence goes to `<name>.conform.json`. `check` lists the plan and refusals without writing.
+  checked against the source (picture by picture including the pictures just outside the range, sample count, timestamps)
+  before use. The canonical production is not
+  edited: the build reads a derived production in the artifacts folder that swaps only those clips' media, links (or, across
+  devices, copies) only the media it still reads, and keeps the original digests. Evidence goes to `<name>.conform.json`. `check` lists the plan and refusals without writing.
   `--conform off` skips all of this and records `{"mode": "off"}`; drafts from `--proxies` are not conformed.
-  After `--render`, the export is read back (`<name>.conform-verify.json`): the export must be constant at the timeline
-  rate; the first and last picture of every clip (inward past titles, overlays and transitions, with the offset recorded;
-  a fully covered clip is reported unverified) must match the intended decoded source picture and be nearer to it than to the
-  pictures just outside the range (reduced 32x18 RGB signature; neighbours that look identical are flagged
-  `indistinguishable_neighbours`, which proves nothing about a one-picture slip); and camera-sound clips must correlate with the source
-  audio envelope within the stated tolerance (default one timeline frame; `source_conform.py verify --audio-tolerance-ms`,
-  1 ms resolution, windows too quiet or mixed with music or SFX are reported unverified, not passed). A mismatch fails
-  the build (exit 1, status `failed`). Measured on generated media through the real MLT 7.43 render: the raw route's last
-  picture of a VFR clip was the next shot's first picture; the conformed route delivered exactly the intended pictures
-  (one-for-one against the fixture's own picture numbers), a 0 ms audio lag at 1 ms resolution, and AAC audio running
-  about 18 ms beyond the picture. Status `synthetic-tested` and `render-validated` on synthetic files only
-  (`tests/test_source_conform.py`). Stand-alone: `source_conform.py range|analyze|verify`.
+  After `--render`, the export is read back (`<name>.conform-verify.json`). The export must be constant at the timeline
+  rate. For the first and last picture of every clip (inward past titles, overlays and transitions, with the offset
+  recorded) the source picture is put through the clip's own fit (contain or cover to the export size) and reduced to a
+  32x18 RGB signature with each picture's channel means removed (so a brightness or colour shift is not a different
+  picture). Each boundary gets one of three outcomes. `verified`: the intended picture is clearly the nearest. `failed`: another
+  picture of the range's surroundings matches within tolerance. `unverified`: nothing resembles it within tolerance (a
+  reframe, blend or grade the fit model cannot reproduce), a look-alike neighbour cannot be told apart
+  (`indistinguishable_neighbours`, so a one-picture slip cannot be excluded), the clip carries an effect, opacity, crop or
+  other transform, or a title, overlay or transition covers every picture of it. Camera-sound clips must correlate with the
+  source audio envelope within the stated tolerance (default one timeline frame; `source_conform.py verify
+  --audio-tolerance-ms`, 1 ms resolution); windows that are too quiet or mixed with music or SFX are `unverified`.
+  A `failed` boundary or an audio offset beyond tolerance fails the build: exit 1, status `failed`, `render.ok` false
+  (so `intent.py` no longer reads the render as successful) and `--master` is not run. Unverified boundaries do not fail
+  the build, but `render.conform_check` lists them (`unverified_count`, per-clip statuses) and the status is
+  `synthetic-tested` instead of `render-validated` until nothing is unverified. Measured on generated media through the
+  real MLT 7.43 render: the raw route's last picture of a VFR clip was the next shot's first picture; the conformed route
+  delivered exactly the intended pictures (one-for-one against the fixture's own picture numbers), a 0 ms audio lag at 1 ms
+  resolution, and AAC audio running about 18 ms beyond the picture. Status `synthetic-tested` and `render-validated` on
+  synthetic files only (`tests/test_source_conform.py`). Stand-alone: `source_conform.py range|analyze|verify`.
 - **Each step is a measured process.** Staging and rendering each run under `build_receipt.run`, and the render waits on
   the shared gate. The result, `ARTIFACTS/<name>-<time>/<name>.result.json`, records negotiation, staging readback,
   receipts and an ffprobe check of size and duration. Its pointer is `PROJ/.film-editor/independent/<name>.json`.

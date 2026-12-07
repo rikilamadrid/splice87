@@ -56,7 +56,13 @@ RETIME_KEYS = ("speed", "speed_percent", "rate_stretch", "time_remap", "retime",
 SIGNATURE = (32, 18)                     # decoded picture reduced to a 32x18 RGB grid (area average)
 MATCH_TOLERANCE = 12.0                   # mean absolute byte difference still counted as the same picture
 AUDIO_RATE = 8000                        # analysis rate; the envelope resolution is 1 ms
-STREAM_OK_PIXFMT = ("yuv420p", "yuv422p", "yuv444p")
+TIE_MARGIN = 0.25                        # a neighbour this close to the intended picture cannot be told from it
+# pixel formats the conformed segment keeps as they are (libx264 encodes them without changing bit depth or chroma)
+STREAM_OK_PIXFMT = ("yuv420p", "yuv422p", "yuv444p", "yuvj420p", "yuvj422p", "yuvj444p",
+                    "yuv420p10le", "yuv422p10le", "yuv444p10le")
+TRANSFORM_KEYS = ("effects", "filters", "grade", "color_grade", "lut", "blend", "opacity", "mask", "crop", "scale",
+                  "position", "keyframes", "transform", "pip")
+TABLES = {}                              # decoded timestamp tables by file identity, shared by every phase of a build
 
 
 class ConformRefused(Exception):
@@ -106,18 +112,77 @@ def probe_streams(source, timeout=120):
     return result
 
 
-def load_source(source, timeout=120):
-    """The decoded picture table plus both stream origins. Raises ConformRefused when the picture timeline is unusable."""
+def file_key(source):
+    path = Path(source).resolve(strict=True)
+    stat = path.stat()
+    return (str(path), stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
+
+
+def load_source(source, timeout=None, use_cache=True):
+    """The picture table plus both stream origins. Packet timestamps are used when they are valid (no decode, so long
+    4K or HEVC files cost seconds), otherwise the decoder's own. Cached by (path, device, inode, size, mtime) so a build
+    hashes and probes each file once. Raises ConformRefused when the picture timeline is unusable."""
+    key = file_key(source)
+    if use_cache and key in TABLES:
+        return TABLES[key]
+    table = None
     try:
-        table = af.picture_table(source, timeout)
+        table = af.picture_table(source, timeout, method="packets")
+    except (ValueError, KeyError, subprocess.TimeoutExpired):
+        pass                                                  # fall back to the decoder's timestamps below
+    try:
+        table = table or af.picture_table(source, timeout, method="frames")
     except (ValueError, OSError, KeyError, subprocess.TimeoutExpired) as error:
         raise ConformRefused(f"decoded picture timeline unusable: {error}") from error
-    streams = probe_streams(source, timeout)
+    streams = probe_streams(source)
     if not streams["video"]:
         raise ConformRefused("no video stream")
     table["streams"] = streams
     table["video_origin"] = table["origin"] * table["time_base"]        # first presented picture, absolute seconds
+    if use_cache:
+        TABLES[key] = table
     return table
+
+
+def export_tables(folder):
+    """Persist the cached tables so a subprocess of the same build does not probe and hash the sources again."""
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    for key, table in TABLES.items():
+        streams = {k: ({n: v for n, v in table["streams"][k].items() if not n.startswith("_")}
+                       if table["streams"][k] else None) for k in ("video", "audio")}
+        document = {"key": list(key), "source_sha256": table["source_sha256"], "time_base": str(table["time_base"]),
+                    "origin": table["origin"], "ticks": table["ticks"],
+                    "video_end": None if table["video_end"] is None else str(table["video_end"]),
+                    "stream_start_pts": table["stream_start_pts"], "method": table["method"],
+                    "streams": streams, "format_start": str(table["streams"]["format_start"])}
+        (folder / (hashlib.sha256(json.dumps(key).encode()).hexdigest() + ".json")).write_text(json.dumps(document))
+
+
+def import_tables(folder):
+    for path in Path(folder).glob("*.json"):
+        document = json.loads(path.read_text())
+        key = tuple(document["key"])
+        try:
+            if file_key(key[0]) != key:
+                continue                                      # the file changed since: probe it again
+        except OSError:
+            continue
+        base = Fraction(document["time_base"])
+        streams = {"format_start": Fraction(document["format_start"])}
+        for kind in ("video", "audio"):
+            stream = document["streams"][kind]
+            if stream:
+                stream["_base"] = Fraction(stream["time_base"])
+                stream["_start"] = (Fraction(int(stream["start_pts"])) * stream["_base"] if stream.get("start_pts")
+                                    is not None else Fraction(str(stream.get("start_time") or 0)))
+            streams[kind] = stream
+        ticks = document["ticks"]
+        TABLES[key] = {"source_sha256": document["source_sha256"], "time_base": base, "origin": document["origin"],
+                       "ticks": ticks, "times": [(t - document["origin"]) * base for t in ticks],
+                       "video_end": None if document["video_end"] is None else Fraction(document["video_end"]),
+                       "stream_start_pts": document["stream_start_pts"], "method": document["method"],
+                       "streams": streams, "video_origin": document["origin"] * base}
 
 
 def cadence(table):
@@ -127,9 +192,27 @@ def cadence(table):
         return {"kind": "single", "nominal_rate": None}
     low, high = min(deltas), max(deltas)
     kind = "cfr" if high - low <= 2 * base else "vfr"
-    median = sorted(deltas)[len(deltas) // 2]
-    return {"kind": kind, "nominal_rate": 1 / median, "shortest_ms": ms(low), "longest_ms": ms(high),
+    # the whole span, not one delta: at 1 ms resolution (Matroska, WebM) a single delta of 33 ms reads as 30.3 fps
+    nominal = Fraction(len(deltas)) / (times[-1] - times[0])
+    return {"kind": kind, "nominal_rate": nominal, "shortest_ms": ms(low), "longest_ms": ms(high),
             "frames": len(times)}
+
+
+def tolerance(table, slot):
+    """The timestamp tolerance: one timebase tick, never more than a quarter of the shortest picture interval or of a
+    timeline slot. A timebase that cannot represent half a picture interval cannot tell one picture from the next, so
+    such a source is refused instead of guessed at."""
+    times, base = table["times"], table["time_base"]
+    deltas = [b - a for a, b in zip(times, times[1:])]
+    shortest = min(deltas) if deltas else slot
+    if base > shortest / 2:
+        raise ConformRefused(
+            f"the video timebase 1/{base.denominator} ({ms(base)} ms per tick) cannot represent half of the shortest "
+            f"picture interval ({ms(shortest)} ms): picture times are too coarse to tell one picture from the next",
+            {"time_base": str(base), "shortest_interval_ms": ms(shortest)},
+            ("remux the source with a finer video timescale (for example -video_track_timescale 90000)",
+             "or transcode it to a constant-rate intermediate first"))
+    return min(base, shortest / 4, slot / 4)
 
 
 # ---------------------------------------------------------------------------------------------- the decision
@@ -162,8 +245,8 @@ def plan_range(table, *, start, frames, rate, between_frames="refuse", shot=None
         raise ValueError("between_frames is refuse or display")
     start, rate = Fraction(start), Fraction(rate)
     times, ticks, base = table["times"], table["ticks"], table["time_base"]
-    tol = base                                           # one tick of the video timebase
     slot = 1 / rate
+    tol = tolerance(table, slot)
     frames = int(frames)
     if frames <= 0 or rate <= 0:
         raise ValueError("frames and rate must be positive")
@@ -222,6 +305,14 @@ def plan_range(table, *, start, frames, rate, between_frames="refuse", shot=None
         needs.append(f"{repeated} repeated and {skipped} skipped source pictures at the timeline rate")
     if between:
         needs.append("trim between pictures (explicit display choice)")
+    if needs:
+        pixel = table["streams"]["video"].get("pix_fmt")
+        if pixel not in STREAM_OK_PIXFMT:
+            raise ConformRefused(
+                f"the source pixel format {pixel} cannot be kept in a conformed segment (supported: "
+                f"{', '.join(STREAM_OK_PIXFMT)}); converting it would change bit depth or chroma without a record",
+                {"pix_fmt": pixel, "needs_conform": needs},
+                ("transcode the source to a supported pixel format first",))
     crosses = False
     window = None
     if shot is not None:
@@ -243,7 +334,8 @@ def plan_range(table, *, start, frames, rate, between_frames="refuse", shot=None
         "cadence": {**{k: v for k, v in shape.items() if k != "nominal_rate"},
                     "nominal_fps": None if nominal is None else round(float(nominal), 4)},
         "range": {"in": str(start), "frames": frames, "rate": f"{rate.numerator}/{rate.denominator}",
-                  "out": str(end), "slot_anchor": str(anchor)},
+                  "out": str(end), "slot_anchor": str(anchor), "tolerance": str(tol)},
+        "timestamps": table.get("method", "frames"),
         "trim": trim,
         "first": picture(indices[0]), "last": picture(indices[-1]),
         "before": picture(indices[0] - 1), "after": picture(indices[-1] + 1),
@@ -277,7 +369,7 @@ def render_segment(source, table, evidence, out, *, with_audio=True, timeout=900
     rate = Fraction(evidence["range"]["rate"])
     base = table["time_base"]
     anchor_abs = table["video_origin"] + Fraction(evidence["range"]["slot_anchor"])
-    tol_slots = float(base * rate)
+    tol_slots = float(Fraction(evidence["range"]["tolerance"]) * rate)
     runs, begin = [], indices[0]
     previous = begin
     for index in sorted(set(indices))[1:]:
@@ -288,7 +380,9 @@ def render_segment(source, table, evidence, out, *, with_audio=True, timeout=900
     runs.append((begin, previous))
     select = "+".join(f"between(n\\,{a}\\,{b})" for a, b in runs)
     stream = table["streams"]["video"]
-    pix = stream.get("pix_fmt") if stream.get("pix_fmt") in STREAM_OK_PIXFMT else "yuv420p"
+    pix = stream.get("pix_fmt")
+    if pix not in STREAM_OK_PIXFMT:
+        raise ConformRefused(f"the source pixel format {pix} is not supported in a conformed segment")
     rate_expr = f"({rate.numerator}/{rate.denominator})"
     in_expr = f"({anchor_abs.numerator}/{anchor_abs.denominator})"
     graph = [f"[0:v:0]select='{select}',setpts='(max(0,ceil((PTS*TB-{in_expr})*{rate_expr}-{tol_slots!r}))"
@@ -335,16 +429,29 @@ def render_segment(source, table, evidence, out, *, with_audio=True, timeout=900
 
 # ---------------------------------------------------------------------------------------------- decoded signatures
 
-def signatures(path, table, first, last):
-    """Reduced RGB signatures of decoded pictures first..last (table indices), via ffmpeg, in presentation order."""
+def geometry_filter(geometry):
+    """ffmpeg filters that put a source picture through the same fit the build gave it: contain (letterbox or
+    pillarbox on black) or cover (scale up, centre crop), to the export's size."""
+    if not geometry:
+        return ""
+    mode, width, height = geometry
+    if mode == "cover":
+        return f"scale={width}:{height}:force_original_aspect_ratio=increase:flags=area,crop={width}:{height},"
+    return (f"scale={width}:{height}:force_original_aspect_ratio=decrease:flags=area,"
+            f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:black,")
+
+
+def signatures(path, table, first, last, geometry=None):
+    """Reduced RGB signatures of decoded pictures first..last (table indices), via ffmpeg, in presentation order.
+    `geometry` = (fit, width, height) first applies the fit the build gave the clip."""
     if first > last:
         return []
     base, ticks = table["time_base"], table["ticks"]
     start, stop = ticks[first] * base, ticks[last] * base       # absolute seconds of the first and last picture wanted
     seek = max(Fraction(0), start - table["streams"]["format_start"] - 3)
-    width, height = SIZE = SIGNATURE
+    width, height = SIGNATURE
     graph = (f"select='between(pts*TB,{sec(start - base / 2)},{sec(stop + base / 2)})',"
-             f"scale={width}:{height}:flags=area,format=rgb24")
+             f"{geometry_filter(geometry)}scale={width}:{height}:flags=area,format=rgb24")
     raw = tool(["ffmpeg", "-v", "error", "-ss", sec(seek), "-copyts", "-i", str(path), "-map", "0:v:0", "-an",
                 "-vf", graph, "-fps_mode", "passthrough", "-f", "rawvideo", "-"], binary=True)
     size = width * height * 3
@@ -356,32 +463,53 @@ def signatures(path, table, first, last):
 
 
 def distance(a, b):
-    return sum(abs(x - y) for x, y in zip(a, b)) / len(a)
+    """Mean absolute difference of two signatures after removing each one's per-channel mean, so a brightness or
+    colour-balance change does not read as a different picture."""
+    total = 0
+    for channel in range(3):
+        x, y = a[channel::3], b[channel::3]
+        mx, my = sum(x) / len(x), sum(y) / len(y)
+        total += sum(abs((p - mx) - (q - my)) for p, q in zip(x, y))
+    return total / len(a)
 
 
 def identify(signature, candidates):
-    """(candidate key, distance) of the nearest picture, plus every distance."""
+    """(nearest key, its distance, every distance)."""
     scored = {key: distance(signature, sample) for key, sample in candidates.items()}
     nearest = min(scored, key=lambda key: (scored[key], key))
     return nearest, scored[nearest], scored
 
 
-def check_picture(signature, source_path, source_table, index, *, window=2):
-    """Is `signature` the source picture `index` (and not one of its neighbours)? Returns the evidence."""
+def check_picture(signature, source_path, source_table, index, *, window=2, geometry=None):
+    """Is `signature` the source picture `index`, and not one of its neighbours? Three outcomes, never a silent pass:
+    verified (the intended picture is clearly the nearest), failed (another picture matches within tolerance) and
+    unverified (nothing resembles it within tolerance, or a look-alike neighbour cannot be told apart)."""
     low, high = max(0, index - window), min(len(source_table["ticks"]) - 1, index + window)
-    pool = dict(zip(range(low, high + 1), signatures(source_path, source_table, low, high)))
+    pool = dict(zip(range(low, high + 1), signatures(source_path, source_table, low, high, geometry)))
     nearest, best, scored = identify(signature, pool)
     intended = scored[index]
-    ties = [key for key, value in scored.items() if key != index and abs(value - intended) <= 0.5]
-    ok = intended <= MATCH_TOLERANCE and (nearest == index or bool(ties) and nearest in ties)
+    close = [key for key, value in scored.items() if key != nearest and value - best <= TIE_MARGIN]
+    reason = None
+    if best > MATCH_TOLERANCE:
+        status, reason = "unverified", ("the export picture resembles no candidate source picture within tolerance "
+                                        "(grade, blend, overlay or reframing beyond the fit model)")
+    elif nearest == index and not close:
+        status = "verified"
+    elif nearest == index or index in close:
+        status, reason = "unverified", (f"neighbouring pictures {sorted(close)} look the same to the signature: "
+                                        "a one-picture slip cannot be excluded")
+    else:
+        status = "failed"
     return {"intended_index": index, "nearest_index": nearest, "intended_distance": round(intended, 3),
             "nearest_distance": round(best, 3), "neighbour_distances": {str(k): round(v, 3) for k, v in scored.items()
                                                                         if k != index},
-            "indistinguishable_neighbours": ties, "ok": ok}
+            "indistinguishable_neighbours": close, "status": status, "ok": status != "failed",
+            "verified": status == "verified", "reason": reason}
 
 
 def check_segment(segment, source, table, evidence):
-    """Every picture of the conformed segment against the source picture the evidence says it must be."""
+    """Every picture of the conformed segment against the source picture the evidence says it must be, with the
+    pictures just outside the range in the pool so a one-picture slip at either end is caught."""
     indices = expand(evidence["mapping"])
     seg = load_source(segment)
     problems = []
@@ -393,10 +521,11 @@ def check_segment(segment, source, table, evidence):
         problems.append(f"segment video starts at {float(seg['video_origin'])} s")
     if not problems:
         got = signatures(segment, seg, 0, len(indices) - 1)
-        wanted = dict(zip(sorted(set(indices)), signatures_for(source, table, sorted(set(indices)))))
+        pool = sorted(set(indices) | {n for n in (min(indices) - 1, max(indices) + 1) if 0 <= n < len(table["ticks"])})
+        wanted = dict(zip(pool, signatures_for(source, table, pool)))
         for k, (picture, index) in enumerate(zip(got, indices)):
             nearest, best, scored = identify(picture, wanted)
-            if scored[index] > MATCH_TOLERANCE or (nearest != index and scored[nearest] + 0.5 < scored[index]):
+            if scored[index] > MATCH_TOLERANCE or (nearest != index and scored[nearest] + TIE_MARGIN < scored[index]):
                 problems.append(f"slot {k}: segment picture matches source picture {nearest}, expected {index}")
                 break
     audio = seg["streams"]["audio"]
@@ -491,6 +620,24 @@ def analyze_production(production, sources, variant="default", spec=None):
     return {"clips": clips, "refused": refused, "tables": tables}
 
 
+def media_in_use(document):
+    """Every media id any element of the production (any scope) still reads."""
+    used = set()
+
+    def walk(node):
+        if isinstance(node, dict):
+            if isinstance(node.get("media"), str):
+                used.add(node["media"])
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+
+    walk({key: value for key, value in document.items() if key != "media"})
+    return used
+
+
 def link_or_copy(src, dst):
     dst.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -520,8 +667,6 @@ def conform_production(production, sources, folder, variant="default", spec=None
     if pending:
         out_root = folder / "conformed"
         out_root.mkdir(parents=True, exist_ok=True)
-        for item in derived.get("media", []):
-            link_or_copy(root / item["file"], out_root / item["file"])
         by_id = {c["id"]: c for c in scope.get("clips", [])}
         for cid, evidence in pending.items():
             media = next(m for m in derived["media"] if m["id"] == evidence["media"])
@@ -546,6 +691,11 @@ def conform_production(production, sources, folder, variant="default", spec=None
                 clip.pop(key, None)
             evidence["segment"]["media_id"] = segment_id
             evidence["segment"]["sha256"] = digest
+        used = media_in_use(derived)                    # only what the build still reads is linked (copied across devices)
+        derived["media"] = [m for m in derived["media"] if m["id"] in used]
+        for item in derived["media"]:
+            if not (out_root / item["file"]).exists():
+                link_or_copy(root / item["file"], out_root / item["file"])
         record["applied"] = True
         record["media_root"] = str(out_root)
     record["ok"] = True
@@ -625,7 +775,7 @@ def verify_export(record, production, sources, export, variant="default", audio_
     scope = production if variant == "default" else production["variants"][variant]
     grid = pm.scope_rate(scope, production)
     export_table = load_source(export)
-    problems, clips = [], []
+    problems, clips, unverified = [], [], []
     expected_slot = 1 / grid
     for a, b, k in zip(export_table["times"], export_table["times"][1:], range(len(export_table["times"]))):
         if abs((b - a) - expected_slot) > 2 * export_table["time_base"]:
@@ -648,33 +798,55 @@ def verify_export(record, production, sources, export, variant="default", audio_
         start, count = row["frames"]["start_frame"], row["frames"]["duration_frames"]
         blocked = blocked_slots(production, variant, row, grid)
         item = {"clip": cid, "timeline_start_frame": start, "frames": count, "checks": []}
+        element = row["element"]
+        transform = next((key for key in TRANSFORM_KEYS if element.get(key) not in (None, False, 0, "", [], {})), None)
+        fit = element.get("fit") or "contain"
+        if fit not in ("contain", "cover"):
+            transform = transform or f"fit={fit}"
+        geometry = None
+        sv, ev_ = source_table["streams"]["video"], export_table["streams"]["video"]
+        if (sv.get("width"), sv.get("height")) != (ev_.get("width"), ev_.get("height")):
+            geometry = (fit if fit in ("contain", "cover") else "contain", int(ev_["width"]), int(ev_["height"]))
         for label, order in (("first", range(count)), ("last", range(count - 1, -1, -1))):
-            slot = next((s for s in order if s not in blocked), None)
-            if slot is None:
-                item["checks"].append({"which": label, "ok": True, "verified": False,
-                                       "note": "every picture of the clip is covered or blended; boundary unverified"})
+            slot = next((n for n in order if n not in blocked), None)
+            if transform:
+                note = f"the clip carries {transform}: its picture is transformed beyond what the signature models"
+            elif slot is None:
+                note = "every picture of the clip is covered or blended"
+            else:
+                note = None
+            if note:
+                item["checks"].append({"which": label, "ok": True, "verified": False, "status": "unverified",
+                                       "reason": note})
+                unverified.append({"clip": cid, "what": f"{label} picture", "reason": note})
                 continue
             frame_no = start + slot
             if frame_no >= len(export_table["ticks"]):
-                item["checks"].append({"which": label, "ok": False, "note": f"export has no picture {frame_no}"})
+                item["checks"].append({"which": label, "ok": False, "status": "failed",
+                                       "reason": f"export has no picture {frame_no}"})
                 problems.append(f"{cid}: export is missing timeline picture {frame_no}")
                 continue
             picture = signatures(export, export_table, frame_no, frame_no)[0]
-            found = check_picture(picture, source_path, source_table, indices[slot])
-            found.update(which=label, timeline_frame=frame_no, slot=slot, verified=True,
+            found = check_picture(picture, source_path, source_table, indices[slot], geometry=geometry)
+            found.update(which=label, timeline_frame=frame_no, slot=slot,
                          inward_offset=slot if label == "first" else count - 1 - slot)
             item["checks"].append(found)
-            if not found["ok"]:
+            if found["status"] == "failed":
                 problems.append(f"{cid}: export {label} picture (timeline frame {frame_no}) matches source picture "
                                 f"{found['nearest_index']}, intended {indices[slot]}")
+            elif found["status"] == "unverified":
+                unverified.append({"clip": cid, "what": f"{label} picture", "reason": found["reason"]})
         item["audio"] = audio_check(record["clips"][cid], row, source_table, export_table, export, source_path,
                                     grid, tolerance, music_or_sfx, problems)
+        if item["audio"]["status"] == "unverified":
+            unverified.append({"clip": cid, "what": "audio offset", "reason": item["audio"]["reason"]})
         clips.append(item)
     report = {"schema": "splice87.conform-verify/1", "export_pictures": len(export_table["ticks"]),
               "audio_tolerance_ms": ms(tolerance), "audio_resolution_ms": 1, "clips": clips,
-              "problems": problems, "ok": not problems,
-              "evidence_level": "decoded export pictures against decoded source pictures (reduced RGB signature) and "
-                                "audio envelope correlation; not a listening or visual review"}
+              "problems": problems, "ok": not problems, "unverified": unverified,
+              "fully_verified": not problems and not unverified,
+              "evidence_level": "decoded export pictures against decoded source pictures (reduced RGB signature, "
+                                "through the clip's fit) and audio envelope correlation; not a listening or visual review"}
     return report
 
 

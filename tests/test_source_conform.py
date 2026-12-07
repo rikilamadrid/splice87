@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from copy import deepcopy
 from fractions import Fraction
 from pathlib import Path
@@ -44,8 +45,17 @@ def setUpModule():
         "offset": dict(video_offset=1.4, audio=True, audio_offset=1.45),
         "late_audio": dict(audio=True, audio_offset=0.1),
         "vfr": dict(drop_every=7, audio=True),
+        "p10": dict(video_offset=0.5, audio=True, audio_offset=0.5, pix_fmt="yuv420p10le"),
+        "wide43": dict(size=(96, 72)),                       # 4:3 picture for the pillarbox (contain) fit
+        "tall": dict(size=(128, 96)),                        # 4:3-ish taller picture for the cover fit
     }.items():
         SOURCES[name] = cf.make_source(folder / f"{name}.mp4", **kwargs)
+    SOURCES["ntsc_mkv"] = cf.make_source(folder / "ntsc.mkv", rate="30000/1001")
+    SOURCES["static"] = cf.make_static(folder / "static.mp4")
+    for scale in (30, 60):                                    # the same picture times, coarser video timescales
+        SOURCES[f"ts{scale}"] = folder / f"ts{scale}.mp4"
+        cf.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", str(SOURCES["late_audio"]), "-c", "copy",
+                "-video_track_timescale", str(scale), str(SOURCES[f"ts{scale}"])])
 
 
 def tearDownModule():
@@ -137,13 +147,57 @@ class ExactBoundaries(unittest.TestCase):
 
     def test_audio_that_starts_after_the_picture_is_padded_with_exact_silence(self):
         table, ev = plan("late_audio", 0, 30)
+        # independent of the module: ffprobe's own stream start times, and where the first burst actually plays
+        probe = cf.run(["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=start_time",
+                        "-of", "csv=p=0", str(SOURCES["late_audio"])])
         offset = ev["origins"]["audio_offset_from_picture_ms"]
-        self.assertAlmostEqual(offset, 78.0, delta=3)        # 100 ms delay less the AAC encoder priming, as measured
+        self.assertAlmostEqual(offset, float(probe) * 1000, delta=1)
+        self.assertAlmostEqual(offset, 78.0, delta=3)         # the 100 ms delay less AAC encoder priming
         self.assertTrue(ev["needs_conform"])
         out = ROOT[0] / "late.seg.mov"
         made = sc.render_segment(SOURCES["late_audio"], table, ev, out)
         self.assertAlmostEqual(made["audio"]["head_silence_samples"], offset / 1000 * 48000, delta=2)
         self.assertEqual(made["audio"]["samples"], 48000)
+        # the conformed audio plays its first burst exactly where the source did, measured from the picture start
+        self.assertAlmostEqual(cf.onset_ms(out), cf.onset_ms(SOURCES["late_audio"]), delta=2)
+        self.assertAlmostEqual(cf.onset_ms(out), 300, delta=25)   # burst at 0.2 s of audio + the 0.1 s delay
+
+    def test_a_coarse_video_timescale_is_refused_instead_of_selecting_the_wrong_pictures(self):
+        # a timescale of 30 puts one whole picture in a tick: a trim cannot be told from the next picture
+        table = sc.load_source(SOURCES["ts30"])
+        self.assertEqual(table["time_base"], Fraction(1, 30))
+        with self.assertRaises(sc.ConformRefused) as why:
+            sc.plan_range(table, start=Fraction(1), frames=10, rate=Fraction(30))
+        self.assertIn("cannot represent half", why.exception.reason)
+        self.assertEqual(why.exception.evidence["shortest_interval_ms"], 33.333)
+        self.assertTrue(any("-video_track_timescale" in a for a in why.exception.alternatives))
+        # half-picture ticks are the finest allowed: still exact, never two pictures late
+        table = sc.load_source(SOURCES["ts60"])
+        ev = sc.plan_range(table, start=Fraction(1), frames=10, rate=Fraction(30))
+        numbers = cf.picture_numbers(SOURCES["ts60"])
+        self.assertEqual((numbers[ev["first"]["index"]], numbers[ev["last"]["index"]]), (30, 39))
+        self.assertLessEqual(Fraction(ev["range"]["tolerance"]), table["time_base"] / 2)   # a quarter picture at most
+
+    def test_a_millisecond_matroska_timebase_does_not_force_a_needless_conform(self):
+        table = sc.load_source(SOURCES["ntsc_mkv"])
+        self.assertEqual(table["time_base"], Fraction(1, 1000))
+        rate = Fraction(30000, 1001)
+        ev = sc.plan_range(table, start=Fraction(30) / rate, frames=10, rate=rate)
+        self.assertTrue(ev["mapping"]["one_to_one"])
+        self.assertFalse(ev["needs_conform"], ev["reasons"])
+        self.assertAlmostEqual(ev["cadence"]["nominal_fps"], 29.97, places=2)
+
+    def test_ten_bit_sources_keep_their_bit_depth_and_unsupported_formats_are_refused(self):
+        table, ev = plan("p10", 1, 30)
+        self.assertTrue(ev["needs_conform"])
+        out = ROOT[0] / "p10.seg.mov"
+        made = sc.render_segment(SOURCES["p10"], table, ev, out)
+        self.assertEqual(made["pix_fmt"], "yuv420p10le")
+        self.assertEqual(sc.load_source(out)["streams"]["video"]["pix_fmt"], "yuv420p10le")
+        self.assertTrue(sc.check_segment(out, SOURCES["p10"], table, ev | {"segment": made})["ok"])
+        odd = dict(table, streams={**table["streams"], "video": {**table["streams"]["video"], "pix_fmt": "yuv420p12le"}})
+        with self.assertRaisesRegex(sc.ConformRefused, "cannot be kept in a conformed segment"):
+            sc.plan_range(odd, start=Fraction(1), frames=10, rate=Fraction(30))
 
     def test_variable_rate_maps_each_slot_to_the_picture_displayed_then(self):
         table, ev = plan("vfr", 1, 30)
@@ -298,7 +352,23 @@ class ProductionConform(unittest.TestCase):
         self.assertEqual(cf.picture_numbers(segment),
                          [cf.shown_at(cf.kept_numbers(90, 7), 30, 1 + Fraction(k, 30)) for k in range(30)])
         self.assertTrue(record["clips"]["b"]["segment"]["check"]["ok"])
-        self.assertTrue((Path(root) / "vfr.mp4").is_file())             # originals stay available in the media root
+        # both clips were conformed, so neither original is read any more: nothing is linked or copied for them
+        self.assertEqual(sorted(m["id"] for m in derived["media"]), ["off.c.conform", "vfr.b.conform"])
+        self.assertEqual(sorted(p.name for p in Path(root).iterdir()), sorted(m["file"] for m in derived["media"]))
+
+    def test_only_media_still_in_use_is_linked_and_a_passthrough_clip_keeps_its_original(self):
+        production = make_production(ROOT[0])
+        production["media"].append({"id": "clean", "file": "cfr30.mp4", "kind": "video",
+                                    "sha256": hashlib.sha256((ROOT[0] / "cfr30.mp4").read_bytes()).hexdigest()})
+        production["media"].append({"id": "idle", "file": "static.mp4", "kind": "video",
+                                    "sha256": hashlib.sha256((ROOT[0] / "static.mp4").read_bytes()).hexdigest()})
+        production["clips"].append({"id": "d", "track": "V1", "media": "clean", "start_frame": 50,
+                                    "duration_frames": 10, "in_frame": 30, "audio": False})
+        derived, root, record = sc.conform_production(production, ROOT[0], self.work)
+        self.assertFalse(record["clips"]["d"]["needs_conform"])
+        self.assertEqual(sorted(m["id"] for m in derived["media"]), ["clean", "off.c.conform", "vfr.b.conform"])
+        self.assertTrue((Path(root) / "cfr30.mp4").is_file())
+        self.assertFalse((Path(root) / "static.mp4").exists())          # referenced by no element
 
 
 @unittest.skipUnless(HAVE_FFMPEG, "ffmpeg/ffprobe not installed")
@@ -419,6 +489,168 @@ class ExportReadback(unittest.TestCase):
         self.assertTrue(any("constant 30.000 fps" in p for p in report["problems"]))
 
 
+def export_from(source, vf, path, first=30, count=30):
+    """A synthetic export of `count` pictures from `first`, put through the ffmpeg filter chain `vf`."""
+    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", str(source), "-vf",
+                    f"select='between(n,{first},{first + count - 1})',setpts=N/30/TB,fps=30,{vf},format=yuv420p",
+                    "-c:v", "libx264", "-crf", "12", "-g", "1", "-pix_fmt", "yuv420p", str(path)],
+                   check=True, capture_output=True)
+    return path
+
+
+@unittest.skipUnless(HAVE_FFMPEG, "ffmpeg/ffprobe not installed")
+class ReadbackThroughTheFit(unittest.TestCase):
+    """The export is compared with the source picture through the clip's own fit; what the model cannot reproduce is
+    reported unverified, never failed and never silently passed."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.work = Path(tmp.name)
+
+    def production(self, file, **clip):
+        row = {"id": "mid", "track": "V1", "media": "cam", "start_frame": 0, "duration_frames": 30,
+               "in_frame": 30, "audio": False}
+        row.update(clip)
+        return {"name": "fit", "width": 128, "height": 72, "rate": {"numerator": 30, "denominator": 1},
+                "tracks": [{"id": "V1", "kind": "video"}, {"id": "V2", "kind": "video"}],
+                "media": [{"id": "cam", "file": file, "kind": "video",
+                           "sha256": hashlib.sha256((ROOT[0] / file).read_bytes()).hexdigest()}], "clips": [row]}
+
+    def verify(self, production, export):
+        record = {"clips": sc.analyze_production(production, ROOT[0])["clips"]}
+        return sc.verify_export(record, production, ROOT[0], export)
+
+    def statuses(self, report):
+        return [c["status"] for c in report["clips"][0]["checks"]]
+
+    def test_a_pillarboxed_contain_fit_is_verified_through_the_same_geometry(self):
+        export = export_from(SOURCES["wide43"], "scale=96:72,pad=128:72:16:0", self.work / "contain.mp4")
+        report = self.verify(self.production("wide43.mp4"), export)
+        self.assertTrue(report["ok"], report["problems"])
+        self.assertEqual(self.statuses(report), ["verified", "verified"])
+
+    def test_a_cover_fit_is_verified_through_the_same_crop(self):
+        export = export_from(SOURCES["tall"], "scale=128:96,crop=128:72", self.work / "cover.mp4")
+        report = self.verify(self.production("tall.mp4", fit="cover"), export)
+        self.assertTrue(report["ok"], report["problems"])
+        self.assertEqual(self.statuses(report), ["verified", "verified"])
+
+    def test_the_right_pictures_still_fail_when_the_fit_is_applied_to_the_wrong_ones(self):
+        export = export_from(SOURCES["wide43"], "scale=96:72,pad=128:72:16:0", self.work / "early.mp4", first=29)
+        report = self.verify(self.production("wide43.mp4"), export)
+        self.assertFalse(report["ok"])
+        self.assertTrue(any("matches source picture 29, intended 30" in p for p in report["problems"]), report["problems"])
+
+    def test_a_grade_is_matched_and_a_reframe_the_model_does_not_know_is_unverified_not_failed(self):
+        graded = export_from(SOURCES["cfr30"], "eq=brightness=0.08:saturation=1.3", self.work / "graded.mp4")
+        report = self.verify(self.production("cfr30.mp4"), graded)
+        self.assertTrue(report["ok"], report["problems"])
+        self.assertEqual(self.statuses(report), ["verified", "verified"])
+        shrunk = export_from(SOURCES["cfr30"], "scale=64:36,pad=128:72:32:18", self.work / "shrunk.mp4")
+        report = self.verify(self.production("cfr30.mp4"), shrunk)
+        self.assertTrue(report["ok"], report["problems"])
+        self.assertEqual(self.statuses(report), ["unverified", "unverified"])
+        self.assertEqual(len(report["unverified"]), 2)
+        self.assertFalse(report["fully_verified"])
+
+    def test_clips_with_effects_overlays_or_blends_are_reported_unverified(self):
+        export = export_from(SOURCES["cfr30"], "null", self.work / "plain.mp4")
+        report = self.verify(self.production("cfr30.mp4", opacity=0.5), export)
+        self.assertEqual(self.statuses(report), ["unverified", "unverified"])
+        self.assertIn("opacity", report["unverified"][0]["reason"])
+        production = self.production("cfr30.mp4")
+        production["titles"] = [{"id": "t", "track": "V2", "text": "x", "start_frame": 0, "duration_frames": 30,
+                                 "entrance": {"type": "hold", "duration_frames": 0}, "exit": {"type": "hold"}}]
+        report = self.verify(production, export)
+        self.assertEqual(self.statuses(report), ["unverified", "unverified"])
+        self.assertIn("covered", report["unverified"][0]["reason"])
+
+    def test_look_alike_neighbours_are_unverified_and_never_counted_as_verified(self):
+        static = SOURCES["static"]
+        export = export_from(static, "null", self.work / "static.mp4")
+        report = self.verify(self.production("static.mp4", in_frame=10), export)
+        self.assertTrue(report["ok"])
+        self.assertEqual(self.statuses(report), ["unverified", "unverified"])
+        check = report["clips"][0]["checks"][0]
+        self.assertTrue(check["indistinguishable_neighbours"])
+        self.assertFalse(check["verified"])
+        self.assertIn("one-picture slip cannot be excluded", check["reason"])
+
+    def test_a_segment_that_starts_one_picture_early_is_caught_against_the_pictures_outside_the_range(self):
+        table, ev = plan("cfr30", 1, 30)
+        ev = dict(ev, segment={"audio": None})
+        early = export_from(SOURCES["cfr30"], "null", self.work / "early.mov", first=29)       # pictures 29..58
+        result = sc.check_segment(early, SOURCES["cfr30"], table, ev)
+        self.assertFalse(result["ok"])
+        self.assertIn("matches source picture 29, expected 30", result["problems"][0])
+        late = export_from(SOURCES["cfr30"], "null", self.work / "late.mov", first=31)         # pictures 31..60
+        self.assertFalse(sc.check_segment(late, SOURCES["cfr30"], table, ev)["ok"])
+
+
+@unittest.skipUnless(HAVE_FFMPEG, "ffmpeg/ffprobe not installed")
+class SourceTables(unittest.TestCase):
+    def test_packet_timestamps_agree_with_decoded_ones_and_each_source_is_probed_once(self):
+        for name in ("vfr", "offset", "cfr30", "ntsc_mkv"):
+            with self.subTest(source=name):
+                packets = sc.af.picture_table(SOURCES[name], method="packets")
+                decoded = sc.af.picture_table(SOURCES[name], method="frames")
+                self.assertEqual((packets["method"], decoded["method"]), ("packets", "frames"))
+                for key in ("ticks", "origin", "time_base", "source_sha256"):
+                    self.assertEqual(packets[key], decoded[key], key)
+        sc.TABLES.clear()
+        with unittest.mock.patch.object(sc.af, "picture_table", wraps=sc.af.picture_table) as probe:
+            first = sc.load_source(SOURCES["vfr"])
+            again = sc.load_source(SOURCES["vfr"])
+        self.assertIs(first, again)
+        self.assertEqual(probe.call_count, 1)
+
+    def test_invalid_packet_timestamps_fall_back_to_the_decoder(self):
+        sc.TABLES.clear()
+        real = sc.af.picture_table
+
+        def packets_fail(source, timeout=None, method="frames"):
+            if method == "packets":
+                raise ValueError("packets lack a PTS")
+            return real(source, timeout, method)
+
+        with unittest.mock.patch.object(sc.af, "picture_table", side_effect=packets_fail):
+            table = sc.load_source(SOURCES["cfr30"])
+        self.assertEqual(table["method"], "frames")
+        sc.TABLES.clear()
+
+    def test_tables_persist_for_a_subprocess_and_a_changed_file_is_probed_again(self):
+        sc.TABLES.clear()
+        table = sc.load_source(SOURCES["offset"])
+        with tempfile.TemporaryDirectory() as folder:
+            sc.export_tables(folder)
+            sc.TABLES.clear()
+            sc.import_tables(folder)
+            with unittest.mock.patch.object(sc.af, "picture_table", side_effect=AssertionError("probed again")):
+                loaded = sc.load_source(SOURCES["offset"])
+            for key in ("ticks", "times", "time_base", "video_origin", "source_sha256", "video_end", "method"):
+                self.assertEqual(loaded[key], table[key], key)
+            self.assertEqual(loaded["streams"]["audio"]["_start"], table["streams"]["audio"]["_start"])
+            self.assertEqual(loaded["streams"]["format_start"], table["streams"]["format_start"])
+            altered = Path(folder) / "copy.mp4"
+            shutil.copy(SOURCES["offset"], altered)
+            sc.TABLES.clear()
+            sc.load_source(altered)
+            sc.export_tables(folder)
+            altered.write_bytes(altered.read_bytes() + b"\0")          # a different size: the stored table is stale
+            sc.TABLES.clear()
+            sc.import_tables(folder)
+            self.assertNotIn(sc.file_key(altered), sc.TABLES)
+        sc.TABLES.clear()
+
+    def test_an_explicit_timeout_wins_and_the_default_scales_with_the_duration(self):
+        self.assertEqual(sc.af.probe_timeout(SOURCES["cfr30"], 7), 7)
+        self.assertGreaterEqual(sc.af.probe_timeout(SOURCES["cfr30"], None), 120)
+        long_probe = subprocess.CompletedProcess([], 0, json.dumps({"format": {"duration": "7200"}}), "")
+        with unittest.mock.patch.object(sc.af.subprocess, "run", return_value=long_probe):
+            self.assertEqual(sc.af.probe_timeout(SOURCES["cfr30"], None), 120 + 4 * 7200)
+
+
 def find_melt():
     return ib.find_melt()
 
@@ -494,6 +726,97 @@ class MltRoute(unittest.TestCase):
         self.assertEqual(set(evidence["clips"]), {"b", "c"})
         self.assertTrue(evidence["clips"]["b"]["segment"]["check"]["ok"])
         self.assertTrue(all(len(v["source_sha256"]) == 64 for v in evidence["clips"].values()))
+
+
+@unittest.skipUnless(HAVE_FFMPEG, "ffmpeg/ffprobe not installed")
+class BuildReadbackWiring(unittest.TestCase):
+    """cmd_build with the staging and the render mocked (no melt): the conform and the readback run for real, so CI covers
+    what a failed readback does to the record, the receipt note and mastering."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.work = Path(tmp.name)
+        self.artifacts = self.work / "out"
+        self.artifacts.mkdir()
+        self.production = {
+            "name": "wired", "width": 128, "height": 72, "rate": {"numerator": 30, "denominator": 1},
+            "tracks": [{"id": "V1", "kind": "video"}],
+            "media": [{"id": "cam", "file": "cfr30.mp4", "kind": "video",
+                       "sha256": hashlib.sha256((ROOT[0] / "cfr30.mp4").read_bytes()).hexdigest()}],
+            "clips": [{"id": "mid", "track": "V1", "media": "cam", "start_frame": 0, "duration_frames": 30,
+                       "in_frame": 30}]}
+        self.good = make_export(self.work / "good.mp4", [(SOURCES["cfr30"], 30, 30)],
+                                audio_source=(SOURCES["cfr30"], 1.0, 1.0))
+        self.leaked = make_export(self.work / "leaked.mp4", [(SOURCES["cfr30"], 31, 30)],
+                                  audio_source=(SOURCES["cfr30"], 1.0, 1.0))
+
+    def build(self, export, *extra, production=None):
+        (self.work / "p.json").write_text(json.dumps(production or self.production))
+        real, labels = ib.measured, []
+
+        def fake(cmd, backend, label, folder, outputs=(), gate=None, version=None):
+            labels.append(label)
+            if label == "stage":
+                (folder / "stage.json").write_text(json.dumps({"ok": True, "artifacts": [str(folder / "p.kdenlive")]}))
+                return {"exit_code": 0}, folder / "stage.receipt.json"
+            if label == "render":
+                shutil.copy(export, outputs[0])
+                return {"exit_code": 0}, folder / "render.receipt.json"
+            return real(cmd, backend, label, folder, outputs=outputs, gate=gate, version=version)
+
+        with unittest.mock.patch.object(ib, "negotiate", return_value={"ok": True, "warnings": [], "refused": []}), \
+                unittest.mock.patch.object(ib, "find_melt", return_value="/usr/bin/true"), \
+                unittest.mock.patch.object(ib, "melt_versions", return_value=("25.0", "7.30.0")), \
+                unittest.mock.patch.object(ib, "check_render", return_value={"ok": True, "measured": {}, "problems": []}), \
+                unittest.mock.patch.object(ib, "measured", side_effect=fake):
+            code = ib.main(["build", "--production", str(self.work / "p.json"), "--sources", str(ROOT[0]),
+                            "--project", str(self.work), "--artifacts", str(self.artifacts), "--backend", "kdenlive-mlt",
+                            "--render", *extra])
+        record = json.loads(next(self.artifacts.glob("*/*.result.json")).read_text())
+        return code, record, labels
+
+    def test_a_correct_export_passes_and_keeps_render_validated(self):
+        code, record, labels = self.build(self.good)
+        self.assertEqual(code, 0)
+        self.assertEqual(labels, ["stage", "render"])          # constant-rate source with zero origins: passthrough
+        self.assertFalse(record["conform"]["applied"])
+        self.assertEqual(record["status"], "render-validated")
+        self.assertTrue(record["render"]["ok"])
+        check = record["render"]["conform_check"]
+        self.assertTrue(check["ok"])
+        self.assertEqual(check["unverified_count"], 0)
+        self.assertTrue(check["fully_verified"])
+        self.assertEqual(check["clips"], [{"clip": "mid", "pictures": ["verified", "verified"], "audio": "ok"}])
+
+    def test_a_failed_readback_is_not_a_successful_render_and_is_never_mastered(self):
+        with unittest.mock.patch.object(ib, "master_step", side_effect=AssertionError("mastered a bad export")):
+            code, record, labels = self.build(self.leaked, "--master", "--destination", "youtube")
+        self.assertEqual(code, 1)
+        self.assertEqual(record["status"], "failed")
+        self.assertFalse(record["render"]["ok"])
+        self.assertFalse(record["ok"])
+        self.assertNotIn("master", labels)
+        self.assertNotIn("master_audio", record["render"])
+        self.assertTrue(any("matches source picture" in p for p in record["render"]["problems"]))
+        self.assertFalse(record["master"])
+        # the director-intent receipt note reads render.ok: it must not call this a successful render
+        import intent
+        note = intent.render_receipt_note(str(self.work / "p.json"), next(self.artifacts.glob("*/*.result.json")))
+        self.assertIn("does not establish a successful render", note)
+
+    def test_unverified_boundaries_are_counted_and_keep_the_status_below_render_validated(self):
+        production = deepcopy(self.production)
+        production["clips"][0]["grade"] = "warm"          # a picture change the readback cannot model
+        code, record, _ = self.build(self.good, production=production)
+        self.assertEqual(code, 0)
+        self.assertTrue(record["render"]["ok"])
+        self.assertEqual(record["status"], "synthetic-tested")
+        check = record["render"]["conform_check"]
+        self.assertEqual(check["unverified_count"], 2)
+        self.assertFalse(check["fully_verified"])
+        self.assertEqual(check["clips"][0]["pictures"], ["unverified", "unverified"])
+        self.assertFalse(record["master"])
 
 
 @unittest.skipUnless(HAVE_FFMPEG, "ffmpeg/ffprobe not installed")
