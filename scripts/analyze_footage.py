@@ -8,7 +8,7 @@ Usage:
   analyze_footage.py FOOTAGE_DIR CACHE_DIR [--force] [--no-frames] [--min-free-gb 2]
                      [--only NAME_SUBSTRING]
   analyze_footage.py source-window FILE START END [--confirmed-shot START END] [--allow-cross-shot]
-                     [--timeout SECONDS]
+                     [--timeout SECONDS]   (default: scales with the duration)
 
 Outputs in CACHE_DIR:
   clips/<key>.json      per-clip measurements (reused while path/size/mtime are unchanged)
@@ -34,23 +34,49 @@ def run(cmd, binary=False):
     return p.stdout if binary else (p.stdout.decode(errors="replace"), p.stderr.decode(errors="replace"))
 
 
-def picture_table(source, timeout=120):
-    """Decoded picture timestamps of the first video stream, in presentation order, from ffprobe -show_frames.
+def probe_timeout(source, timeout):
+    """An explicit timeout wins. Otherwise scale with the source duration: a full decode of a long 4K or HEVC file
+    takes longer than any fixed bound, and a refusal for slowness would say nothing about the picture timeline."""
+    if timeout:
+        return timeout
+    try:
+        probed = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "json",
+                                 str(source)], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+        duration = float((json.loads(probed.stdout).get("format") or {}).get("duration") or 0)
+    except (ValueError, TypeError, OSError, subprocess.TimeoutExpired):
+        duration = 0
+    return max(120, int(120 + 4 * duration))
 
-    The table is the single decoded-stream truth shared by `source-window` and the source conform
+
+def picture_table(source, timeout=None, method="frames"):
+    """Picture timestamps of the first video stream, in presentation order.
+
+    method "frames" (default) reads the decoder's own PTS with ffprobe -show_frames and refuses on any decoder
+    message. method "packets" reads the demuxer's packet PTS (no decode, so a long 4K file needs seconds); it is
+    refused with ValueError whenever the packets do not give one valid, distinct PTS per picture, and callers fall back
+    to "frames". The table is the single timestamp truth shared by `source-window` and the source conform
     (source_conform.py). Times are exact Fractions of seconds; `origin` is the first presented picture."""
     source = Path(source).resolve(strict=True)
     if not source.is_file():
         raise ValueError("source-window requires a local video file")
-    command = ["ffprobe", "-v", "error", "-select_streams", "V:0", "-show_frames", "-show_streams",
-               "-show_entries", "stream=time_base,start_pts,duration_ts:frame=pts,duration,pkt_duration",
-               "-of", "json", str(source)]
+    timeout = probe_timeout(source, timeout)
+    if method == "packets":
+        command = ["ffprobe", "-v", "error", "-select_streams", "V:0", "-show_packets", "-show_streams",
+                   "-show_entries", "stream=time_base,start_pts,duration_ts:packet=pts,duration,flags",
+                   "-of", "json", str(source)]
+    else:
+        command = ["ffprobe", "-v", "error", "-select_streams", "V:0", "-show_frames", "-show_streams",
+                   "-show_entries", "stream=time_base,start_pts,duration_ts:frame=pts,duration,pkt_duration",
+                   "-of", "json", str(source)]
     before = source.stat()
     probed = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
     if probed.returncode or probed.stderr.strip():
         raise ValueError(f"source frame probe reported an error (exit {probed.returncode}): {probed.stderr.strip()[-300:]}")
     data = json.loads(probed.stdout)
-    frames = data.get("frames", [])
+    frames = data.get("packets" if method == "packets" else "frames", [])
+    if method == "packets":
+        frames = sorted((f for f in frames if "D" not in str(f.get("flags", ""))),
+                        key=lambda f: int(f["pts"]) if "pts" in f else -1)
     streams = data.get("streams", [])
     if not frames or len(streams) != 1:
         raise ValueError("no uniquely decoded video stream")
@@ -74,7 +100,8 @@ def picture_table(source, timeout=120):
     if stamp(before) != stamp(after):
         raise ValueError("source changed during the picture probe")
     return {"source_sha256": digest, "time_base": time_base, "origin": origin, "ticks": ticks, "times": times,
-            "video_end": video_end, "stream_start_pts": streams[0].get("start_pts")}
+            "video_end": video_end, "stream_start_pts": streams[0].get("start_pts"),
+            "method": "packets" if method == "packets" else "frames"}
 
 
 def window_report(table, start, end, shot=None, allow_cross_shot=False):
@@ -107,7 +134,7 @@ def window_report(table, start, end, shot=None, allow_cross_shot=False):
             "limit": "verify backend trims and sampled render frames separately"}
 
 
-def inspect_source_window(source, start, end, shot=None, allow_cross_shot=False, timeout=120):
+def inspect_source_window(source, start, end, shot=None, allow_cross_shot=False, timeout=None):
     """Report the exact displayed frame interval relative to the first decoded picture."""
     return window_report(picture_table(source, timeout), start, end, shot, allow_cross_shot)
 
@@ -125,9 +152,9 @@ def source_window_command(argv):
     ap.add_argument("end", type=time_arg)
     ap.add_argument("--confirmed-shot", type=time_arg, nargs=2)
     ap.add_argument("--allow-cross-shot", action="store_true")
-    ap.add_argument("--timeout", type=int, default=120)
+    ap.add_argument("--timeout", type=int, help="seconds; default scales with the source duration")
     a = ap.parse_args(argv)
-    if a.timeout <= 0:
+    if a.timeout is not None and a.timeout <= 0:
         ap.error("--timeout must be positive")
     try:
         evidence = inspect_source_window(a.file, a.start, a.end, a.confirmed_shot, a.allow_cross_shot, a.timeout)
