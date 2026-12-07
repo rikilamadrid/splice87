@@ -290,7 +290,8 @@ class BuildEntrypointRecords(unittest.TestCase):
             path = folder / f"{label}.receipt.json"
             if label == "stage":
                 out = Path(cmd[cmd.index("--out") + 1])
-                res = {"ok": stage_ok, "artifacts": [str(folder / "timeline.kdenlive")], "media": "original"}
+                res = {"ok": stage_ok, "artifacts": [str(folder / "timeline.kdenlive")], "media": "original",
+                       "editor_data": str(folder / "data"), "project_id": "p1"}
                 if not stage_ok:
                     res["reason"] = "readback differed"
                 out.write_text(json.dumps(res))
@@ -307,15 +308,19 @@ class BuildEntrypointRecords(unittest.TestCase):
     def build(self, *extra, backend="kdenlive-mlt", stage_ok=True, check_ok=True):
         melt = self.tmp / "melt"
         melt.touch()
+        app = self.tmp / "fablecut-app"
+        app.mkdir(exist_ok=True)
+        (app / "server.js").touch()
         argv = ["build", "--production", str(self.production), "--sources", str(self.src), "--project",
-                str(self.project), "--artifacts", str(self.out), "--backend", backend, "--melt", str(melt), *extra]
+                str(self.project), "--artifacts", str(self.out), "--backend", backend, "--melt", str(melt),
+                "--fablecut-app", str(app), *extra]
         with mock.patch.object(ib, "measured", self.measured(stage_ok)), \
                 mock.patch.object(ib, "find_melt", return_value=str(melt)), \
                 mock.patch.object(ib, "melt_versions", return_value=("26.08.3", "7.43.0")), \
                 mock.patch.object(ib, "check_render", return_value={"ok": check_ok}), \
                 mock.patch.object(ib, "intent_refusals", return_value=([], [])):
             rc = ib.main(argv)
-        results = sorted(self.out.glob("*/*.result.json"))
+        results = sorted(self.out.glob("*/*.result.json"), key=lambda r: r.stat().st_mtime_ns)
         return rc, (json.loads(results[-1].read_text()) if results else None)
 
     def test_a_staged_build_records_the_staging_word_and_the_choice_it_made(self):
@@ -342,6 +347,47 @@ class BuildEntrypointRecords(unittest.TestCase):
         rc, rec = self.build(stage_ok=False)
         self.assertEqual(rc, 1)
         self.assertEqual((rec["status"], rec["outcome"], rec["ok"]), ("implemented", "failed", False))
+
+    def choice_file(self):
+        return bp.choice_path(self.project)
+
+    def test_the_choice_is_recorded_only_after_a_successful_stage(self):
+        rc, rec = self.build(stage_ok=False)
+        self.assertEqual(rc, 1)
+        self.assertFalse(self.choice_file().exists(), "a failed stage must leave the production unrecorded")
+        self.assertIsNone(rec["backend_choice"]["recorded_by"])
+        rc, rec = self.build("--name", "again", backend="fablecut")    # another backend is still a free first choice
+        self.assertEqual(rc, 0)
+        self.assertEqual(bp.read_choice(self.project)["backend"], "fablecut")
+
+    def test_the_hybrid_workflow_edit_in_fablecut_then_render_the_master_in_mlt(self):
+        rc, rec = self.build("--name", "editor", backend="fablecut")
+        self.assertEqual((rc, rec["backend_choice"]["recorded_by"]), (0, "this build"))
+        self.assertEqual(bp.read_choice(self.project)["renderers"], ["kdenlive-mlt"])
+        before = self.choice_file().read_bytes()
+        rc, rec = self.build("--render", "--name", "master", backend="kdenlive-mlt")
+        self.assertEqual((rc, rec["status"], rec["master"]), (0, "render-validated", True))
+        self.assertEqual(rec["backend_choice"], {"backend": "fablecut", "recorded_by": "earlier selection",
+                                                 "rendered_by": "kdenlive-mlt"})
+        self.assertEqual(self.choice_file().read_bytes(), before, "rendering must not rewrite the recorded editor")
+        # an MLT staging build with no render would be a second editable project: refused
+        results = len(list(self.out.glob("*/*.result.json")))
+        rc, _ = self.build("--name", "second-project", backend="kdenlive-mlt")
+        self.assertEqual(rc, 3)
+        self.assertEqual(len(list(self.out.glob("*/*.result.json"))), results, "a refused build ran nothing")
+        self.assertEqual(self.choice_file().read_bytes(), before)
+        # and a failed MLT render does not touch the record either
+        rc, rec = self.build("--render", "--name", "bad", backend="kdenlive-mlt", stage_ok=False)
+        self.assertEqual(rc, 1)
+        self.assertEqual(self.choice_file().read_bytes(), before)
+
+    def test_check_accepts_the_renderer_only_with_render(self):
+        self.build("--name", "editor", backend="fablecut")
+        argv = ["check", "--production", str(self.production), "--sources", str(self.src), "--project",
+                str(self.project), "--backend", "kdenlive-mlt", "--json"]
+        with mock.patch.object(ib, "intent_refusals", return_value=([], [])):
+            self.assertEqual(ib.main(argv), 3)
+            self.assertEqual(ib.main(argv + ["--render"]), 0)
 
 
 if __name__ == "__main__":

@@ -8,6 +8,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 import production_model as pm
+import backend_plan
 from backend_plan import read_choice
 import backends
 from backends import Unsupported, audio
@@ -182,9 +183,9 @@ def build_status(ok):
 
 def build(production, *, sources, project, artifacts, app, variant="default", proxies=None):
     """Save and reopen a new editable project in an isolated application data directory."""
-    choice = read_choice(project)
-    if choice and choice["backend"] != BACKEND_ID:
-        return Unsupported(f"this production records {choice['backend']} as its backend")
+    choice = read_choice(project) or backend_plan.implied_choice(project)   # recorded, else implied by Premiere work
+    if choice and backend_plan.refusal(choice, BACKEND_ID, rendering=True):
+        return Unsupported(backend_plan.refusal(choice, BACKEND_ID, rendering=True))
     compiled = compile_plan(production, sources, variant, proxies)
     if isinstance(compiled, Unsupported):
         return compiled

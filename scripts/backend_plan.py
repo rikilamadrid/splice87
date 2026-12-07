@@ -315,6 +315,8 @@ def read_choice(root):
         raise PlanError(f"{p} is not readable JSON ({e}); fix it or move it aside, it is never overwritten silently")
     if not (isinstance(doc, dict) and isinstance(doc.get("backend"), str)):
         raise PlanError(f"{p} has no backend field; fix it or move it aside")
+    if "renderers" in doc and not (isinstance(doc["renderers"], list) and all(isinstance(r, str) for r in doc["renderers"])):
+        raise PlanError(f"{p} has a renderers field that is not a list of backend ids; fix it or move it aside")
     try:        # a record from before the status vocabulary loads at the lowest status; an unknown word is refused
         doc = normalize_record(doc, str(p))
         doc["history"] = [normalize_record(h, f"{p} history") for h in doc.get("history", [])]
@@ -324,6 +326,35 @@ def read_choice(root):
 
 
 IMPLIED_BACKEND = "premiere-native"
+
+# The documented hybrid workflow edits in FableCut and renders the master with Kdenlive/MLT from the original media.
+# The recorded backend stays the editor; the renderers it lists may build the same production as a renderer (never as
+# a second editable project). A record may list its own `renderers`; one that does not gets this table's default.
+DEFAULT_RENDERERS = {"fablecut": ["kdenlive-mlt"]}
+
+
+def renderers_of(choice):
+    declared = choice.get("renderers")
+    return list(declared) if isinstance(declared, list) else list(DEFAULT_RENDERERS.get(choice["backend"], []))
+
+
+def admits(choice, backend, rendering=False):
+    """Whether `backend` may build the production `choice` belongs to: its own backend always; one of its renderers
+    only when it is rendering. Anything else is a migration and needs --change-backend."""
+    return backend == choice["backend"] or (rendering and backend in renderers_of(choice))
+
+
+def refusal(choice, backend, rendering=False):
+    """The reason `backend` may not build this production, or None."""
+    if admits(choice, backend, rendering):
+        return None
+    held = choice["backend"]
+    why = (f"this production already has {held} work" if choice.get("implied") else f"this production records {held}")
+    if backend in renderers_of(choice):
+        return (f"{why} as its editor; {backend} may only render it (pass --render): a second editable project "
+                "would be a migration")
+    return (f"{why}; changing it is a decision (`backend_plan.py select ID --change-backend \"reason\"`), "
+            "not a build option")
 
 
 def implied_choice(root):
@@ -387,7 +418,8 @@ def select(root, backend, disc, manifests, reason=None, change_reason=None, prod
         if cur and cur["backend"] == backend and not cur.get("implied"):
             return cur, False
         doc = {"schema": CHOICE_SCHEMA, "backend": backend, "selected_at": _now(),
-               "reason": change_reason or reason or "selected", "production": production, "history": hist}
+               "reason": change_reason or reason or "selected", "production": production,
+               "renderers": list(DEFAULT_RENDERERS.get(backend, [])), "history": hist}
         # the evidence the backend's own capability record supports when it was chosen; nothing here raises it
         stamp(doc, _overall(m), "manifest")
         _write_atomic(p, doc)

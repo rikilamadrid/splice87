@@ -90,13 +90,52 @@ class RecordedChoice(Production):
         self.assertEqual(self.record()["backend"], "fablecut")
 
     def test_the_build_entrypoint_refuses_a_disagreeing_backend_with_the_real_flag_name(self):
-        self.select("fablecut")
+        self.select("kdenlive-mlt")
+        for rendering in (False, True):
+            backend, why = ib.resolve_backend("fablecut", self.root, rendering)
+            self.assertIsNone(backend)
+            self.assertIn("--change-backend", why)
+            self.assertNotIn("change-reason", why)
+        self.assertEqual(ib.resolve_backend("kdenlive-mlt", self.root), ("kdenlive-mlt", None))
+        self.assertEqual(ib.resolve_backend(None, self.root), ("kdenlive-mlt", None))
+
+    def test_a_fablecut_production_may_be_rendered_by_mlt_but_never_edited_there(self):
+        """The documented hybrid: FableCut is the editor, Kdenlive/MLT renders the master from the originals."""
+        doc, _ = self.select("fablecut")
+        self.assertEqual(doc["renderers"], ["kdenlive-mlt"])
+        self.assertEqual(ib.resolve_backend("kdenlive-mlt", self.root, rendering=True), ("kdenlive-mlt", None))
         backend, why = ib.resolve_backend("kdenlive-mlt", self.root)
         self.assertIsNone(backend)
-        self.assertIn("--change-backend", why)
-        self.assertNotIn("change-reason", why)
-        self.assertEqual(ib.resolve_backend("fablecut", self.root), ("fablecut", None))
-        self.assertEqual(ib.resolve_backend(None, self.root), ("fablecut", None))
+        self.assertIn("only render", why)
+        self.assertIn("--render", why)
+        # the renderer is not the recorded backend, and nothing about the record changed
+        self.assertEqual(self.record()["backend"], "fablecut")
+        # the reverse is a migration: MLT-recorded productions have no renderers
+        other = self.root / "other"
+        other.mkdir()
+        bp.select(other, "kdenlive-mlt", self.disc, self.manifests)
+        self.assertIsNone(ib.resolve_backend("fablecut", other, rendering=True)[0])
+        self.assertEqual(bp.read_choice(other)["renderers"], [])
+
+    def test_a_record_may_list_its_own_renderers_and_a_malformed_list_is_refused(self):
+        self.select("fablecut")
+        doc = self.record()
+        doc["renderers"] = []
+        bp.choice_path(self.root).write_text(json.dumps(doc))
+        self.assertIsNone(ib.resolve_backend("kdenlive-mlt", self.root, rendering=True)[0])
+        doc["renderers"] = "kdenlive-mlt"
+        bp.choice_path(self.root).write_text(json.dumps(doc))
+        with self.assertRaises(bp.PlanError):
+            bp.read_choice(self.root)
+        del doc["renderers"]                         # an older record gets the documented default
+        bp.choice_path(self.root).write_text(json.dumps(doc))
+        self.assertEqual(ib.resolve_backend("kdenlive-mlt", self.root, rendering=True)[0], "kdenlive-mlt")
+
+    def test_a_premiere_production_has_no_renderers(self):
+        (self.root / "film.prproj").write_text("x")
+        backend, why = ib.resolve_backend("kdenlive-mlt", self.root, rendering=True)
+        self.assertIsNone(backend)
+        self.assertIn("already has premiere-native work", why)
 
 
 class ExistingPremiereWork(Production):
@@ -194,6 +233,27 @@ class AdaptersRefuseAChangedBackend(Production):
                                   artifacts=self.root)
         self.assertIsInstance(r, Unsupported)
         self.assertIn("records fablecut", r.reason)
+
+    def test_the_mlt_adapter_may_render_a_fablecut_production_but_fablecut_may_not_build_an_mlt_one(self):
+        self.select("fablecut")
+        with mock.patch.object(kdenlive_mlt, "compile_plan", return_value=Unsupported("stop after the choice check")):
+            r = kdenlive_mlt.build({}, sources=self.root, project=self.root, artifacts=self.root,
+                                   kdenlive_version="x", mlt_version="y")
+        self.assertEqual(r.reason, "stop after the choice check", "the choice did not refuse the renderer")
+        other = self.root / "mlt-film"
+        (other / "editing").mkdir(parents=True)
+        bp.select(other, "kdenlive-mlt", self.disc, self.manifests)
+        r = fablecut.build({}, sources=other, project=other, artifacts=other, app=other)
+        self.assertIsInstance(r, Unsupported)
+        self.assertIn("records kdenlive-mlt", r.reason)
+
+    def test_direct_adapter_builds_honour_existing_premiere_work_before_anything_is_recorded(self):
+        (self.root / "film.prproj").write_text("x")
+        for r in (fablecut.build({}, sources=self.root, project=self.root, artifacts=self.root, app=self.root),
+                  kdenlive_mlt.build({}, sources=self.root, project=self.root, artifacts=self.root,
+                                     kdenlive_version="x", mlt_version="y")):
+            self.assertIsInstance(r, Unsupported)
+            self.assertIn("already has premiere-native work", r.reason)
 
 
 if __name__ == "__main__":

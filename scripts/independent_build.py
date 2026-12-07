@@ -78,25 +78,24 @@ def adapter(backend):
     return mod
 
 
-def resolve_backend(requested, project):
+def resolve_backend(requested, project, rendering=False):
     """(backend, None) or (None, reason). Explicit choices only; a disagreement is refused, never migrated.
-    A production that already has Premiere work counts as Premiere's even before anything is recorded."""
+    A production that already has Premiere work counts as Premiere's even before anything is recorded.
+    The recorded editor's listed renderers (FableCut's: Kdenlive/MLT) may build it when `rendering`."""
     try:
         recorded = read_choice(project) if project else None
         if recorded is None and project:
             recorded = backend_plan.implied_choice(project)
     except PlanError as e:
         return None, str(e)
-    implied = bool((recorded or {}).get("implied"))
-    recorded = (recorded or {}).get("backend")
-    backend = requested or recorded
+    backend = requested or (recorded or {}).get("backend")
     if backend is None:
         return None, ("no backend chosen: pass --backend fablecut|kdenlive-mlt, or record one with "
                       "`backend_plan.py select`")
-    if requested and recorded and requested != recorded:
-        return None, (f"this production {'already has ' + recorded + ' work' if implied else 'records ' + recorded}; "
-                      "changing it is a decision (`backend_plan.py select ID --change-backend \"reason\"`), "
-                      "not a build option")
+    if requested and recorded:
+        why = backend_plan.refusal(recorded, requested, rendering)
+        if why:
+            return None, why
     if backend not in BACKENDS:
         return None, f"{backend} is not an independent backend (this command builds {', '.join(BACKENDS)})"
     return backend, None
@@ -384,7 +383,7 @@ def load_spec(path):
 
 def cmd_check(a):
     production = json.loads(Path(a.production).read_text())
-    backend, why = resolve_backend(a.backend, a.project)
+    backend, why = resolve_backend(a.backend, a.project, getattr(a, "render", False))
     if not backend:
         print(why, file=sys.stderr)
         return 3
@@ -429,7 +428,7 @@ def cmd_build(a):
         print("--short-term-max must be a finite LUFS value", file=sys.stderr)
         return 2
     production = json.loads(Path(a.production).read_text())
-    backend, why = resolve_backend(a.backend, a.project)
+    backend, why = resolve_backend(a.backend, a.project, a.render)
     if not backend:
         print(why, file=sys.stderr)
         return 3
@@ -485,11 +484,6 @@ def cmd_build(a):
 
 
 def _execute(a, production, backend, report, provenance, held, spec, analysis):
-    try:
-        choice = record_first_choice(a.project, backend)
-    except PlanError as e:
-        print(f"refused: {e}", file=sys.stderr)
-        return 3
     name = a.name or f"{production.get('name') or 'production'}-{a.variant}".replace("/", "-")
     folder = Path(a.artifacts).resolve() / f"{name}-{time.strftime('%Y%m%dT%H%M%S')}"
     folder.mkdir(parents=True)
@@ -572,6 +566,16 @@ def _execute(a, production, backend, report, provenance, held, spec, analysis):
         build_receipt.write_atomic(stage_receipt_path, stage_receipt)
     stage = json.loads(stage_out.read_text()) if stage_out.is_file() else backends.stamp(
         {"ok": False, "reason": "stage wrote nothing"}, backends.FAILED_CEILING, "run-evidence")
+    # The backend choice is recorded only once the stage has written and read back its project: a build that
+    # failed (or was refused part-way) leaves the production exactly as it was.
+    if stage.get("ok"):
+        try:
+            choice = record_first_choice(a.project, backend)
+        except PlanError as e:
+            print(f"refused: {e}", file=sys.stderr)
+            return 3
+    else:
+        choice = {"backend": backend, "recorded_by": None, "why": "not recorded: the stage did not succeed"}
     record = {"schema": "splice87.independent-build/1", "backend": backend, "variant": a.variant, "name": name,
               "negotiation": report, "stage": stage, "receipts": receipts + [str(stage_receipt_path)],
               "media": stage.get("media", "proxy" if a.proxies else "original"), "proxies": stage.get("proxies"),
@@ -694,7 +698,13 @@ def record_first_choice(project, backend):
     root.mkdir(parents=True, exist_ok=True)       # the pointer written after the build creates it anyway
     current = read_choice(root)
     if current is not None:
-        return {"backend": current["backend"], "recorded_by": "earlier selection"}
+        why = backend_plan.refusal(current, backend, rendering=True)
+        if why:
+            raise PlanError(why)
+        out = {"backend": current["backend"], "recorded_by": "earlier selection"}
+        if backend != current["backend"]:
+            out["rendered_by"] = backend           # a listed renderer: the editor stays the production's backend
+        return out
     manifests = backend_plan.load_manifests()
     doc, wrote = backend_plan.select(root, backend, {backend: {"status": "available"}}, manifests,
                                      reason="first explicit build")
@@ -812,6 +822,9 @@ def main(argv=None):
                             "licence is unverified (default: warn, and list them in the build receipt)")
         p.set_defaults(f=cmd_check if name == "check" else cmd_build)
     sub.choices["check"].add_argument("--json", action="store_true")
+    sub.choices["check"].add_argument("--render", action="store_true",
+                                      help="check as the renderer of a production another editor owns (FableCut's "
+                                           "master from Kdenlive/MLT)")
     b = sub.choices["build"]
     b.add_argument("--artifacts", required=True)
     b.add_argument("--name")

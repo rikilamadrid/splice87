@@ -218,11 +218,12 @@ def build(production, *, sources, project, expect_project, name, artifacts, vari
     a simulated connector, so the default claims the weaker; pass "native-tested" only for a real, leased
     application run (a disposable project)."""
     backends.check_status(evidence)
+    import backend_plan
     from backend_plan import read_choice
 
-    choice = read_choice(project)
-    if choice and choice["backend"] != BACKEND_ID:
-        return Unsupported(f"this production records {choice['backend']} as its backend")
+    choice = read_choice(project) or backend_plan.implied_choice(project)   # recorded, else implied by Premiere work
+    if choice and backend_plan.refusal(choice, BACKEND_ID, rendering=True):
+        return Unsupported(backend_plan.refusal(choice, BACKEND_ID, rendering=True))
     compiled = compile_plan(production, sources, variant)
     if isinstance(compiled, Unsupported):
         return compiled
