@@ -20,7 +20,8 @@ Package (exports/delivery.json, paths relative to the project root):
    "reel_cover": {...same...},
    "metadata": {"title": "exports/publication/title.txt", "description": "exports/publication/description.md",
                 "credits": "exports/publication/credits.md"},
-   "premiere_project": "My Film.prproj",           (or "editable_project": "path/timeline.kdenlive" on the independent route)
+   "premiere_project": "My Film.prproj",           (or "editable_project": "path/timeline.kdenlive", only where editing/backend.json records kdenlive-mlt
+                                                    and a build in .film-editor/independent staged that file)
    "creative_review": {"file": "editing/review-notes.md", "reviewer": "...", "author": "...",
                        "record": "editing/review-record.json",     (bound to the master's sha256: story_review.py)
                        "plan": "editing/plan.json",                (optional: also checks the plan hash at review)
@@ -385,6 +386,43 @@ def template(root):
 STAGES = ("review", "definitive")
 
 
+
+def _recorded_backend(root):
+    """(backend, why): the editor recorded for this production by backend_plan.py select, else (None, the reason)."""
+    try:
+        import backend_plan
+        choice = backend_plan.read_choice(root)
+    except Exception as e:                                   # noqa: BLE001  PlanError and import errors: no backend known
+        return None, str(e)
+    return (choice["backend"], None) if choice else (None, "nothing recorded")
+
+
+def _editable_problem(root, ep):
+    """Why `ep` is not the Kdenlive project a recorded independent build wrote, or None. A regular file (never a link or a
+    folder) named .kdenlive, whose XML root is <mlt>, that is the staged project of a build result in
+    .film-editor/independent."""
+    import xml.etree.ElementTree as ET
+    if ep.suffix.lower() != ".kdenlive":
+        return f"{ep.name} is not a .kdenlive project"
+    if ep.is_symlink() or not ep.is_file():
+        return f"{ep.name} is not a regular file"
+    try:
+        tag = ET.parse(ep).getroot().tag
+    except (ET.ParseError, OSError) as e:
+        return f"{ep.name} is not readable MLT XML ({e})"
+    if tag != "mlt":
+        return f"{ep.name} is not an MLT project (root element <{tag}>)"
+    staged = set()
+    for pointer in sorted((Path(root) / ".film-editor" / "independent").glob("*.json")):
+        try:
+            result = json.loads(Path(json.loads(pointer.read_text())["result"]).read_text())
+            staged |= {str(Path(x).resolve()) for x in (result.get("stage") or {}).get("artifacts") or []}
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    if str(ep.resolve()) not in staged:
+        return f"{ep.name} is not the project of any recorded independent build (.film-editor/independent)"
+    return None
+
 def check(root, package=None):
     """Everything the package lacks or gets wrong. Returns a report with ok, problems and what was verified."""
     root = Path(root)
@@ -549,12 +587,22 @@ def check(root, package=None):
             else:
                 verified.append("music credits and rights assessment")
     if pkg.get("premiere_project") is None and pkg.get("editable_project") is not None:
-        # an independent-route production (Kdenlive/MLT): its editable project is the .kdenlive the build wrote
-        ep = path(pkg.get("editable_project"), "editable project")
-        if ep and ep.suffix.lower() not in (".kdenlive", ".prproj"):
-            problems.append(f"editable project: {ep.name} is not a .kdenlive or .prproj project")
-        elif ep:
-            verified.append(f"editable project: {pkg['editable_project']}")
+        # an independent-route production (Kdenlive/MLT): its editable project is the .kdenlive the build wrote. Only a
+        # production whose recorded backend is kdenlive-mlt may use it; a Premiere production always needs its .prproj.
+        backend, why = _recorded_backend(root)
+        if backend != "kdenlive-mlt":
+            problems.append("editable project: only a production built on kdenlive-mlt (editing/backend.json, from "
+                            "backend_plan.py select) may deliver a .kdenlive; "
+                            + (f"the recorded backend is {backend}, " if backend else f"no backend is recorded ({why}), ")
+                            + "so a Premiere production needs premiere_project (its .prproj)")
+        else:
+            ep = path(pkg.get("editable_project"), "editable project")
+            if ep:
+                bad = _editable_problem(root, ep)
+                if bad:
+                    problems.append(f"editable project: {bad}")
+                else:
+                    verified.append(f"editable project: {pkg['editable_project']}")
     else:
         pj = path(pkg.get("premiere_project"), "editable Premiere project")
         if pj and pj.suffix != ".prproj":
