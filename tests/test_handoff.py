@@ -46,7 +46,9 @@ class Base(unittest.TestCase):
         self.brief({"complete": True, "mode": self.mode, "answers": {"story": {"value": "x", "source": "director"}}})
 
     def brief(self, doc):
+        doc = dict({"kind": splice.KIND, "schema": splice.SCHEMA, "discovered": {}, "revision": 0, "answers": {}, "production": "Summer Film"}, **doc)
         write(self.root / "editing" / "brief.json", json.dumps(doc))
+        self.assertIsNotNone(splice.load_brief(self.root), "a brief the hand-off can read")
 
     def ctx(self, **opts):
         return H.context(self.root, None, SimpleNamespace(**opts))
@@ -188,6 +190,76 @@ class RunLock(Base):
         proc = self.holder()
         H.release_run(self.root)
         self.assertEqual(json.loads(H.run_lock_path(self.root).read_text())["pid"], proc.pid)
+
+
+class Direction(Base):
+    def test_a_style_already_composed_is_never_overwritten(self):
+        import creative_styles
+        sid = sorted(creative_styles.load_all())[0]
+        art = self.root / "editing" / "art-direction.json"
+        mine = json.dumps({"style": {"id": sid}, "marker": "the director's own composition"})
+        write(art, mine)
+        self.brief({"complete": True, "mode": "director", "answers": {
+            "what": {"value": "a family trip", "source": "user"}, "story": {"value": "a wander", "source": "user"},
+            "people": {"value": "Ana", "source": "user"}, "music": {"value": "none", "source": "user"},
+            "platforms": {"value": "YouTube", "source": "user"}}})
+        got = H.act_direction(self.ctx())
+        self.assertEqual(art.read_text(), mine)
+        self.assertTrue((self.root / "editing" / "creative-direction.md").is_file())
+        self.assertEqual(H.load_state(self.root)["style"]["id"], sid)
+        self.assertIn("existing editing/art-direction.json", H.load_state(self.root)["style"]["source"])
+        self.assertIn(got.kind, ("done", "agent"))               # drafted from the director's style, then checked
+
+
+class QaAndReview(Base):
+    def test_audio_qa_findings_are_advisory_and_a_verify_export_failure_still_blocks(self):
+        master = self.root / "exports" / "Summer Film v01.mp4"
+        write(master, "synthetic master")
+        v = {"n": 1, "master": "exports/Summer Film v01.mp4", "sha256": H.sha_file(master), "size": master.stat().st_size,
+             "mtime_ns": master.stat().st_mtime_ns}
+        H.update_state(self.root, lambda d: d.update(backend="fablecut", versions=[v]))
+        qa = self.root / "exports" / "qa" / "Summer Film v01.qa.json"
+        results = {"level": "PASS"}
+
+        def fake(root, script, *args, **kw):
+            if script == "verify_export.py":
+                write(qa, json.dumps({"verdict": "pass", "results": [results]}))
+                return (1 if results["level"] == "FAIL" else 0), "", ""
+            return 3, "", "loudness out of range for the platform"          # audio_qa.py
+
+        H.update_state(self.root, lambda d: None)
+        real, real_ret = H.run_tool, H.retention_checkpoint
+        H.run_tool, H.retention_checkpoint = fake, lambda *a, **k: {"mode": "report"}
+        self.addCleanup(lambda: (setattr(H, "run_tool", real), setattr(H, "retention_checkpoint", real_ret)))
+        write(self.root / "editing" / "production.json", json.dumps({"rate": {"numerator": 25, "denominator": 1},
+                                                                    "clips": [{"start_frame": 0, "duration_frames": 25}],
+                                                                    "width": 160, "height": 90}))
+        got = H.act_export_qa(self.ctx())
+        self.assertEqual(got.kind, "done", got.message)
+        self.assertEqual(got.facts["audio_qa"]["exit"], 3)
+        self.assertIn("advisory", got.message)
+        results["level"] = "FAIL"                                              # the technical gate is unchanged
+        self.assertEqual(H.act_export_qa(self.ctx()).kind, "blocked")
+
+    def test_a_review_of_an_older_master_is_kept_never_overwritten(self):
+        master = self.root / "exports" / "Summer Film v02.mp4"
+        write(master, "two")
+        v = {"n": 2, "master": "exports/Summer Film v02.mp4", "sha256": H.sha_file(master), "size": master.stat().st_size,
+             "mtime_ns": master.stat().st_mtime_ns}
+        H.update_state(self.root, lambda d: d.update(backend="fablecut", versions=[v]))
+        rec = self.root / "editing" / "review-record.json"
+        hist = self.root / "editing" / "review-history"
+        real = H.lifecycle_to
+        H.lifecycle_to = lambda *a, **k: None
+        self.addCleanup(lambda: setattr(H, "lifecycle_to", real))
+        seen = []
+        for round_ in (1, 2):                                   # two stale records for the same old master, in one second
+            write(rec, json.dumps({"export_sha256": "a" * 64, "round": round_}))
+            H.act_review(self.ctx())
+            seen.append(sorted(p.name for p in hist.iterdir()))
+            self.assertEqual(json.loads(rec.read_text()).get("export_sha256"), H.sha_file(master))   # a fresh record for v02
+        self.assertEqual(len(seen[1]), 2, seen)
+        self.assertEqual(sorted(json.loads(p.read_text())["round"] for p in hist.iterdir()), [1, 2])
 
 
 class Approvals(Base):

@@ -919,7 +919,7 @@ def creative_direction_draft(ctx, style, film_type):
         "Motion-graphics opportunities": "none: no graphics in the first assembly; titles follow the approved direction",
         "Geography": "none: no map until a place claim has evidence",
         "Historical context": "none: a personal film makes no historical claim",
-        "Editorial rhythm": f"clips in the order discovered, trimmed to their strongest seconds; the style's motion tone is {st['motion']['tone']}",
+        "Editorial rhythm": f"clips in the order discovered, each taken from its start for at most eight seconds (no selection of the strongest moments yet: that is the director's note to give); the style's motion tone is {st['motion']['tone']}",
         "Opening": f"The film opens on {first}.",
         "Ending": f"The film ends on {last}, held.",
         "Platforms": f"{val('platforms')}",
@@ -941,10 +941,15 @@ def act_direction(ctx):
     facts = {}
     if not cdp.is_file():
         film_type = sp().film_type(sp().answer_value(ctx.doc, "what") or "")
-        sid, source, why = choose_style(ctx)
-        code, o, e = run_tool(root, "creative_styles.py", "compose", "--style", sid, "--name", ctx.name, "--out", art)
-        if code:
-            return Act("blocked", f"creative_styles.py compose failed (exit {code}): {tail(o + e)}")
+        if art.is_file():                      # a style the director (or an earlier run) composed is never overwritten
+            style = (jload(art, {}) or {}).get("style")
+            sid = (style.get("id") if isinstance(style, dict) else style) or "the director's own"
+            source, why = "the existing editing/art-direction.json", "kept as it was; only the written direction is drafted"
+        else:
+            sid, source, why = choose_style(ctx)
+            code, o, e = run_tool(root, "creative_styles.py", "compose", "--style", sid, "--name", ctx.name, "--out", art)
+            if code:
+                return Act("blocked", f"creative_styles.py compose failed (exit {code}): {tail(o + e)}")
         cdp.parent.mkdir(parents=True, exist_ok=True)
         cdp.write_text(creative_direction_draft(ctx, sid, film_type), encoding="utf-8")
         facts = dict(style=sid, style_source=source, style_why=why, drafted=True)
@@ -1142,7 +1147,13 @@ def act_review(ctx):
     if rec.is_file() and (not isinstance(old, dict) or old.get("export_sha256") != v["sha256"]):
         history = root / "editing" / "review-history"      # a review of an older master is kept, never overwritten
         history.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(rec), history / f"review-record-{str((old or {}).get('export_sha256', 'unknown'))[:12]}.json")
+        stamp = dt.datetime.now().strftime("%Y%m%dT%H%M%S")
+        base = f"review-record-{str((old or {}).get('export_sha256', 'unknown'))[:12]}-{stamp}"
+        target, k = history / f"{base}.json", 1
+        while target.exists():
+            k += 1
+            target = history / f"{base}-{k}.json"
+        shutil.move(str(rec), target)
     if not rec.is_file():
         author = "splice.py run (the editing session)"
         doc = story_review.review_init(p, "", author, project=root)
@@ -1191,9 +1202,12 @@ def act_export_qa(ctx):
     if code or fails:
         return Act("blocked", f"export QA failed ({', '.join(map(str, fails)) or 'exit ' + str(code)}); see {rel(root, q)}")
     ac, ao, ae = run_tool(root, "audio_qa.py", p, "--out", qa_dir, "--platform", plat if plat != "none" else "none")
+    # audio_qa.py's findings are advisory here (the loudness and true-peak gate is verify_export's, above; listening is the
+    # director's): a non-zero exit is reported with the phase, never a reason to block it
     audio = {"exit": ac, "report": rel(root, qa_dir / f"{Path(p).stem}.audio-qa.json")} if ac == 0 else {"exit": ac, "note": tail(ao + ae)}
     retention = retention_checkpoint(ctx, v, p)
-    return Act("done", f"export QA passed ({qa.get('verdict')})", qa=rel(root, q), audio_qa=audio, retention=retention)
+    advice = "" if ac == 0 else f"; audio_qa.py exited {ac} (advisory, for the director's listening): {audio['note'][:200]}"
+    return Act("done", f"export QA passed ({qa.get('verdict')}){advice}", qa=rel(root, q), audio_qa=audio, retention=retention)
 
 
 def retention_checkpoint(ctx, v, master):
@@ -1277,7 +1291,8 @@ def precheck(ctx, key):
     return None
 
 
-# What a person, not a script, does in each phase when the script cannot (shown as the one next action).
+# The phases `splice.py run` does itself. The others (review, revision, delivery) are a person's or an agent's: run reports
+# them as the one next action and records them on their evidence, and a native Premiere build is never run from here.
 AUTO = {"preflight", "discovery", "direction", "plan", "build", "export-qa", "archive"}
 
 
@@ -1306,8 +1321,10 @@ def snapshot(root, doc=None, opts=None):
             first_open = row
     interrupted = []
     try:
-        for t, view, why in open_ledger(ctx.root):
-            interrupted.append({"id": t["id"], "phase": key_of_task(t["id"]), "state": view, "why": why})
+        have = {r["key"] for r in phases if r["evidence"]}             # an open phase whose evidence is in place is complete and
+        for t, view, why in open_ledger(ctx.root):                     # only waits for the director's approval: not interrupted
+            if key_of_task(t["id"]) not in have:
+                interrupted.append({"id": t["id"], "phase": key_of_task(t["id"]), "state": view, "why": why})
     except Exception:                                              # noqa: BLE001  status never fails on the ledger
         pass
     return dict(ctx=ctx, phases=phases, open=first_open, interrupted=interrupted)
@@ -1437,9 +1454,9 @@ def _run(root, opts=None, dry_run=False, max_phases=None):
         snap = snapshot(root, doc, opts)
         ctx = snap["ctx"]
         if not dry_run:                                               # phases finished by someone else enter the ledger on their evidence
-            for row in snap["phases"]:
-                if row["evidence"] and row["subject"] and not recorded(ctx, row["key"], row["subject"]) \
-                        and row["key"] != "preflight":
+            for row in snap["phases"]:                                # in order, and only phases that are done: evidence valid,
+                if row["done"] and row["subject"] and not recorded(ctx, row["key"], row["subject"]) \
+                        and row["key"] != "preflight":                    # every approval satisfied, every earlier phase done
                     try:
                         record_posthoc(ctx, row["key"], row["evidence"], row["subject"])
                         steps.append(dict(phase=row["key"], did="recorded in the ledger on its evidence", evidence=row["evidence"]))
@@ -1481,6 +1498,12 @@ def _run(root, opts=None, dry_run=False, max_phases=None):
             why = f"{step['label']} reported success but its evidence is not there ({note or 'nothing to read back'})"
             fail(r, why)
             return finish_report(root, doc, opts, steps, "blocked", why)
+        owed = [pt for pt in points_of(ctx2.mode).get(key, []) if not approval_valid(ctx2, pt)[0]]
+        if owed:                                                      # done, but not the director's yet: the ledger phase stays open
+            steps.append(dict(phase=key, did=act.message, evidence=label, resumed=bool(interrupted),
+                              awaiting=POINT_LABEL[owed[0]]))
+            return finish_report(root, doc, opts, steps, "approval",
+                                 f"waiting for the director's approval of {POINT_LABEL[owed[0]]}")
         try:
             finish(r, label, dict(act.facts, subject_sha256=subject, evidence=label, resumed=bool(interrupted)))
         except Exception as e:                                        # noqa: BLE001

@@ -269,7 +269,8 @@ class Lifecycle(unittest.TestCase):
         self.assertIn("splice.py approve direction", d["next"])
         self.assertIn("splice.py approve direction", self.one_next(self.sx(s1, "status")))
         self.assertEqual({k: v["status"] for k, v in self.ledger().items()},
-                         {"handoff-preflight": "done", "handoff-discovery": "done", "handoff-direction": "done"})
+                         {"handoff-preflight": "done", "handoff-discovery": "done", "handoff-direction": "running"},
+                         "a phase is closed in the ledger only when its approval is in: direction is drafted, not the director's yet")
         self.assert_no_done_phase_without_evidence()
         art = json.loads((self.proj / "editing" / "art-direction.json").read_text())
         self.assertIn("style", art)                          # composed from the style library, not invented
@@ -331,7 +332,8 @@ class Lifecycle(unittest.TestCase):
         self.assertEqual([n for n in names if n.startswith("handoff-discovery")], ["handoff-discovery"])
         self.assertEqual([n for n in names if n.startswith("handoff-plan")], ["handoff-plan"])
         self.assertEqual([n for n in names if n.startswith("handoff-build")], ["handoff-build"], "the build phase was not resumed")
-        self.assertEqual(self.ledger()["handoff-build"]["status"], "done")
+        self.assertEqual(self.ledger()["handoff-direction"]["status"], "done")      # closed once the approval was in
+        self.assertNotEqual(self.ledger()["handoff-build"]["status"], "done")      # built, but the rough cut is not approved yet
         self.assertIn("reclaim", json.dumps(self.ledger()["handoff-build"]["history"]))
         self.assert_no_done_phase_without_evidence()
         master1 = self.proj / state["versions"][0]["master"]
@@ -346,6 +348,7 @@ class Lifecycle(unittest.TestCase):
         out = self.sx(s3, "approve", "rough-cut", "--by", "Test Director", "--basis", "synthetic: the rough cut works for me")
         self.assertIn("a record of the director's word, not proof", out)
         out = self.sx(s3, "run")
+        self.assertEqual(self.ledger()["handoff-build"]["status"], "done")          # the approval closes the phase
         self.assertIn("an independent review", out)
         self.assertEqual(self.js(s3, "status")["lifecycle"], "review")
         self.sx(s3, "revise", "--none", "--by", "Test Director", "--basis", "synthetic: nothing more", rc=1)   # review comes first
