@@ -208,8 +208,26 @@ def context(root, doc=None, opts=None):
         except Exception:                                             # noqa: BLE001  reported by preflight
             backend = None
     route = None if backend is None else ("independent" if backend in INDEPENDENT else "native")
-    return SimpleNamespace(root=root, doc=doc, state=state, mode=mode_of(doc), backend=backend, route=route,
+    mode, held = effective_mode(root, doc, state)
+    return SimpleNamespace(root=root, doc=doc, state=state, mode=mode, mode_held=held, backend=backend, route=route,
                            opts=opts or SimpleNamespace(), name=root.name)
+
+
+MODE_RANK = {"autopilot": 0, "director": 1, "expert": 2}
+
+
+def effective_mode(root, doc, state):
+    """(mode, held): the mode whose approval points apply. A brief answer that lowers the mode mid-production
+    (`splice.py answer mode autopilot`) would silently drop the stops the director had; the hand-off keeps the strictest
+    mode it has run under until the director records the lower one as an approval of the brief (`splice.py approve brief`,
+    bound to the brief as it now stands). `held` is the mode the brief asks for when it is not the one applied."""
+    asked = mode_of(doc)
+    strict = state.get("strictest_mode")
+    if strict in MODE_RANK and asked in MODE_RANK and MODE_RANK[strict] > MODE_RANK[asked]:
+        digest = brief_digest(doc) if doc else None
+        if not any(a.get("point") == "brief" and a.get("subject_sha256") == digest for a in load_approvals(root)["approvals"]):
+            return strict, asked
+    return asked, None
 
 
 def brief_digest(doc):
@@ -395,8 +413,11 @@ def ev_delivery(ctx):
     return "delivery.py check: ok, definitive, master is the current build", None, sha_text(v["sha256"] + package_digest(ctx.root))
 
 
-def archive_record(ctx):
-    """The newest final-products archive entry that covers the current master, re-hashed against its manifest."""
+def archive_record(ctx, full=False):
+    """The newest final-products archive entry that covers the current master. `full` re-hashes every archived file against
+    its manifest (`vault.verify_products`: only the archive phase does that, once); otherwise the manifest alone, a small
+    file, is read and compared with the sha256 the archive recorded, so `status`, `resume` and `run` never walk an archive
+    that may sit on an external drive."""
     v, p = master_ok(ctx)
     if not v:
         return None, "no current master"
@@ -408,18 +429,27 @@ def archive_record(ctx):
     folder = Path(status["destination"])
     if status.get("location") != "local":
         return None, "the recorded archive is not a local folder"
+    manifest_path = folder / vault.PRODUCTS_SIDECAR / "manifest.json"
     try:
-        verified = vault.verify_products(folder)
+        if full:
+            verified = vault.verify_products(folder)
+            manifest_sha, files = verified["manifest_sha256"], verified["file_count"]
+        else:
+            if not manifest_path.is_file() or manifest_path.is_symlink():
+                return None, "the archive's manifest is gone"
+            manifest_sha, files = vault.sha256(manifest_path), status.get("file_count")
     except (vault.VaultError, OSError) as e:
         return None, f"the archive no longer verifies ({e})"
-    manifest = jload(folder / vault.PRODUCTS_SIDECAR / "manifest.json", {})
+    if manifest_sha != status.get("manifest_sha256"):
+        return None, "the archive's manifest is not the one recorded when it was made"
+    manifest = jload(manifest_path, {})
     if v["sha256"] not in {e.get("sha256") for e in manifest.get("entries", [])}:
         return None, "the archive does not hold the current master"
-    return dict(folder=str(folder), manifest_sha256=verified["manifest_sha256"], files=verified["file_count"]), None
+    return dict(folder=str(folder), manifest_sha256=manifest_sha, files=files), None
 
 
-def ev_archive(ctx):
-    rec, note = archive_record(ctx)
+def ev_archive(ctx, full=False):
+    rec, note = archive_record(ctx, full)
     if not rec:
         return None, note, None
     return f"{rec['files']} final-product file(s) archived and re-verified in {rec['folder']}", None, rec["manifest_sha256"]
@@ -1218,7 +1248,8 @@ def retention_checkpoint(ctx, v, master):
     import retention
     out = {"at": now(), "trigger": "export-qa", "version": v["n"]}
     try:
-        mode = native_retention.resolve_mode(ctx.root, "auto")
+        mode = native_retention.resolve_mode(ctx.root, "apply" if getattr(ctx, "mode", None) == "autopilot"
+                                             else "report" if getattr(ctx, "mode", None) else "auto")
         retention.validate(ctx.root, None, f"v{v['n']:02d}", master, "splice.py run")
         res = retention.checkpoint(ctx.root, mode == "apply", limit=100)
         out.update(res, mode=mode)
@@ -1242,6 +1273,18 @@ def act_delivery(ctx):
                f"), then `python3 scripts/delivery.py check --project {root}` until it is ok")
 
 
+def record_final_version(root, n, by):
+    """versions.json `final`: the approved version the archive manifest names (`approved_version`), recorded under the same
+    lock every other writer of versions.json uses."""
+    import cleanup
+    with cleanup.versions_locked(root):
+        doc = cleanup.load_versions(root) or {"schema": cleanup.SCHEMA, "kind": cleanup.VERSIONS_KIND, "films": {}}
+        fdoc = doc["films"].setdefault("*", {})
+        fdoc["final"] = f"v{n:02d}"
+        fdoc.setdefault("history", []).append({"at": now(), "operation": "handoff-final", "version": f"v{n:02d}", "by": by})
+        cleanup.L.write_atomic(root / cleanup.VERSIONS_FILE, doc)
+
+
 def act_archive(ctx):
     import cleanup
     import lifecycle as L
@@ -1261,6 +1304,7 @@ def act_archive(ctx):
     try:
         if L.load(root)["state"] != "approved":
             lifecycle_to(ctx, "approved", approved_by=final["by"], deliverables=[ctx.name])
+        record_final_version(root, master_ok(ctx)[0]["n"], final["by"])
         report = cleanup.archive_products(root, to=Path(to).expanduser(), apply=True, pol=pol)
     except (L.Refused, cleanup.Refused) as e:
         return Act("blocked", f"the archive was refused: {e}")
@@ -1449,6 +1493,8 @@ def _run(root, opts=None, dry_run=False, max_phases=None):
             return dict(steps=steps, stopped="blocked", message=msg, next=msg, phases=public(snap))
         if getattr(opts, "archive_to", None):
             update_state(root, lambda d: d.update(archive_to=str(Path(opts.archive_to).expanduser().resolve())))
+        keep = context(root, doc, opts).mode
+        update_state(root, lambda d: d.update(strictest_mode=keep))                 # the strictest mode this production ran under
     ran = 0
     while True:
         snap = snapshot(root, doc, opts)
@@ -1493,7 +1539,7 @@ def _run(root, opts=None, dry_run=False, max_phases=None):
             fail(r, act.message)
             return finish_report(root, doc, opts, steps, act.kind, act.message)
         ctx2 = context(root, load_doc(root), opts)
-        label, note, subject = EVIDENCE[key](ctx2)
+        label, note, subject = ev_archive(ctx2, full=True) if key == "archive" else EVIDENCE[key](ctx2)
         if not label:                                                 # the script says it finished; the evidence says otherwise
             why = f"{step['label']} reported success but its evidence is not there ({note or 'nothing to read back'})"
             fail(r, why)

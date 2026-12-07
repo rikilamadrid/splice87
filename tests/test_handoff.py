@@ -262,6 +262,84 @@ class QaAndReview(Base):
         self.assertEqual(sorted(json.loads(p.read_text())["round"] for p in hist.iterdir()), [1, 2])
 
 
+class ModeDowngrade(Base):
+    """`answer mode autopilot` mid-production must not silently drop the director's stops."""
+
+    def test_the_strictest_mode_kept_until_the_director_approves_the_lower_one(self):
+        H.update_state(self.root, lambda d: d.update(strictest_mode="director"))
+        self.brief({"complete": True, "mode": "autopilot", "answers": {"story": {"value": "x", "source": "user"}}})
+        ctx = self.ctx()
+        self.assertEqual((ctx.mode, ctx.mode_held), ("director", "autopilot"))
+        self.assertEqual(set(H.points_of(ctx.mode)), {"direction", "build", "delivery"})        # direction and rough cut still stop
+        H.record_approval(self.root, "brief", "Director", "synthetic: yes, go to autopilot")
+        ctx = self.ctx()
+        self.assertEqual((ctx.mode, ctx.mode_held), ("autopilot", None))
+        self.brief({"complete": True, "mode": "autopilot", "answers": {"story": {"value": "changed", "source": "user"}}})
+        self.assertEqual(self.ctx().mode, "director", "an approval of an older brief does not carry over to a changed one")
+
+    def test_a_stricter_mode_applies_at_once(self):
+        H.update_state(self.root, lambda d: d.update(strictest_mode="director"))
+        self.brief({"complete": True, "mode": "expert", "answers": {}})
+        self.assertEqual((self.ctx().mode, self.ctx().mode_held), ("expert", None))
+
+    def test_retention_applies_only_in_the_applied_mode(self):
+        """A mode held at director keeps retention in report even when the brief now says autopilot."""
+        import native_retention
+        H.update_state(self.root, lambda d: d.update(strictest_mode="director"))
+        self.brief({"complete": True, "mode": "autopilot", "answers": {}})
+        self.assertEqual(native_retention.resolve_mode(self.root, "auto"), "apply")           # the raw brief says apply
+        recorded = []
+        real = H.retention_checkpoint
+        import retention
+        orig_cp, orig_val = retention.checkpoint, retention.validate
+        retention.validate = lambda *a, **k: None
+        retention.checkpoint = lambda root, apply, limit=100: recorded.append(apply) or {"candidates": 0, "held": 0}
+        self.addCleanup(lambda: (setattr(retention, "checkpoint", orig_cp), setattr(retention, "validate", orig_val)))
+        rec = H.retention_checkpoint(self.ctx(), {"n": 1}, self.root / "m.mp4")
+        self.assertEqual((rec["mode"], recorded), ("report", [False]))
+
+
+class ArchiveCheck(Base):
+    """status, resume and run read the archive's manifest, not every archived file; only the archive phase re-hashes it."""
+
+    def setUp(self):
+        super().setUp()
+        import vault
+        self.vault = vault
+        master = self.root / "exports" / "Summer Film v01.mp4"
+        write(master, "the master")
+        self.v = {"n": 1, "master": "exports/Summer Film v01.mp4", "sha256": H.sha_file(master), "size": master.stat().st_size,
+                  "mtime_ns": master.stat().st_mtime_ns}
+        H.update_state(self.root, lambda d: d.update(backend="fablecut", versions=[self.v]))
+        self.folder = self.root.parent / "archive" / "Summer Film"
+        self.manifest = self.folder / vault.PRODUCTS_SIDECAR / "manifest.json"
+        write(self.manifest, json.dumps({"entries": [{"path": "Summer Film v01.mp4", "sha256": self.v["sha256"]}]}))
+        write(self.root / ".film-editor" / "final-products.json", json.dumps({"kind": __import__("cleanup").PRODUCTS_RECORD_KIND, "archives": [{
+            "location": "local", "destination": str(self.folder), "manifest_sha256": vault.sha256(self.manifest),
+            "file_count": 1, "total_bytes": 10, "verified_at": "now"}]}))
+
+    def test_the_cheap_check_reads_the_manifest_and_never_walks_the_archive(self):
+        calls = []
+        real = self.vault.verify_products
+        self.vault.verify_products = lambda *a, **k: calls.append(a) or real(*a, **k)
+        self.addCleanup(lambda: setattr(self.vault, "verify_products", real))
+        label, note, subject = H.ev_archive(self.ctx())
+        self.assertIn("archived", label)
+        self.assertEqual(calls, [], "status-time evidence must not re-hash the archive")
+        self.assertEqual(subject, self.vault.sha256(self.manifest))
+
+    def test_a_changed_manifest_or_a_missing_master_entry_is_caught_without_a_full_walk(self):
+        write(self.manifest, json.dumps({"entries": [{"path": "x", "sha256": "0" * 64}]}))
+        label, note, _ = H.ev_archive(self.ctx())
+        self.assertIsNone(label)
+        self.assertIn("not the one recorded", note)
+
+    def test_the_archive_phase_does_the_full_verification(self):
+        label, note, _ = H.ev_archive(self.ctx(), full=True)        # the folder lacks the master file itself: the walk catches it
+        self.assertIsNone(label)
+        self.assertIn("no longer verifies", note)
+
+
 class Approvals(Base):
     def direction(self, text="a look"):
         write(self.root / "editing" / "creative-direction.md", text)

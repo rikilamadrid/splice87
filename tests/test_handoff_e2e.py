@@ -430,6 +430,8 @@ class Lifecycle(unittest.TestCase):
         self.assertEqual(vault.verify_products(film)["status"], "verified")
         self.assertIn(sha(self.proj / state["versions"][1]["master"]),
                       {e["sha256"] for e in json.loads((film / ".provenance" / "manifest.json").read_text())["entries"]})
+        manifest = json.loads((film / ".provenance" / "manifest.json").read_text())
+        self.assertEqual(manifest["approved_version"], "v02", "versions.json final was not set before the archive")
         self.assertTrue((self.proj / "footage").is_dir() and self.originals == {p.name: sha(p) for p in (self.proj / "footage").iterdir()})
         self.assertNotIn("/Volumes", json.dumps(json.loads((self.proj / ".film-editor" / "handoff" / "state.json").read_text())))
         self.assert_no_done_phase_without_evidence()
