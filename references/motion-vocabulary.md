@@ -83,6 +83,12 @@ Animatable inside the window: `scale`, `x`, `y` (a push or drift). Whole card: `
  "animate":{"cardY":[{"f":0,"v":-900},{"f":16,"v":0,"ease":"outBack"}],"rot":[{"f":0,"v":-14},{"f":18,"v":-4,"ease":"outBack"}]}}
 ```
 
+## image
+
+A plain picture in a window: `image`, `rect` (the window, fixed), `scale` (1 = the picture just covers the window; it never shows letterbox), `opacity`, `rotation`. Animatable `x`, `y` and `scale`.
+
+`x` and `y` move the **picture inside the window**, in the same px-at-1080p units as everywhere else (positive `y` moves the picture up); they never move the window, which stays at `rect` and clips. Before this was fixed (Unreleased) the window moved by `x`/`y` as well, so a drift travelled twice as far and its clip edge slid with it. A spec that animated `x`/`y` on an `image` layer and was tuned against the old picture now drifts half as far: double the keys to get the old travel back, and check the picture still covers the window (a drift larger than the overscan of `scale` shows the window's background at an edge). To move the window itself use a `rect` with keyed position, or a `photo` layer (`cardX`, `cardY`).
+
 ## texture
 
 `kind`: `paper` (static, cached: `color`, `amount` 0..1, `seed`; fibres, fine noise and low-frequency mottling), `grain` (re-seeded every frame: `amount` strength, `size` px; mid-grey noise under `overlay`/`softLight`/`multiply`/`screen`, signed light and dark specks under `normal`), `vignette` (`amount`, `softness`, `color`), `image` (`image`, `mode` `tile` | `stretch`, `tileScale`). Pair with `blend`. All procedural, no assets.

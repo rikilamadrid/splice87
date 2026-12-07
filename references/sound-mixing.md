@@ -139,6 +139,15 @@ FLAC stems and mix, in a `scratch.py` job folder unless they are deliverables (`
 
 **When dialogue limits the integrated level.** Laughing and shouting give a high peak-to-loudness ratio (observed 18.8 dB: −21.4 LUFS at −2.6 dBTP). With a selective score adding little loudness, reaching −16.5 LUFS would need 7–8 dB of transient reduction, against "no aggressive compression". Accept the bottom of the range (−17.0 LUFS) and say why in the mix report (PLR, stem loudnesses, gain step, limiter need) rather than flatten the laughter.
 
-## 10. Dialogue-driven ducking automation (`scripts/audio_duck.py`)
+## 10. Dialogue-driven ducking automation (`scripts/audio_duck.py`, EXPERIMENTAL)
 
-`audio_duck.py regions DIALOGUE` finds voice regions (short-time RMS with a floor plus margin and hysteresis); `envelope` builds a raised-cosine gain envelope from them (`--depth-db`, `--attack`, `--release`, `--hold`, `--lead`) as a 48 kHz int16 WAV; `apply` multiplies a music or ambience stem by it; `measure` reports the depth actually achieved (RMS before and after inside each voice region, and unity outside the dips). Report the measured depth, not the requested one. Voice detection is level-based: it cannot tell speech from other loud sound, so check the regions against the transcript or the dialogue. Whether the result sounds right is a listening judgement for the director. `scripts/study_compose.py` uses the same functions for short studies.
+`scripts/audio_duck.py` is the canonical home for rendering a dialogue-driven duck in this skill. Everything else calls it: `scripts/study_compose.py` (short studies only) uses its functions and does not duplicate them, and `sfx_cues.py` only plans ducks. Status: experimental, render-validated by the creative studies at most; no native editor claim, and it is not routed by `backend_plan`.
+
+`audio_duck.py regions DIALOGUE` finds voice regions (short-time RMS with a floor plus margin and hysteresis); `envelope` builds a raised-cosine gain envelope from them (`--depth-db`, `--attack`, `--release`, `--hold`, `--lead`, `--hold-through`) as a 48 kHz int16 WAV; `apply` multiplies a music or ambience stem by it and keeps the stem's full length; `measure` reports the depth actually achieved (RMS before and after inside each voice region, and unity outside the dips). Report the measured depth, not the requested one: `measure --depth-db` fails a stem that was not ducked or was ducked more than 1.5 dB shallower than asked.
+
+Details that matter:
+
+- The noise floor is taken from live frames only (above -100 dBFS), never from digital-silence padding. A stem with no noise floor, or no frame that rises the margin above it, yields no regions and a warning instead of a guessed duck; pass `--floor-db` when a clean stem really is that quiet.
+- `--hold-through SECONDS` holds the duck through pauses shorter than that (try 1.5) so the music does not pump back to unity between phrases. The ramps are reported in the record.
+- The lead (`--lead`) is not part of the clear zone that measurement requires to be at unity; only the span before the lead ramp and after the release counts as outside.
+- Voice detection is level-based: it cannot tell speech from other loud sound, so check the regions against the transcript or the dialogue. Whether the result sounds right is a listening judgement for the director.

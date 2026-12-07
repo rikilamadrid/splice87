@@ -4488,11 +4488,12 @@ def cmd_style(a):
             st["map"]["options"] = mt.check_options(opts)
         except mt.TreatmentError as e:
             raise KitError(str(e))
-    h = check_history(st, a.allow_same)
+    h = style_hash(st) if a.no_history else check_history(st, a.allow_same)
     out = Path(a.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(st, indent=2) + "\n")
-    record_history(st, a.project)
+    if not a.no_history:
+        record_history(st, a.project)
     print(f"{out}: family {st['family']}, seed {st['seed']}, style hash {h[:12]}; ink/ground contrast {contrast(st['palette']['ink'], st['palette']['ground']):.1f}:1")
     return 0
 
@@ -4530,6 +4531,8 @@ def main(argv=None):
     s.add_argument("--name", help="the film's name (recorded in the style and the history)")
     s.add_argument("--project")
     s.add_argument("--allow-same", action="store_true")
+    s.add_argument("--no-history", action="store_true",
+                   help="neither read nor append the style history (style-history.jsonl in the data home, normally recorded on every run): for tests, studies and anything that must not touch the data home")
     s.add_argument("--map-treatment", help="a treatment name, auto (chosen from family, --film-type and --tone) or none (the family's own map)")
     s.add_argument("--film-type")
     s.add_argument("--tone")

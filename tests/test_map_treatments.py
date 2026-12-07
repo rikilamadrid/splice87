@@ -194,6 +194,18 @@ class Selection(unittest.TestCase):
         self.assertTrue(st["map"]["treatment_reasons"])
         self.assertEqual(st["motion"]["tone"], "nostalgic")
 
+    def test_style_no_history_neither_reads_nor_writes_the_style_history(self):
+        hist = Path(os.environ["FILM_EDITOR_HOME"]) / "style-history.jsonl"
+        hist.unlink(missing_ok=True)
+        out = WORK["tmp"] / "nh" / "art-direction.json"
+        for _ in range(2):          # an identical style twice in a row is refused with history, accepted without
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(mk.main(["style", "--family", "archive-desk", "--seed", "3", "--name", "Quiet film", "--no-history", "--out", str(out)]), 0)
+        self.assertFalse(hist.exists(), "--no-history must not create or append the data home's style-history.jsonl")
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(mk.main(["style", "--family", "archive-desk", "--seed", "3", "--name", "Loud film", "--out", str(out)]), 0)
+        self.assertEqual(len(hist.read_text().splitlines()), 1, "the default still records")
+
 
 # ====================================================================== specs
 class Specs(unittest.TestCase):
