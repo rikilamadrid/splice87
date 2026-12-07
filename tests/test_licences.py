@@ -1,0 +1,403 @@
+#!/usr/bin/env python3
+"""LICENSES/registry.json: every backend, backend dependency and shipped asset has a licence and provenance entry, the
+check fails when one does not, nothing unverified is dressed up as known, and a build receipt carries the source,
+licence and provenance of the assets it used. No application, no network (the registry is read, never refreshed).
+
+    python3 tests/test_licences.py
+"""
+import copy
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from hashlib import sha256
+from pathlib import Path
+from unittest import mock
+
+SKILL = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(SKILL / "scripts"))
+sys.path.insert(0, str(SKILL / "tests"))
+from fe_testkit import ModuleEnv  # noqa: E402
+import backend_plan as bp  # noqa: E402
+import build_receipt as br  # noqa: E402
+import independent_build as ib  # noqa: E402
+import licences as L  # noqa: E402
+
+ENV = ModuleEnv.temp_home(prefix="fe-licences-home-")
+ENV.install(globals())
+# Entries whose licence is not known. This set may only shrink: verifying one means updating it here, and adding an
+# unverified entry is a deliberate act that shows up in review.
+UNVERIFIED = {"adobe-after-effects", "adobe-photoshop", "adobe-media-encoder", "apple-system-frameworks",
+              "whisper-models", "local-vlm-server", "openstreetmap-data", "system-fonts"}
+
+
+def registry():
+    return copy.deepcopy(L.load_registry())
+
+
+def manifests():
+    return {m["id"]: m for m in bp.load_manifests().values()}
+
+
+class TheRegistry(unittest.TestCase):
+    def test_the_shipped_registry_passes_its_own_check(self):
+        self.assertEqual(L.check(), [])
+        r = subprocess.run([sys.executable, str(SKILL / "scripts" / "licences.py"), "check"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_every_backend_and_every_dependency_of_every_backend_has_an_entry(self):
+        reg = registry()
+        entries = {e["id"]: e for e in reg["entries"]}
+        self.assertEqual(set(reg["backends"]), set(manifests()))
+        for bid, m in manifests().items():
+            names = {n for ref in reg["backends"][bid]["uses"] for n in entries[ref].get("dependency_names", [])}
+            self.assertTrue(reg["backends"][bid]["uses"], bid)
+            for dep in m["dependencies"]:
+                self.assertIn(dep["name"], names, (bid, dep["name"]))
+
+    def test_the_unverified_entries_are_exactly_the_known_gaps_and_none_pretends_otherwise(self):
+        got = {e["id"] for e in registry()["entries"] if e["licence_status"] == "unverified"}
+        self.assertEqual(got, UNVERIFIED)
+        for e in registry()["entries"]:
+            if e["licence_status"] == "unverified":
+                self.assertEqual(e["licence"], "unverified", e["id"])
+                self.assertTrue(e["note"].strip(), e["id"])
+            else:
+                self.assertNotEqual(e["licence"], "unverified", e["id"])
+                self.assertTrue(e["evidence"], e["id"])
+        self.assertEqual({r["id"] for r in L.unverified()}, UNVERIFIED)
+
+    def test_the_engines_named_in_this_work_have_the_licences_their_upstream_files_state(self):
+        by_id = {e["id"]: e for e in registry()["entries"]}
+        for eid, spdx in (("fablecut-app", "MIT"), ("kdenlive", "GPL-3.0"), ("mlt", "LGPL-2.1"),
+                          ("natural-earth", None), ("font-barlow", "OFL-1.1"), ("font-ibm-plex-mono", "OFL-1.1")):
+            self.assertEqual(by_id[eid]["licence_status"], "verified", eid)
+            if spdx:
+                self.assertEqual(by_id[eid]["spdx"], spdx, eid)
+        self.assertEqual(by_id["adobe-premiere-pro"]["licence_status"], "documented")
+        self.assertIn("not bundled", by_id["adobe-premiere-pro"]["licence"])
+
+    def test_the_kdenlive_manifest_no_longer_says_its_licence_is_unknown(self):
+        text = (SKILL / "references" / "backends" / "kdenlive-mlt.json").read_text()
+        self.assertNotIn("unverified here", text)
+        self.assertNotIn("was not read in the wave reports", text)
+
+    def test_every_shipped_font_and_image_and_asset_is_covered_exactly_once(self):
+        reg = registry()
+        entries = reg["entries"]
+        shipped = L.shipped_files()
+        fonts = [f for f in shipped if Path(f).suffix.lower() in (".ttf", ".otf", ".woff", ".woff2")]
+        self.assertTrue(fonts)
+        for rel in shipped:
+            if L._is_asset(rel, reg["bundled_roots"]):
+                self.assertEqual(len([e for e in entries if L._covers(e, rel)]), 1, rel)
+        for f in fonts:
+            self.assertEqual([e["id"] for e in entries if L._covers(e, f)][0].startswith("font-"), True, f)
+
+    def test_adapted_third_party_styles_keep_their_notice(self):
+        reg = registry()
+        lemo = next(e for e in reg["entries"] if e["id"] == "lemo-opuscar-styles")
+        self.assertEqual(len(lemo["covers"]), 11)
+        for rel in lemo["covers"]:
+            self.assertTrue((SKILL / rel).is_file(), rel)
+        self.assertIn("Lemo-Opuscar", (SKILL / "LICENSES" / "THIRD-PARTY.md").read_text())
+        for original in ("map-explainer", "double-exposure", "vintage-collage"):
+            rel = f"references/creative-lab/styles/{original}.json"
+            self.assertEqual([e["id"] for e in reg["entries"] if L._covers(e, rel)], ["splice87-original"])
+
+
+class TheCheckFails(unittest.TestCase):
+    """Each way the skill could stop being independently distributable is caught by name."""
+
+    def problems(self, reg=None, ms=None, files=None):
+        return L.check(reg if reg is not None else registry(), ms if ms is not None else manifests(),
+                       files if files is not None else [], root=SKILL)
+
+    def test_a_backend_without_an_entry_fails(self):
+        reg = registry()
+        del reg["backends"]["fablecut"]
+        self.assertTrue(any("backend fablecut: no licence entries" in p for p in self.problems(reg)))
+
+    def test_a_new_backend_manifest_fails_until_it_is_registered(self):
+        ms = manifests()
+        ms["new-engine"] = {"id": "new-engine", "dependencies": []}
+        self.assertTrue(any("backend new-engine" in p for p in self.problems(ms=ms)))
+
+    def test_a_dependency_nobody_covers_fails(self):
+        ms = manifests()
+        ms["fablecut"] = copy.deepcopy(ms["fablecut"])
+        ms["fablecut"]["dependencies"].append({"name": "mystery-codec", "required": False, "detect": {}, "licence": "?"})
+        self.assertTrue(any("mystery-codec" in p for p in self.problems(ms=ms)))
+
+    def test_a_backend_that_names_a_missing_entry_fails(self):
+        reg = registry()
+        reg["backends"]["kdenlive-mlt"]["uses"].append("nope")
+        self.assertTrue(any("'nope', which has no registry entry" in p for p in self.problems(reg)))
+
+    def test_a_registered_backend_with_no_manifest_fails(self):
+        reg = registry()
+        reg["backends"]["ghost"] = {"uses": ["ffmpeg"]}
+        self.assertTrue(any("ghost" in p and "no manifest" in p for p in self.problems(reg)))
+
+    def test_an_uncovered_asset_fails_wherever_it_is(self):
+        files = ["docs/branding/new-logo.png", "scripts/stray-font.ttf", "references/beep.wav", "scripts/ok.py",
+                 "assets/studio/studio.css"]
+        got = self.problems(files=files)
+        self.assertEqual(sorted(p.split()[1].rstrip(":") for p in got if p.startswith("asset ")), ["references/beep.wav",
+                                                                                        "scripts/stray-font.ttf"])
+        reg = registry()
+        reg["bundled_roots"].append("references/new-pack")
+        self.assertTrue(any("references/new-pack/whatever.json" in p
+                            for p in self.problems(reg, files=["references/new-pack/whatever.json"])))
+
+    def test_an_asset_covered_twice_fails(self):
+        reg = registry()
+        next(e for e in reg["entries"] if e["id"] == "font-barlow")["covers"].append("assets/**")
+        self.assertTrue(any("covered by more than one entry" in p
+                            for p in self.problems(reg, files=["assets/studio/studio.css"])))
+
+    def test_entries_cannot_claim_what_they_do_not_know(self):
+        for edit, needle in (
+            (lambda e: e.update(licence="MIT"), "must be 'unverified'"),
+            (lambda e: e.pop("note"), "needs a note"),
+            (lambda e: e.update(licence_status="maybe"), "licence_status must be one of"),
+        ):
+            reg = registry()
+            edit(next(e for e in reg["entries"] if e["id"] == "whisper-models"))
+            self.assertTrue(any(needle in p for p in self.problems(reg)), needle)
+        reg = registry()
+        entry = next(e for e in reg["entries"] if e["id"] == "node")
+        entry["evidence"] = []
+        self.assertTrue(any("evidence" in p for p in self.problems(reg)))
+        reg = registry()
+        next(e for e in reg["entries"] if e["id"] == "node")["licence"] = "unverified"
+        self.assertTrue(any("contradicts" in p for p in self.problems(reg)))
+
+    def test_a_bundled_font_needs_its_licence_file_and_the_file_must_exist(self):
+        reg = registry()
+        barlow = next(e for e in reg["entries"] if e["id"] == "font-barlow")
+        del barlow["licence_files"]
+        self.assertTrue(any("keeps its licence file" in p for p in self.problems(reg)))
+        barlow["licence_files"] = ["docs/branding/fonts/barlow/MISSING.txt"]
+        self.assertTrue(any("MISSING.txt is missing" in p for p in self.problems(reg)))
+
+    def test_a_duplicate_id_and_a_missing_notice_fail(self):
+        reg = registry()
+        reg["entries"].append(copy.deepcopy(reg["entries"][0]))
+        self.assertTrue(any("listed twice" in p for p in self.problems(reg)))
+        reg = registry()
+        next(e for e in reg["entries"] if e["id"] == "lemo-opuscar-styles")["notice_contains"] = "Not In The Notice"
+        self.assertTrue(any("does not carry its notice" in p for p in self.problems(reg)))
+
+    def test_the_command_exits_one_on_a_broken_registry(self):
+        d = Path(tempfile.mkdtemp(prefix="fe-lic-"))
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        reg = registry()
+        del reg["backends"]["fablecut"]
+        (d / "registry.json").write_text(json.dumps(reg))
+        with mock.patch.object(L, "REGISTRY", d / "registry.json"), mock.patch.object(sys, "stdout"):
+            self.assertEqual(L.main(["check"]), 1)
+        (d / "registry.json").write_text("{not json")
+        with mock.patch.object(L, "REGISTRY", d / "registry.json"), mock.patch.object(sys, "stderr"):
+            self.assertEqual(L.main(["check"]), 2)
+
+    def test_globs_cross_folders_only_with_two_stars(self):
+        self.assertTrue(L._glob("assets/**").match("assets/a/b/c.png"))
+        self.assertTrue(L._glob("assets/*.css").match("assets/x.css"))
+        self.assertFalse(L._glob("assets/*.css").match("assets/sub/x.css"))
+        self.assertTrue(L._glob("a/**/c").match("a/c"))
+        self.assertTrue(L._glob("a/**/c").match("a/b/b2/c"))
+        self.assertFalse(L._glob("assets/**").match("assetsx/a"))
+
+
+PRODUCTION = {
+    "width": 640, "height": 360, "rate": {"numerator": 30, "denominator": 1},
+    "tracks": [{"id": "V1", "kind": "video"}, {"id": "V2", "kind": "video"}, {"id": "A1", "kind": "audio"}],
+    "media": [
+        {"id": "camera", "file": "source.mov", "kind": "video", "sha256": sha256(b"").hexdigest(),
+         "provenance": {"class": "original", "source": "the director's camera, 2026-11", "licence": "all rights the director's"}},
+        {"id": "music", "file": "music.wav", "kind": "audio", "sha256": sha256(b"m").hexdigest(),
+         "provenance": {"class": "adapted"}},
+        {"id": "unused", "file": "x.png", "kind": "image", "sha256": sha256(b"x").hexdigest()},
+    ],
+    "clips": [{"id": "first", "track": "V1", "media": "camera", "start_frame": 0, "duration_frames": 30}],
+    "titles": [{"id": "t1", "track": "V2", "text": "Hello", "start_frame": 0, "duration_frames": 30, "font": "Barlow",
+                "entrance": {"type": "fade", "duration": 0.3}, "exit": {"type": "fade", "duration": 0.3}},
+               {"id": "t2", "track": "V2", "text": "Bye", "start_frame": 30, "duration_frames": 30, "font": "Mystery Sans",
+                "entrance": {"type": "fade", "duration": 0.3}, "exit": {"type": "fade", "duration": 0.3}}],
+    "music": {"id": "song", "track": "A1", "media": "music", "start_frame": 0, "duration_frames": 30},
+}
+
+
+class PerProduction(unittest.TestCase):
+    def test_only_the_assets_a_build_uses_are_recorded_with_what_the_production_said(self):
+        rows = {a["id"]: a for a in L.asset_records(PRODUCTION)}
+        self.assertEqual(set(rows), {"camera", "music"}, "an unused asset is not a build input")
+        cam = rows["camera"]
+        self.assertEqual((cam["source"], cam["licence"], cam["provenance_class"], cam["status"]),
+                         ("the director's camera, 2026-11", "all rights the director's", "original", "recorded"))
+        self.assertEqual(cam["sha256"], sha256(b"").hexdigest())
+        song = rows["music"]
+        self.assertEqual((song["source"], song["licence"], song["status"]), ("unverified", "unverified", "unverified"))
+        self.assertEqual(song["missing"], ["source", "licence"])
+        self.assertEqual(song["provenance_class"], "adapted")
+
+    def test_nothing_is_filled_in_for_an_asset_that_recorded_nothing(self):
+        doc = copy.deepcopy(PRODUCTION)
+        doc["media"][0].pop("provenance")
+        got = {a["id"]: a for a in L.asset_records(doc)}["camera"]
+        self.assertEqual((got["source"], got["licence"], got["provenance_class"], got["status"]),
+                         ("unverified",) * 4)
+        self.assertEqual(got["missing"], ["class", "source", "licence"])
+
+    def test_fonts_say_bundled_or_system_and_a_system_font_is_unverified(self):
+        got = {f["family"]: f for f in L.font_records(PRODUCTION)}
+        self.assertEqual((got["Barlow"]["source"], got["Barlow"]["licence_status"]), ("bundled", "verified"))
+        self.assertEqual(got["Barlow"]["licence"], "SIL Open Font License 1.1")
+        self.assertEqual((got["Mystery Sans"]["source"], got["Mystery Sans"]["licence"]), ("system", "unverified"))
+
+    def test_the_build_provenance_block_names_engines_assets_fonts_and_the_registry_digest(self):
+        block = L.build_provenance(PRODUCTION, "kdenlive-mlt")
+        self.assertEqual(block["schema"], L.PROVENANCE_SCHEMA)
+        self.assertEqual({e["id"] for e in block["engines"]}, {"kdenlive", "mlt", "ffmpeg"})
+        self.assertEqual(block["registry"]["sha256"], sha256((SKILL / "LICENSES" / "registry.json").read_bytes()).hexdigest())
+        self.assertEqual(block["summary"], {"assets": 2, "assets_unverified": 1, "engines_unverified": 0,
+                                            "fonts_unverified": 1})
+        self.assertTrue(any("1 of 2 assets" in w for w in L.provenance_warnings(block)))
+        self.assertEqual(len(L.provenance_refusals(block)), 1)
+        self.assertIn("asset music", L.provenance_refusals(block)[0])
+
+    def test_an_engine_whose_licence_is_unverified_is_reported_and_refuses_when_required(self):
+        block = L.build_provenance(PRODUCTION, "premiere-native")
+        self.assertEqual(block["summary"]["engines_unverified"], 0)
+        reg = registry()
+        reg["backends"]["fablecut"]["uses"].append("adobe-photoshop")
+        block = L.build_provenance(PRODUCTION, "fablecut", registry=reg)
+        self.assertEqual(block["summary"]["engines_unverified"], 1)
+        self.assertTrue(any("Adobe Photoshop" in r for r in L.provenance_refusals(block)))
+
+    def test_an_unknown_backend_is_an_unverified_engine_not_a_crash(self):
+        block = L.build_provenance(PRODUCTION, "somewhere-else")
+        self.assertEqual(block["summary"]["engines_unverified"], 1)
+
+    def test_the_command_lists_assets_and_exits_zero(self):
+        d = Path(tempfile.mkdtemp(prefix="fe-lic-prod-"))
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        (d / "p.json").write_text(json.dumps(PRODUCTION))
+        r = subprocess.run([sys.executable, str(SKILL / "scripts" / "licences.py"), "assets", "--production",
+                            str(d / "p.json"), "--backend", "fablecut", "--json"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual({a["id"] for a in json.loads(r.stdout)["assets"]}, {"camera", "music"})
+
+    def test_a_receipt_keeps_the_provenance_block_it_is_given(self):
+        block = L.build_provenance(PRODUCTION, "fablecut")
+        r = br.run([sys.executable, "-c", "pass"], "fablecut", interval=0.05, sample=lambda: {},
+                   tree=lambda pid: None, free_pct=lambda: None, group=lambda pid: [], provenance=block)
+        self.assertEqual(r["provenance"], block)
+        plain = br.run([sys.executable, "-c", "pass"], "fablecut", interval=0.05, sample=lambda: {},
+                       tree=lambda pid: None, free_pct=lambda: None, group=lambda pid: [])
+        self.assertNotIn("provenance", plain)
+
+    def test_the_premiere_adapter_records_provenance_and_an_unreadable_registry_is_said_not_hidden(self):
+        from backends import premiere_native as pn
+        self.assertEqual(pn._provenance(PRODUCTION, "default")["summary"]["assets"], 2)
+        with mock.patch.object(L, "REGISTRY", Path("/nonexistent/registry.json")):
+            got = pn._provenance(PRODUCTION, "default")
+        self.assertIn("error", got)
+        self.assertNotIn("summary", got)
+
+
+class BuildReceipts(unittest.TestCase):
+    """cmd_build / cmd_check end to end with the measured steps replaced: provenance reaches the receipts."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="fe-lic-build-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.src, self.project, self.out = self.tmp / "src", self.tmp / "film", self.tmp / "out"
+        for d in (self.src, self.project, self.out):
+            d.mkdir()
+        (self.src / "source.mov").touch()
+        self.doc = {
+            "width": 640, "height": 360, "rate": {"numerator": 30, "denominator": 1},
+            "tracks": [{"id": "V1", "kind": "video"}, {"id": "V2", "kind": "video"}],
+            "media": [{"id": "camera", "file": "source.mov", "kind": "video", "sha256": sha256(b"").hexdigest()}],
+            "clips": [{"id": "first", "track": "V1", "media": "camera", "start_frame": 0, "duration_frames": 30}]}
+        self.production = self.tmp / "production.json"
+
+    def write(self, provenance=None):
+        doc = copy.deepcopy(self.doc)
+        if provenance:
+            doc["media"][0]["provenance"] = provenance
+        self.production.write_text(json.dumps(doc))
+
+    @staticmethod
+    def measured(cmd, backend, label, folder, outputs=(), gate=None, version=None):
+        path = folder / f"{label}.receipt.json"
+        if label == "stage":
+            Path(cmd[cmd.index("--out") + 1]).write_text(json.dumps(
+                {"ok": True, "artifacts": [str(folder / "timeline.kdenlive")], "media": "original"}))
+        receipt = br.run([sys.executable, "-c", "pass"], backend, label=label, interval=0.05, sample=lambda: {},
+                         tree=lambda pid: None, free_pct=lambda: None, group=lambda pid: [])
+        br.write_atomic(path, receipt)
+        return receipt, path
+
+    def run_cli(self, verb, *extra):
+        melt = self.tmp / "melt"
+        melt.touch()
+        argv = [verb, "--production", str(self.production), "--sources", str(self.src), "--backend", "kdenlive-mlt",
+                "--project", str(self.project), *extra]
+        if verb == "build":
+            argv += ["--artifacts", str(self.out), "--melt", str(melt)]
+        with mock.patch.object(ib, "measured", self.measured), \
+                mock.patch.object(ib, "find_melt", return_value=str(melt)), \
+                mock.patch.object(ib, "melt_versions", return_value=("26.08.3", "7.43.0")), \
+                mock.patch.object(ib, "intent_refusals", return_value=([], [])), \
+                mock.patch.object(sys, "stderr"), mock.patch.object(sys, "stdout"):
+            return ib.main(argv)
+
+    def result(self):
+        return json.loads(sorted(self.out.glob("*/*.result.json"))[-1].read_text())
+
+    def test_a_build_receipt_lists_each_asset_with_source_licence_and_provenance(self):
+        self.write({"class": "original", "source": "the director's camera", "licence": "all rights the director's"})
+        self.assertEqual(self.run_cli("build"), 0)
+        block = self.result()["provenance"]
+        self.assertEqual([(a["id"], a["source"], a["licence"], a["provenance_class"]) for a in block["assets"]],
+                         [("camera", "the director's camera", "all rights the director's", "original")])
+        self.assertEqual({e["id"] for e in block["engines"]}, {"kdenlive", "mlt", "ffmpeg"})
+        stage = json.loads(sorted(self.out.glob("*/stage.receipt.json"))[-1].read_text())
+        self.assertEqual(stage["provenance"], block, "the measured stage receipt carries the same record")
+        self.assertEqual(block["summary"]["assets_unverified"], 0)
+
+    def test_an_asset_with_no_record_is_listed_unverified_and_the_build_still_runs(self):
+        self.write()
+        self.assertEqual(self.run_cli("build"), 0)
+        block = self.result()["provenance"]
+        self.assertEqual(block["assets"][0]["status"], "unverified")
+        self.assertEqual(block["summary"]["assets_unverified"], 1)
+
+    def test_require_provenance_refuses_before_anything_is_written(self):
+        self.write()
+        self.assertEqual(self.run_cli("build", "--require-provenance"), 3)
+        self.assertEqual(list(self.out.iterdir()), [])
+        self.assertFalse((self.project / "editing" / "backend.json").exists(), "not even the backend choice")
+        self.write({"class": "original", "source": "s", "licence": "l"})
+        self.assertEqual(self.run_cli("build", "--require-provenance"), 0)
+
+    def test_check_reports_the_same_and_refuses_the_same_way(self):
+        self.write()
+        self.assertEqual(self.run_cli("check"), 0)
+        self.assertEqual(self.run_cli("check", "--require-provenance"), 3)
+
+    def test_an_unreadable_registry_is_reported_and_refuses_when_required(self):
+        self.write({"class": "original", "source": "s", "licence": "l"})
+        with mock.patch.object(L, "REGISTRY", Path("/nonexistent/registry.json")):
+            self.assertEqual(self.run_cli("build"), 0)
+            self.assertIsNone(self.result()["provenance"])
+            self.assertEqual(self.run_cli("build", "--require-provenance", "--name", "second"), 3)
+
+
+if __name__ == "__main__":
+    unittest.main()

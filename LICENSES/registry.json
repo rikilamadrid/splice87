@@ -1,0 +1,631 @@
+{
+ "schema": "splice87.licences/1",
+ "checked_on": "2026-12-07",
+ "about": "One registry of every third-party engine, tool, data set, font and asset SPLICE 87 can use, with its licence and provenance. `scripts/licences.py check` fails when a backend, a backend dependency or a shipped asset has no entry here. licence_status: verified = the upstream licence file was read (evidence says how); documented = the repository states it and the upstream file was not re-read; unverified = no licence fact is recorded here and none is invented.",
+ "bundled_roots": [
+  "assets",
+  "docs/branding",
+  "references/creative-lab/styles",
+  "tools/independence/fixtures",
+  "tests/fixtures"
+ ],
+ "backends": {
+  "premiere-native": {
+   "uses": [
+    "adobe-premiere-pro",
+    "prmcp",
+    "python",
+    "ffmpeg"
+   ]
+  },
+  "fablecut": {
+   "uses": [
+    "fablecut-app",
+    "node",
+    "google-chrome",
+    "ffmpeg"
+   ]
+  },
+  "kdenlive-mlt": {
+   "uses": [
+    "kdenlive",
+    "mlt",
+    "ffmpeg"
+   ]
+  },
+  "web-render": {
+   "uses": [
+    "node",
+    "playwright-core",
+    "google-chrome",
+    "ffmpeg"
+   ]
+  },
+  "kit-swift": {
+   "uses": [
+    "swift-compiler",
+    "apple-system-frameworks",
+    "natural-earth",
+    "ffmpeg"
+   ]
+  },
+  "ffmpeg-composite": {
+   "uses": [
+    "ffmpeg"
+   ]
+  },
+  "resolve-import": {
+   "uses": [
+    "davinci-resolve"
+   ]
+  }
+ },
+ "entries": [
+  {
+   "id": "adobe-after-effects",
+   "name": "Adobe After Effects",
+   "kind": "application",
+   "distribution": "not-bundled",
+   "use": "optional compositing and motion (adobe_ae*.py)",
+   "licence": "unverified",
+   "licence_status": "unverified",
+   "note": "Driven only when the director has it installed; the repository records no licence statement for it (the Premiere manifest states commercial software licensed by the director). Nothing of it is bundled.",
+   "evidence": [
+    "scripts/adobe_ae.py (uses the installed application)"
+   ],
+   "source": null,
+   "provenance": "user-installed application"
+  },
+  {
+   "id": "adobe-media-encoder",
+   "name": "Adobe Media Encoder",
+   "kind": "application",
+   "distribution": "not-bundled",
+   "use": "optional delivery candidates (adobe_ame.py, assets/adobe/ame-uxp panel)",
+   "licence": "unverified",
+   "licence_status": "unverified",
+   "note": "As After Effects: no licence statement is recorded in the repository; nothing is bundled.",
+   "evidence": [
+    "scripts/adobe_ame.py (uses the installed application)"
+   ],
+   "source": null,
+   "provenance": "user-installed application"
+  },
+  {
+   "id": "adobe-photoshop",
+   "name": "Adobe Photoshop",
+   "kind": "application",
+   "distribution": "not-bundled",
+   "use": "optional covers and collages (adobe_ps*.py)",
+   "licence": "unverified",
+   "licence_status": "unverified",
+   "note": "As After Effects: no licence statement is recorded in the repository; nothing is bundled.",
+   "evidence": [
+    "scripts/adobe_ps.py (uses the installed application)"
+   ],
+   "source": null,
+   "provenance": "user-installed application"
+  },
+  {
+   "id": "adobe-premiere-pro",
+   "name": "Adobe Premiere Pro",
+   "kind": "application",
+   "distribution": "not-bundled",
+   "use": "the native editing backend (premiere-native)",
+   "licence": "Adobe commercial software licensed by the director; not bundled",
+   "licence_status": "documented",
+   "evidence": [
+    "references/backends/premiere-native.json licence_notes"
+   ],
+   "source": null,
+   "provenance": "user-installed commercial application",
+   "dependency_names": [
+    "Adobe Premiere Pro"
+   ]
+  },
+  {
+   "id": "apple-system-frameworks",
+   "name": "Apple system frameworks (Vision, Photos/PhotoKit, AVFoundation, SoundAnalysis, CoreGraphics, CoreText, ImageIO, Accelerate, CryptoKit)",
+   "kind": "library",
+   "distribution": "not-bundled",
+   "use": "on-device image, sound and photo-library analysis from the Swift helpers",
+   "licence": "unverified",
+   "licence_status": "unverified",
+   "note": "System frameworks of macOS used through the installed SDK; the licence terms are not recorded in the repository. Nothing is bundled and no Apple model or data file is shipped.",
+   "evidence": [
+    "scripts/*.swift imports"
+   ],
+   "source": null,
+   "provenance": "macOS"
+  },
+  {
+   "id": "benchmark-commons-photos",
+   "name": "Benchmark 001 photographs (Wikimedia Commons)",
+   "kind": "media",
+   "distribution": "downloaded-on-demand",
+   "use": "the independence benchmark only (tools/independence/benchmark), fetched with a pinned SHA-256",
+   "licence": "CC0-1.0",
+   "licence_status": "documented",
+   "evidence": [
+    "tools/independence/benchmark/build_sources.py re-checks the licence on each Commons file page at fetch time and refuses a non-CC0 file",
+    "tools/independence/benchmark/sources.lock.json pins the files by SHA-256"
+   ],
+   "source": "https://commons.wikimedia.org",
+   "provenance": "fetched on demand, never committed"
+  },
+  {
+   "id": "davinci-resolve",
+   "name": "DaVinci Resolve",
+   "kind": "application",
+   "distribution": "not-bundled",
+   "use": "manual FCPXML import target only (never driven)",
+   "licence": "Blackmagic Design freeware / paid Studio, not bundled",
+   "licence_status": "documented",
+   "evidence": [
+    "references/backends/resolve-import.json licence_notes"
+   ],
+   "source": null,
+   "provenance": "user-installed application",
+   "dependency_names": [
+    "DaVinci Resolve"
+   ]
+  },
+  {
+   "id": "director-media",
+   "name": "The director's footage, photographs, music and other source media",
+   "kind": "user-media",
+   "distribution": "user-supplied",
+   "use": "the material of each production",
+   "licence": "per asset, recorded in the production",
+   "licence_status": "documented",
+   "evidence": [
+    "references/sound-and-music.md: a licence record per track in editing/decisions.md",
+    "references/production.schema.json media.provenance"
+   ],
+   "source": null,
+   "provenance": "supplied by the director; each production asset carries source, licence and provenance in its build receipt (scripts/licences.py)"
+  },
+  {
+   "id": "fablecut-app",
+   "name": "FableCut",
+   "kind": "engine",
+   "distribution": "user-supplied checkout",
+   "use": "the fablecut backend (project.json, headless export)",
+   "licence": "MIT",
+   "spdx": "MIT",
+   "licence_status": "verified",
+   "evidence": [
+    "GitHub licence API for ronak-create/FableCut: MIT (read 2026-12-07)",
+    "references/backends/fablecut.json (1.23.1 tested)"
+   ],
+   "source": "https://github.com/ronak-create/FableCut",
+   "provenance": "the director clones the source and sets SPLICE87_FABLECUT_DIR; nothing is vendored",
+   "dependency_names": [
+    "FableCut checkout"
+   ]
+  },
+  {
+   "id": "ffmpeg",
+   "name": "FFmpeg and ffprobe",
+   "kind": "tool",
+   "distribution": "not-bundled",
+   "use": "every render, probe, proxy and QA step; the ffmpeg-composite backend",
+   "licence": "LGPL-2.1-or-later; GPL-2.0-or-later when built with --enable-gpl",
+   "spdx": "LGPL-2.1-or-later",
+   "licence_status": "verified",
+   "evidence": [
+    "GitHub licence API for FFmpeg/FFmpeg: NOASSERTION; LICENSE.md read: LGPL v2.1+, GPL v2+ for optional parts (read 2026-12-07)",
+    "references/backends/ffmpeg-composite.json"
+   ],
+   "source": "https://ffmpeg.org",
+   "provenance": "the director's own install (the licence depends on that build); run as separate programs",
+   "dependency_names": [
+    "ffmpeg",
+    "ffprobe"
+   ]
+  },
+  {
+   "id": "font-barlow",
+   "name": "Barlow and Barlow Condensed",
+   "kind": "font",
+   "distribution": "bundled",
+   "use": "SPLICE 87 branding and the Studio catalogue",
+   "licence": "SIL Open Font License 1.1",
+   "spdx": "OFL-1.1",
+   "licence_status": "verified",
+   "evidence": [
+    "GitHub licence API for jpt/barlow: OFL-1.1 (read 2026-12-07)",
+    "docs/branding/fonts/barlow/OFL.txt (copied licence and copyright)"
+   ],
+   "source": "https://github.com/jpt/barlow",
+   "provenance": "unmodified files from the google/fonts repository (docs/branding/README.md)",
+   "covers": [
+    "docs/branding/fonts/barlow/**"
+   ],
+   "licence_files": [
+    "docs/branding/fonts/barlow/OFL.txt"
+   ],
+   "families": [
+    "Barlow",
+    "Barlow Condensed"
+   ],
+   "attribution": "Copyright 2017 The Barlow Project Authors"
+  },
+  {
+   "id": "font-ibm-plex-mono",
+   "name": "IBM Plex Mono",
+   "kind": "font",
+   "distribution": "bundled",
+   "use": "SPLICE 87 branding and the Studio catalogue",
+   "licence": "SIL Open Font License 1.1",
+   "spdx": "OFL-1.1",
+   "licence_status": "verified",
+   "evidence": [
+    "GitHub licence API for IBM/plex: OFL-1.1 (read 2026-12-07)",
+    "docs/branding/fonts/ibm-plex-mono/OFL.txt (copied licence and copyright)"
+   ],
+   "source": "https://github.com/IBM/plex",
+   "provenance": "unmodified files from the google/fonts repository (docs/branding/README.md)",
+   "covers": [
+    "docs/branding/fonts/ibm-plex-mono/**"
+   ],
+   "licence_files": [
+    "docs/branding/fonts/ibm-plex-mono/OFL.txt"
+   ],
+   "families": [
+    "IBM Plex Mono"
+   ],
+   "attribution": "Copyright 2017 IBM Corp. with Reserved Font Name Plex"
+  },
+  {
+   "id": "google-chrome",
+   "name": "Google Chrome",
+   "kind": "application",
+   "distribution": "not-bundled",
+   "use": "headless export for FableCut and web_render",
+   "licence": "proprietary freeware, user-installed",
+   "licence_status": "documented",
+   "evidence": [
+    "references/backends/fablecut.json",
+    "references/backends/web-render.json"
+   ],
+   "source": null,
+   "provenance": "the system Chrome; no browser is downloaded or redistributed",
+   "dependency_names": [
+    "Google Chrome"
+   ]
+  },
+  {
+   "id": "kdenlive",
+   "name": "Kdenlive",
+   "kind": "application",
+   "distribution": "not-bundled",
+   "use": "the kdenlive-mlt backend (project files; bundled melt)",
+   "licence": "GPL-3.0",
+   "spdx": "GPL-3.0",
+   "licence_status": "verified",
+   "evidence": [
+    "GitHub licence API for KDE/kdenlive: GPL-3.0 (COPYING) (read 2026-12-07)"
+   ],
+   "source": "https://github.com/KDE/kdenlive",
+   "provenance": "the director installs the official application; SPLICE 87 only writes project files and runs the bundled melt as a separate program",
+   "dependency_names": [
+    "Kdenlive"
+   ]
+  },
+  {
+   "id": "lemo-opuscar-styles",
+   "name": "Style records adapted from Lemo-Opuscar (LemoLab)",
+   "kind": "style",
+   "distribution": "bundled",
+   "use": "Creative Lab style records (references/creative-lab/styles)",
+   "licence": "MIT",
+   "spdx": "MIT",
+   "licence_status": "documented",
+   "evidence": [
+    "LICENSES/THIRD-PARTY.md (commit 8814b84, last all-MIT version; copyright line and licence text kept)",
+    "references/creative-lab/upstream-lemo-opuscar.md"
+   ],
+   "source": "https://github.com/lemomo-ai/lemo-opuscar",
+   "provenance": "condensed and adapted from the upstream style guides at commit 8814b84",
+   "covers": [
+    "references/creative-lab/styles/archive-light-table.json",
+    "references/creative-lab/styles/art-deco.json",
+    "references/creative-lab/styles/ascii-crt.json",
+    "references/creative-lab/styles/kino-montage.json",
+    "references/creative-lab/styles/newsreel.json",
+    "references/creative-lab/styles/paper-popup.json",
+    "references/creative-lab/styles/pixel-rpg.json",
+    "references/creative-lab/styles/risograph.json",
+    "references/creative-lab/styles/silkscreen-poster.json",
+    "references/creative-lab/styles/spy-titles.json",
+    "references/creative-lab/styles/swiss-motion.json"
+   ],
+   "notice": "LICENSES/THIRD-PARTY.md",
+   "notice_contains": "Lemo-Opuscar",
+   "attribution": "Copyright (c) 2026 LemoLab, MIT"
+  },
+  {
+   "id": "local-vlm-server",
+   "name": "Local vision-language model server and model",
+   "kind": "tool",
+   "distribution": "user-supplied",
+   "use": "optional scene and attribute description (vlm_client.py)",
+   "licence": "unverified",
+   "licence_status": "unverified",
+   "note": "A llama.cpp server and a vision model chosen and kept by the director in the data home; neither is bundled and their licences are not recorded in the repository.",
+   "evidence": [
+    "scripts/vlm_client.py"
+   ],
+   "source": null,
+   "provenance": "user-supplied"
+  },
+  {
+   "id": "mlt",
+   "name": "MLT Multimedia Framework (melt)",
+   "kind": "engine",
+   "distribution": "not-bundled",
+   "use": "headless render of a generated .kdenlive project",
+   "licence": "LGPL-2.1",
+   "spdx": "LGPL-2.1",
+   "licence_status": "verified",
+   "evidence": [
+    "GitHub licence API for mltframework/mlt: LGPL-2.1 (COPYING) (read 2026-12-07)"
+   ],
+   "note": "The repository licence is read; whether the build inside a given Kdenlive adds GPL modules was not checked. melt runs as a separate program, nothing is linked.",
+   "source": "https://github.com/mltframework/mlt",
+   "provenance": "the melt shipped inside the director's Kdenlive installation",
+   "dependency_names": [
+    "melt"
+   ]
+  },
+  {
+   "id": "natural-earth",
+   "name": "Natural Earth map data",
+   "kind": "data",
+   "distribution": "downloaded-on-demand",
+   "use": "maps, borders, relief and place coordinates (geodata.py)",
+   "licence": "public domain",
+   "licence_status": "verified",
+   "evidence": [
+    "upstream LICENSE.md of nvkelso/natural-earth-vector read via the GitHub contents API: 'Everything here is public domain' (read 2026-12-07)",
+    "scripts/geodata.py pins each download by SHA-256 and records the attribution"
+   ],
+   "source": "https://www.naturalearthdata.com/about/terms-of-use/",
+   "provenance": "downloaded from the tagged natural-earth-vector release and naciscdn, SHA-256 pinned in geodata.py; never bundled",
+   "attribution": "Made with Natural Earth (naturalearthdata.com), public domain."
+  },
+  {
+   "id": "node",
+   "name": "Node.js",
+   "kind": "tool",
+   "distribution": "not-bundled",
+   "use": "the fablecut server and web_render",
+   "licence": "MIT",
+   "spdx": "MIT",
+   "licence_status": "verified",
+   "evidence": [
+    "GitHub licence API for nodejs/node: NOASSERTION; LICENSE read: MIT for Node.js itself, third-party notices follow (read 2026-12-07)"
+   ],
+   "source": "https://nodejs.org",
+   "provenance": "the director's own install",
+   "dependency_names": [
+    "node"
+   ]
+  },
+  {
+   "id": "openstreetmap-data",
+   "name": "OpenStreetMap-derived data",
+   "kind": "data",
+   "distribution": "not-bundled",
+   "use": "only if a map layer is derived from OSM; none is bundled or fetched by default",
+   "licence": "unverified",
+   "licence_status": "unverified",
+   "note": "references/backends/kit-swift.json says OSM-derived data needs burned-in attribution; the licence itself is not recorded in the repository.",
+   "evidence": [
+    "references/backends/kit-swift.json licence_notes"
+   ],
+   "source": null,
+   "provenance": "none by default"
+  },
+  {
+   "id": "osxphotos",
+   "name": "osxphotos",
+   "kind": "library",
+   "distribution": "not-bundled",
+   "use": "optional Apple Photos import (photos_import.py)",
+   "licence": "MIT",
+   "spdx": "MIT",
+   "licence_status": "verified",
+   "evidence": [
+    "GitHub licence API for RhetTbull/osxphotos: MIT (read 2026-12-07)"
+   ],
+   "source": "https://github.com/RhetTbull/osxphotos",
+   "provenance": "optional, installed by the director"
+  },
+  {
+   "id": "playwright-core",
+   "name": "playwright-core",
+   "kind": "library",
+   "distribution": "downloaded-on-demand",
+   "use": "web_render browser control",
+   "licence": "Apache-2.0",
+   "spdx": "Apache-2.0",
+   "licence_status": "verified",
+   "evidence": [
+    "GitHub licence API for microsoft/playwright: Apache-2.0 (read 2026-12-07)",
+    "references/backends/web-render.json"
+   ],
+   "source": "https://github.com/microsoft/playwright",
+   "provenance": "installed on demand, not redistributed",
+   "dependency_names": [
+    "playwright-core"
+   ]
+  },
+  {
+   "id": "prmcp",
+   "name": "prmcp (Premiere connector MCP server)",
+   "kind": "tool",
+   "distribution": "not-bundled",
+   "use": "the Premiere connector (session.py connector, premiere_client.py)",
+   "licence": "MIT",
+   "spdx": "MIT",
+   "licence_status": "verified",
+   "evidence": [
+    "GitHub licence API for zahediamrei/prmcp: MIT (read 2026-12-07)",
+    "README.md names it as MIT, a separate project"
+   ],
+   "source": "https://github.com/zahediamrei/prmcp",
+   "provenance": "separate project installed by the director"
+  },
+  {
+   "id": "python",
+   "name": "Python 3.11+",
+   "kind": "tool",
+   "distribution": "not-bundled",
+   "use": "every script",
+   "licence": "PSF",
+   "licence_status": "documented",
+   "evidence": [
+    "references/backends/premiere-native.json"
+   ],
+   "source": null,
+   "provenance": "the director's own install",
+   "dependency_names": [
+    "python3 (3.11+)"
+   ]
+  },
+  {
+   "id": "sfx-synth-output",
+   "name": "Procedurally generated sound effects",
+   "kind": "generated",
+   "distribution": "generated",
+   "use": "tactile SFX for graphics (sfx_synth.py)",
+   "licence": "original, generated by SPLICE 87",
+   "licence_status": "documented",
+   "evidence": [
+    "scripts/sfx_synth.py LICENCE constant",
+    "references/sfx-vocabulary.md"
+   ],
+   "source": null,
+   "provenance": "synthesised from seeded parameters; no samples"
+  },
+  {
+   "id": "splice87-original",
+   "name": "SPLICE 87 original artwork, templates, panels, fixtures and style records",
+   "kind": "original",
+   "distribution": "bundled",
+   "use": "everything else shipped as an asset",
+   "licence": "MIT (the repository licence)",
+   "spdx": "MIT",
+   "licence_status": "documented",
+   "evidence": [
+    "LICENSE",
+    "docs/branding/README.md: the artwork is part of the repository and MIT licensed with it",
+    "docs/adobe-validation.md: the previews are synthetic layout studies",
+    "LICENSES/THIRD-PARTY.md: map-explainer, double-exposure and vintage-collage are original writing"
+   ],
+   "source": null,
+   "provenance": "written in this repository; synthetic content only",
+   "covers": [
+    "assets/**",
+    "docs/branding/**",
+    "tools/independence/fixtures/**",
+    "tests/fixtures/**",
+    "references/creative-lab/styles/**"
+   ],
+   "exclude": [
+    "docs/branding/fonts/**",
+    "references/creative-lab/styles/archive-light-table.json",
+    "references/creative-lab/styles/art-deco.json",
+    "references/creative-lab/styles/ascii-crt.json",
+    "references/creative-lab/styles/kino-montage.json",
+    "references/creative-lab/styles/newsreel.json",
+    "references/creative-lab/styles/paper-popup.json",
+    "references/creative-lab/styles/pixel-rpg.json",
+    "references/creative-lab/styles/risograph.json",
+    "references/creative-lab/styles/silkscreen-poster.json",
+    "references/creative-lab/styles/spy-titles.json",
+    "references/creative-lab/styles/swiss-motion.json"
+   ]
+  },
+  {
+   "id": "swift-compiler",
+   "name": "Swift toolchain (swiftc, Xcode command line tools)",
+   "kind": "tool",
+   "distribution": "not-bundled",
+   "use": "the Swift helpers (motion_render, photos_kit, vision tools) and the kit-swift backend",
+   "licence": "Apache-2.0 (the Swift compiler, as the manifest records it)",
+   "licence_status": "documented",
+   "note": "The Xcode command line tools as distributed also carry Apple's own terms: not recorded in the repository.",
+   "evidence": [
+    "references/backends/kit-swift.json"
+   ],
+   "source": null,
+   "provenance": "the director's macOS developer tools",
+   "dependency_names": [
+    "swiftc"
+   ]
+  },
+  {
+   "id": "system-fonts",
+   "name": "Fonts installed on the machine",
+   "kind": "font",
+   "distribution": "not-bundled",
+   "use": "title fonts a production names by family",
+   "licence": "unverified",
+   "licence_status": "unverified",
+   "note": "Titles name a family and the renderer uses what is installed (independent_build.py warns when one is missing); the licence of each installed font is the director's and is not recorded here.",
+   "evidence": [
+    "scripts/independent_build.py font_installed"
+   ],
+   "source": null,
+   "provenance": "the director's system"
+  },
+  {
+   "id": "whisper-cpp",
+   "name": "whisper.cpp (whisper-cli)",
+   "kind": "tool",
+   "distribution": "not-bundled",
+   "use": "optional local transcription (whisper_local.py)",
+   "licence": "MIT",
+   "spdx": "MIT",
+   "licence_status": "verified",
+   "evidence": [
+    "GitHub licence API for ggml-org/whisper.cpp: MIT (read 2026-12-07)"
+   ],
+   "source": "https://github.com/ggml-org/whisper.cpp",
+   "provenance": "optional, installed by the director"
+  },
+  {
+   "id": "whisper-models",
+   "name": "Whisper and VAD model files (ggml)",
+   "kind": "data",
+   "distribution": "user-supplied",
+   "use": "the transcription and voice-activity models kept in the data home",
+   "licence": "unverified",
+   "licence_status": "unverified",
+   "note": "Models are downloaded by the director (whisper_local.py); their licences are not recorded in the repository and none is bundled.",
+   "evidence": [
+    "scripts/whisper_local.py"
+   ],
+   "source": null,
+   "provenance": "downloaded by the director"
+  },
+  {
+   "id": "yt-dlp",
+   "name": "yt-dlp",
+   "kind": "tool",
+   "distribution": "not-bundled",
+   "use": "optional authorised acquisition of the director's own published films (yt_acquire.py)",
+   "licence": "Unlicense",
+   "spdx": "Unlicense",
+   "licence_status": "verified",
+   "evidence": [
+    "GitHub licence API for yt-dlp/yt-dlp: Unlicense (read 2026-12-07)"
+   ],
+   "source": "https://github.com/yt-dlp/yt-dlp",
+   "provenance": "optional, installed by the director"
+  }
+ ]
+}

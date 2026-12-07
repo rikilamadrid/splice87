@@ -35,6 +35,9 @@ Status: every receipt carries "status", one word of the single vocabulary (backe
 "status_basis". A caller states what its evidence supports (--status); without one the receipt says "researched"
 (nothing asserted), and a command that did not run or exited non-zero is capped at "implemented". Receipts written
 before this field load through backends.status_of at the lowest status, never upgraded.
+Provenance: a caller may pass "provenance" (licences.build_provenance): the engines used with their licences and
+every media asset the build used with its source, licence and provenance class, recorded verbatim, `unverified`
+where the production did not say.
 
 The default gate watches renderer jobs and the owned FableCut export wrapper. Idle editors and application
 connectors do not establish renderer activity. Conflict entries contain PID, UID, group, start time and role.
@@ -369,9 +372,10 @@ class _Signals:
 def run(cmd, backend, label=None, watch=(), apps=(), journals=(), interval=0.5, sample=None, tree=tree_stats,
         gate=None, gate_sampler=None, sleep=time.sleep, version=None, deps=None, probes=(), probe_timeout=10.0,
         reported=None, events_file=None, outputs=(), free_pct=host_free_pct, poll=0.05, group=process_group,
-        status=None):
+        status=None, provenance=None):
     """Run cmd and return the receipt. gate: None or {min_free_pct, timeout_s, poll_s, processes}.
-    status: the status word the caller's evidence supports (backends.TECHNICAL_STATUS); None asserts nothing."""
+    status: the status word the caller's evidence supports (backends.TECHNICAL_STATUS); None asserts nothing.
+    provenance: the licence and provenance block of the build (licences.build_provenance), kept as given."""
     if status is not None:
         backends.check_status(status)
     sample = sample or (lambda: host_memory.sample_host(tuple(apps) or host_memory.DEFAULT_APPS))
@@ -405,6 +409,8 @@ def run(cmd, backend, label=None, watch=(), apps=(), journals=(), interval=0.5, 
     if not rec.get("ran") or rec.get("exit_code") != 0:
         word, basis = backends.cap(word, backends.FAILED_CEILING), basis + "; capped: the command did not succeed"
     backends.stamp(rec, word, basis)
+    if provenance is not None:
+        rec["provenance"] = provenance
     return rec
 
 

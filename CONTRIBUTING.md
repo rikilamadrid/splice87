@@ -16,6 +16,7 @@ Thanks for helping. The most useful contributions come from real editing: someth
 
 - Keep the director in charge: the skill proposes and explains, the user decides.
 - No capability claims without verification. Unverified means unverified, in the docs and in the matrix.
+- A new backend, bundled asset (font, image, sound, data) or third-party tool needs its entry in `LICENSES/registry.json` in the same change; `python3 tests/test_licences.py` fails without it. Record `unverified` rather than guessing a licence.
 - Scripts use the Python standard library (3.11+), ffmpeg/ffprobe, or Swift on macOS. Ask in an issue before proposing a new dependency.
 - Never commit media, project files, frames, transcripts, personal names or machine paths. The publication scan in `tests/test_skill.py` and gitleaks in CI catch the obvious cases; you are responsible for the rest.
 - Keep `SKILL.md` short. Detail belongs in `references/` (for the agent) or `docs/` (for people).

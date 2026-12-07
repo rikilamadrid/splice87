@@ -7,6 +7,7 @@ import unicodedata
 from pathlib import Path
 
 import build_receipt
+import licences
 import native_build as nb
 import production_model as pm
 import backends
@@ -25,6 +26,15 @@ AUDIO = {"gain_db", "fade_in", "fade_out", "fade_in_frames", "fade_out_frames"}
 def capabilities():
     manifest = SCRIPTS.parent / "references" / "backends" / f"{BACKEND_ID}.json"
     return backends.normalize_capabilities(json.loads(manifest.read_text()))
+
+
+def _provenance(production, variant):
+    """Source, licence and provenance of every asset the build uses; a registry that cannot be read is recorded
+    as such, never papered over."""
+    try:
+        return licences.build_provenance(production, BACKEND_ID, variant)
+    except (licences.RegistryError, pm.ProductionError, OSError) as e:
+        return {"schema": licences.PROVENANCE_SCHEMA, "error": str(e), "backend": BACKEND_ID, "variant": variant}
 
 
 def _status(word):
@@ -216,6 +226,7 @@ def build(production, *, sources, project, expect_project, name, artifacts, vari
     compiled = compile_plan(production, sources, variant)
     if isinstance(compiled, Unsupported):
         return compiled
+    provenance = _provenance(production, variant)
     folder = Path(tempfile.mkdtemp(prefix="premiere-", dir=artifacts))
     plan_path, report_path, receipt_path = (folder / filename for filename in ("plan.json", "native.json", "receipt.json"))
     plan_path.write_text(json.dumps(compiled, indent=2) + "\n")
@@ -230,15 +241,16 @@ def build(production, *, sources, project, expect_project, name, artifacts, vari
                                 apps=["Adobe Premiere Pro"], outputs=[str(report_path)],
                                 journals=[str(nb.journal_path(project, name))],
                                 events_file=str(report_path.with_suffix(".events.json")),
-                                status=build_status(evidence, True))
+                                status=build_status(evidence, True), provenance=provenance)
     build_receipt.write_atomic(receipt_path, receipt)
     if receipt.get("exit_code") != 0 or not report_path.is_file():
         return {"ok": False, "exit": receipt.get("exit_code"), "artifacts": [str(folder)], "readback": None,
-                **_status(build_status(evidence, False))}
+                "provenance": provenance, **_status(build_status(evidence, False))}
     actual = json.loads(report_path.read_text()) | {"variant": variant}
     readback = verify(production, actual)
     artifacts = [str(plan_path), str(report_path), str(receipt_path)]
     if actual.get("saved") and (save := actual.get("last_verified_save") or {}).get("path"):
         artifacts.append(save["path"])
     ok = readback["ok"] and actual.get("saved") is True
-    return {"ok": ok, "artifacts": artifacts, "readback": readback, **_status(build_status(evidence, ok))}
+    return {"ok": ok, "artifacts": artifacts, "readback": readback, "provenance": provenance,
+            **_status(build_status(evidence, ok))}

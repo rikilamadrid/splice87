@@ -1,6 +1,6 @@
 # Third-party notices
 
-SPLICE 87 is MIT-licensed (see `LICENSE`). Material adapted from other projects keeps its notice here.
+SPLICE 87 is MIT-licensed (see `LICENSE`). Material adapted from other projects keeps its notice here. `LICENSES/registry.json` is the machine-readable record of every third-party engine, tool, data set, font and asset the skill can use, with how well each licence is known (`scripts/licences.py check`).
 
 ## Lemo-Opuscar (LemoLab)
 

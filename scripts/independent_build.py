@@ -61,6 +61,7 @@ import source_conform  # noqa: E402
 import backend_plan  # noqa: E402
 from backend_plan import PlanError, read_choice  # noqa: E402
 import backends  # noqa: E402
+import licences  # noqa: E402
 from backends import Unsupported  # noqa: E402
 
 BACKENDS = ("fablecut", "kdenlive-mlt")
@@ -247,10 +248,23 @@ def measured(cmd, backend, label, folder, outputs=(), gate=None, version=None):
     return receipt, path
 
 
-def restamp(receipt, path, status, basis):
-    """Raise or lower a measured step's status once its output has been checked (the check runs after the step)."""
+def restamp(receipt, path, status, basis, **extra):
+    """Raise or lower a measured step's status once its output has been checked (the check runs after the step),
+    and attach the record the check produced (for example the provenance block)."""
     backends.stamp(receipt, status, basis)
+    receipt.update(extra)
     build_receipt.write_atomic(path, receipt)
+
+
+def provenance_of(production, backend, variant):
+    """(block or None, warnings, refusals): the licence and provenance record of what this build would use. A
+    registry that cannot be read leaves the block out and says so, and refuses when provenance is required."""
+    try:
+        block = licences.build_provenance(production, backend, variant)
+    except (licences.RegistryError, pm.ProductionError, OSError) as e:
+        return None, [f"licence registry unreadable ({e}): the build receipt carries no provenance"], \
+            [f"licence registry unreadable ({e})"]
+    return block, licences.provenance_warnings(block), licences.provenance_refusals(block)
 
 
 # ------------------------------------------------------------------ steps run as their own measured processes
@@ -379,7 +393,13 @@ def cmd_check(a):
         refused, cautions = intent_refusals(a.production, a.project, a.sources)
         report["refused"] += refused
         report["warnings"] += cautions
-        report["ok"] = report["ok"] and not refused
+        block, p_warn, p_refuse = provenance_of(production, backend, a.variant)
+        report["warnings"] += p_warn
+        report["provenance"] = block and block["summary"]
+        if getattr(a, "require_provenance", False):
+            report["refused"] += [{"key": None, "reason": f"provenance required: {r}", "alternatives": []}
+                                  for r in p_refuse]
+        report["ok"] = report["ok"] and not refused and not (getattr(a, "require_provenance", False) and p_refuse)
         if report["ok"] and a.sources and a.conform == "auto":
             analysis = conform_plan(production, a.sources, a.variant, load_spec(a.conform_spec))
             report["conform"] = conform_summary(analysis)
@@ -418,7 +438,12 @@ def cmd_build(a):
         refused, cautions = intent_refusals(a.production, a.project, a.sources)
         report["refused"] += refused
         report["warnings"] += cautions
-        report["ok"] = report["ok"] and not refused
+        provenance, p_warn, p_refuse = provenance_of(production, backend, a.variant)
+        report["warnings"] += p_warn
+        if getattr(a, "require_provenance", False):
+            report["refused"] += [{"key": None, "reason": f"provenance required: {r}", "alternatives": []}
+                                  for r in p_refuse]
+        report["ok"] = report["ok"] and not refused and not (getattr(a, "require_provenance", False) and p_refuse)
     except pm.ProductionError as e:
         print(f"the production is not valid: {e}", file=sys.stderr)
         return 3
@@ -525,7 +550,11 @@ def cmd_build(a):
         conform["evidence"] = str(evidence_path)
     stage_receipt, stage_receipt_path = measured(cmd, backend, "stage", folder, version=version)
     if stage_receipt.get("exit_code") == 0:        # the stage wrote and read back its project: the staging word
-        restamp(stage_receipt, stage_receipt_path, *run_status("synthetic-tested", backend))
+        restamp(stage_receipt, stage_receipt_path, *run_status("synthetic-tested", backend),
+                **({"provenance": provenance} if provenance else {}))
+    elif provenance:
+        stage_receipt["provenance"] = provenance
+        build_receipt.write_atomic(stage_receipt_path, stage_receipt)
     stage = json.loads(stage_out.read_text()) if stage_out.is_file() else backends.stamp(
         {"ok": False, "reason": "stage wrote nothing"}, backends.FAILED_CEILING, "run-evidence")
     record = {"schema": "splice87.independent-build/1", "backend": backend, "variant": a.variant, "name": name,
@@ -534,7 +563,7 @@ def cmd_build(a):
               "production_sha256": hashlib.sha256(Path(a.production).read_bytes()).hexdigest(),
               "conform": conform,
               "outcome": "synthetic-tested" if stage.get("ok") else "failed", "render": None,
-              "backend_choice": choice}
+              "backend_choice": choice, "provenance": provenance}
     if stage.get("ok") and a.render:
         output = folder / (f"{name}.unmastered.mp4" if a.master else f"{name}.mp4")
         if backend == "fablecut":
@@ -752,6 +781,9 @@ def main(argv=None):
         p.add_argument("--conform", choices=("auto", "off"), default="auto",
                        help="source conform (exact picture boundaries from the decoded stream); off is recorded")
         p.add_argument("--conform-spec", help="JSON: per clip confirmed shot, cross-shot reason, between-frames choice")
+        p.add_argument("--require-provenance", action="store_true",
+                       help="refuse when an asset has no recorded source, licence and provenance class, or an engine's "
+                            "licence is unverified (default: warn, and list them in the build receipt)")
         p.set_defaults(f=cmd_check if name == "check" else cmd_build)
     sub.choices["check"].add_argument("--json", action="store_true")
     b = sub.choices["build"]

@@ -92,6 +92,38 @@ What the evidence supports today (details in each manifest):
 - **resolve-import**: researched only. Free-edition scripting has been unavailable since Resolve 21.1, so it is a
   manual import target: a person imports the FCP7 XML by hand. It is never driven and cannot be selected.
 
+## Licences and provenance (`LICENSES/registry.json`, `scripts/licences.py`)
+
+One machine-readable registry records every third-party engine, tool, data set, font and asset the skill can use:
+licence, how well that licence is known (`licence_status`), where it came from, how it is distributed and what the
+claim rests on (`evidence`). SPLICE 87 bundles no engine and no third-party media; the only bundled third-party files
+are the two OFL font families under `docs/branding/fonts/` and the style records adapted from Lemo-Opuscar.
+
+| `licence_status` | Meaning |
+|---|---|
+| `verified` | the upstream licence file was read; `evidence` says how and when |
+| `documented` | the repository states it (a manifest, a notice file, a script constant); the upstream file was not re-read |
+| `unverified` | no licence fact is recorded and none is invented; the entry says what is and is not known |
+
+```sh
+python3 scripts/licences.py check        # exit 1 when a backend, a backend dependency or a shipped asset has no entry
+python3 scripts/licences.py unverified   # the gaps, in plain words
+python3 scripts/licences.py assets --production EDIT.json [--backend ID]   # what a build would record
+```
+
+`check` fails when: a backend manifest has no entry for what it uses, or one of its `dependencies` is not covered; a
+file under `bundled_roots` (or any font, image, audio or video file anywhere) is covered by no entry, or by two; an
+`unverified` entry states a licence instead of saying so; a bundled font lacks its licence file. Adding a backend or a
+bundled asset therefore means adding its entry in the same change.
+
+Per production, a build receipt carries a `provenance` block (`splice87.provenance/1`): the engines used with their
+registry licences, every media asset the built scope uses with `source`, `licence` and `provenance_class` exactly as the
+production's own `media[].provenance` recorded them (`unverified` and the missing keys listed when it did not say),
+the title fonts (bundled or system), and the registry digest. `independent_build.py build` writes it into the result
+record and the stage receipt; the Premiere adapter writes it into its build result and receipt. A build warns about
+unverified assets; `--require-provenance` refuses before anything is written (and before a first-build backend choice
+is recorded). Only the director can supply an asset's licence: the skill never fills one in.
+
 ## Discovery and planning (`scripts/backend_plan.py`)
 
 ```sh
