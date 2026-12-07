@@ -17,10 +17,15 @@ THE RULES
   production's, a review record bound to the current master's SHA-256, a delivery package `delivery.py check` accepts,
   an archive re-hashed against its manifest. Nothing is inferred from a later phase, from a file merely existing, or
   from an earlier "done": change the production and the build, review and everything after it are open again.
-* The ledger records the evidence a phase was accepted on (its own file under .film-editor/handoff/evidence/) and the
-  session ledger refuses a completion whose evidence is missing, empty or older than the phase.
-* Modes set the approval points only. Autopilot runs to the final film, Director also stops at the creative direction
-  and the rough cut, Expert at every point in `splice.APPROVALS`. An approval is the director's recorded word
+* Every phase is a task in the session ledger whose criteria are the phase's real output (the catalogue, the paper edit,
+  the master, the review record, the QA record, the delivery package, the archive record: `ledger_output`), so the
+  session ledger refuses a completion whose output is missing, empty or older than the phase; an output that predates
+  the phase is accepted only as an explicit, recorded reuse. The hand-off's own record of what a phase was accepted on is
+  under .film-editor/handoff/evidence/ (for the director; it is the ledger criterion only for the preflight).
+* Modes set the approval points only. Autopilot has one approval point, the final film, but still stops where a person
+  or an agent must act (the independent review, the director's decision on the master, the delivery package, the
+  archive folder); Director also stops at the creative direction and the rough cut, Expert at every point in
+  `splice.APPROVALS`. An approval is the director's recorded word
   (`splice.py approve POINT --by NAME --basis "..."`), bound to the exact artifact it covers: it is stale the moment that
   artifact changes. The safety, factual-integrity and QA gates are the existing scripts' and apply in every mode.
 * Creative work is not invented. What a script can derive (a style from the style library, a first assembly of the
@@ -295,6 +300,10 @@ def ev_plan(ctx):
     return rec.get("evidence") or got, None, sha_text(rec["production_sha256"] + rec["paper_edit_sha256"])
 
 
+NATIVE_BUILD = ("the native Premiere build is not handled by the hand-off: it needs the Premiere lease and the native build "
+                "scripts, and an exported file is not evidence of a build, so this phase and the ones after it stay open here")
+
+
 def ev_build(ctx):
     if ctx.route == "independent":
         v, p = master_ok(ctx)
@@ -307,8 +316,7 @@ def ev_build(ctx):
         if not (result and result.get("status") == "render-validated" and result.get("ok")):
             return None, "the build record is not render-validated", None
         return f"{v['master']} (v{v['n']:02d}, {result.get('backend')}, render-validated)", None, v["sha256"]
-    got, _ = sp().evidence(ctx.root, "cut", ctx.doc)
-    return (got, None, got) if got else (None, None, None)
+    return None, NATIVE_BUILD, None                    # never inferred from an exported file: the hand-off does not run Premiere
 
 
 def review_record(ctx):
@@ -602,10 +610,41 @@ class Run:
         self.root, self.key, self.phase_id, self.plan, self.existing = root, key, phase_id, plan, existing
 
 
+def ledger_output(root, key):
+    """The real output a phase is recorded on in the session ledger (its criteria): the file the phase produces, which
+    `session.py task done` refuses to close without (missing, empty, or older than the phase). Only the preflight, whose
+    product is a record, is recorded on that record."""
+    root = Path(root).resolve()
+    ctx = context(root)
+    v = current_version(ctx)
+    n = len(ctx.state.get("versions") or []) + 1
+    if key == "preflight":
+        return rel(root, evidence_path(root, "preflight"))
+    if key == "discovery":
+        return ".film-editor/analysis/catalogue.md"
+    if key == "direction":
+        return "editing/creative-direction.md"
+    if key == "plan":
+        return "editing/paper-edit.md"
+    if key == "build":
+        return f"exports/{ctx.name} v{n:02d}.mp4"
+    if key == "review":
+        return "editing/review-record.json"
+    if key == "revision":
+        return "editing/revision.json"
+    if key == "export-qa":
+        return rel(root, qa_path(ctx, master_path(ctx))) if v else rel(root, evidence_path(root, key))
+    if key == "delivery":
+        return "exports/delivery.json"
+    if key == "archive":
+        return ".film-editor/final-products.json"
+    return rel(root, evidence_path(root, key))
+
+
 def begin(root, key):
     import orchestrate_plan as op
     root = Path(root).resolve()
-    out_rel = rel(root, evidence_path(root, key))
+    out_rel = ledger_output(root, key)
     mine = [t for t in ledger_tasks(root).values() if isinstance(t, dict)
             and re.fullmatch(re.escape(LEDGER_PREFIX + key) + r"(-\d+)?", str(t.get("id")))]
     pending = [t for t in mine if t.get("status") != "done"]
@@ -653,15 +692,36 @@ def _task_label(root, task):
     return session.task_view(task, session.environment(), root)[0]
 
 
-def finish(run, summary, facts):
-    """Write the evidence the phase was accepted on, then close the run and the phase in the ledger."""
+def finish(run, summary, facts, reuse=False):
+    """Close the run and the phase in the ledger on the phase's real output (`ledger_output`): the session ledger refuses
+    a completion whose output is missing, empty, or older than the phase. An output that existed before the phase began
+    and is unchanged (a paper edit the director wrote, a review someone else filled) is accepted only as an explicit
+    reuse, recorded in the hand-off's evidence record. The hand-off's own record is written first, for the director."""
     import orchestrate_plan as op
     path = evidence_path(run.root, run.key)
-    jsave(path, dict(facts, key=run.key, phase=run.phase_id, at=now(), summary=summary))
-    op.finish_item(run.plan, run.key, "done", summary)
-    code, out = op.session_task(run.root, "done", "--id", run.phase_id)
+    doc = dict(facts, key=run.key, phase=run.phase_id, at=now(), summary=summary, ledger_output=ledger_criteria(run))
+    jsave(path, doc)
+    reused = reuse
+    try:
+        op.finish_item(run.plan, run.key, "done", summary, reuse=reuse)
+    except op.PlanError as e:
+        if reuse or "predates" not in str(e):
+            raise PlanBlocked(f"the ledger refused to close {run.phase_id}: {e}")
+        reused = True
+        op.finish_item(run.plan, run.key, "done", summary, reuse=True)
+    code, out = op.session_task(run.root, "done", "--id", run.phase_id, *(["--reuse-evidence"] if reused else []))
+    if code and not reused and "predates" in out:
+        reused = True
+        code, out = op.session_task(run.root, "done", "--id", run.phase_id, "--reuse-evidence")
     if code:
         raise PlanBlocked(f"session refused to close {run.phase_id}: {out}")
+    if reused and run.key != "preflight":
+        jsave(path, dict(doc, reused_existing_evidence=True))
+
+
+def ledger_criteria(run):
+    item = (run.plan.get("items") or {}).get(run.key) or {}
+    return item.get("output")
 
 
 def fail(run, why):
@@ -677,7 +737,8 @@ def record_posthoc(ctx, key, label, subject):
     """A phase finished by someone else (a reviewer, the director, an agent) whose live evidence is valid and not yet in
     the ledger: open and close it in one step on that evidence. Never called without a verified label."""
     run = begin(ctx.root, key)
-    finish(run, label, {"subject_sha256": subject, "evidence": label, "recorded": "after the fact, on verified evidence"})
+    finish(run, label, {"subject_sha256": subject, "evidence": label, "recorded": "after the fact, on verified evidence"},
+           reuse=True)
     return run.phase_id
 
 
@@ -1008,9 +1069,9 @@ def destination_of(ctx):
 def act_build(ctx):
     root = ctx.root
     if ctx.route != "independent":
-        return Act("agent", "the native Premiere build is the agent's, never run from here (it needs the Premiere lease): "
-                   f"python3 scripts/session.py startup --project {root} --expect-project \"<Film>.prproj\", then "
-                   "python3 scripts/native_build.py; then `splice.py run` verifies the review export", route="native")
+        return Act("blocked", NATIVE_BUILD + ". Build it as SKILL.md describes (`python3 scripts/session.py startup --project "
+                   f"{root} --expect-project \"<Film>.prproj\"`, then `python3 scripts/native_build.py`); the hand-off "
+                   "does not start Premiere", route="native")
     prod = production_path(ctx)
     try:
         lifecycle_to(ctx, "editing")
@@ -1057,8 +1118,19 @@ def act_build(ctx):
     return Act("done", f"built v{n:02d}: {version['master']}", version=version)
 
 
+def no_master(ctx, what):
+    """A blocked Act when no build is recorded, so no act touches the lifecycle or a file for a master that is not there."""
+    v, p = master_ok(ctx)
+    if v:
+        return None
+    why = NATIVE_BUILD if ctx.route != "independent" else "no recorded master is in place (the hand-off builds one first)"
+    return Act("blocked", f"{what} needs a built master: {why}")
+
+
 def act_review(ctx):
     root = ctx.root
+    if (blocked := no_master(ctx, "the review")):
+        return blocked
     v, p = master_ok(ctx)
     try:
         lifecycle_to(ctx, "review")
@@ -1083,6 +1155,8 @@ def act_review(ctx):
 
 
 def act_revision(ctx):
+    if (blocked := no_master(ctx, "the director's decision")):
+        return blocked
     v, _ = master_ok(ctx)
     return Act("decision", f"the director's decision on v{v['n']:02d} is needed: `splice.py revise --none --by NAME --basis "
                "\"their words\"` when there is nothing more to change, or `splice.py revise --note \"what to change\" "
@@ -1092,6 +1166,8 @@ def act_revision(ctx):
 
 def act_export_qa(ctx):
     root = ctx.root
+    if (blocked := no_master(ctx, "the export QA")):
+        return blocked
     v, p = master_ok(ctx)
     prod = jload(production_path(ctx), {}) if ctx.route == "independent" else {}
     qa_dir = root / "exports" / "qa"
@@ -1140,6 +1216,8 @@ def retention_checkpoint(ctx, v, master):
 
 def act_delivery(ctx):
     root = ctx.root
+    if (blocked := no_master(ctx, "the delivery package")):
+        return blocked
     v, _ = master_ok(ctx)
     editable = v.get("editable_project")
     return Act("agent", "assemble the delivery package for this master: `python3 scripts/delivery.py template --project "
@@ -1155,6 +1233,8 @@ def act_archive(ctx):
     import lifecycle as L
     import storage as S
     root = ctx.root
+    if (blocked := no_master(ctx, "the archive")):
+        return blocked
     to = getattr(ctx.opts, "archive_to", None) or ctx.state.get("archive_to")
     if not to:
         return Act("decision", "name a local folder for the final-products archive: `splice.py run --archive-to DIR` "
@@ -1275,8 +1355,7 @@ def ACT_HINT(ctx, key):
         return ("assemble exports/delivery.json (`python3 scripts/delivery.py template --project ROOT`) until "
                 "`python3 scripts/delivery.py check --project ROOT` is ok; then `splice.py run`")
     if key == "build":
-        return ("build on the native route: `python3 scripts/session.py startup --project ROOT --expect-project \"<Film>.prproj\"`, "
-                "then `python3 scripts/native_build.py`; the hand-off never touches Premiere")
+        return NATIVE_BUILD + ": build it as SKILL.md describes (`session.py startup`, then `native_build.py`)"
     if key in ("direction", "plan"):
         return f"finish the {LABEL[key].lower()}, then `splice.py run`"
     return f"{LABEL[key].lower()}: splice.py run"
@@ -1330,7 +1409,8 @@ def run(root, opts=None, dry_run=False, max_phases=None):
         if dry_run:
             return finish_report(root, doc, opts, steps, "dry-run", f"next phase: {step['label']}")
         if key not in AUTO or (key == "build" and ctx.route != "independent"):
-            act = ACTS[key](ctx) if key in ("review", "revision", "delivery") and ctx.doc else Act("agent", ACT_HINT(ctx, key))
+            act = ACTS[key](ctx) if (key in ("review", "revision", "delivery") or key == "build") and ctx.doc \
+                else Act("agent", ACT_HINT(ctx, key))
             return finish_report(root, doc, opts, steps, act.kind, act.message)
         if max_phases is not None and ran >= max_phases:
             return finish_report(root, doc, opts, steps, "limit", f"stopped after {ran} phase(s) as asked")

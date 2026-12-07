@@ -24,6 +24,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import select
 import shutil
 import signal
@@ -89,6 +90,13 @@ def tearDownModule():
 
 def ff(*args):
     subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", *map(str, args)], check=True)
+
+
+REAL_OUTPUT = {"preflight": r"\.film-editor/handoff/evidence/preflight\.json", "discovery": r"\.film-editor/analysis/catalogue\.md",
+               "direction": r"editing/creative-direction\.md", "plan": r"editing/paper-edit\.md",
+               "build": r"exports/Summer Film v\d\d\.mp4", "review": r"editing/review-record\.json",
+               "revision": r"editing/revision\.json", "export-qa": r"exports/qa/Summer Film v\d\d\.qa\.json",
+               "delivery": r"exports/delivery\.json", "archive": r"\.film-editor/final-products\.json"}
 
 
 def run_tool_check(proj):
@@ -201,6 +209,11 @@ class Lifecycle(unittest.TestCase):
                 continue
             phase = t["phase"]
             self.assertTrue(phase["evidence"], tid)
+            key = re.sub(r"^handoff-|-\d+$", "", tid)                 # the ledger criteria are the phase's REAL output
+            want = REAL_OUTPUT[key]
+            self.assertEqual(len(phase["criteria"]), 1, tid)
+            self.assertTrue(re.fullmatch(want, phase["criteria"][0]), (tid, phase["criteria"]))
+            self.assertEqual(set(phase["evidence"]), set(phase["criteria"]), tid)
             for rel_, digest in phase["evidence"].items():
                 self.assertEqual(len(digest), 64, (tid, rel_))
                 self.assertGreater((self.proj / rel_).stat().st_size, 0, (tid, rel_))

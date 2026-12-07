@@ -100,6 +100,56 @@ class Evidence(Base):
         self.assertIn("production changed after the build", note)
 
 
+class NativeRoute(Base):
+    """The hand-off never runs Premiere and never takes an exported file for a build."""
+
+    def setUp(self):
+        super().setUp()
+        H.update_state(self.root, lambda d: d.update(backend="premiere"))
+        (self.root / "exports").mkdir()
+        (self.root / "exports" / "Summer Film v01.mp4").write_bytes(b"x" * 100)       # a 100-byte fake
+
+    def test_an_exported_file_is_not_a_build(self):
+        ctx = self.ctx()
+        self.assertEqual(ctx.route, "native")
+        label, note, subject = H.ev_build(ctx)
+        self.assertIsNone(label)
+        self.assertIn("not handled by the hand-off", note)
+        row = self.row("build")
+        self.assertFalse(row["done"])
+        self.assertTrue(all(not r["done"] for r in self.snap()["phases"][4:]))
+
+    def test_every_act_blocks_without_a_recorded_master_and_touches_no_lifecycle(self):
+        ctx = self.ctx()
+        for act in (H.act_build, H.act_review, H.act_revision, H.act_export_qa, H.act_delivery, H.act_archive):
+            got = act(ctx)
+            self.assertEqual(got.kind, "blocked", act.__name__)
+            self.assertNotIn("Traceback", got.message)
+        self.assertIn("not handled by the hand-off", H.act_build(ctx).message)
+        self.assertFalse((self.root / ".film-editor" / "lifecycle.json").exists())
+
+    def test_the_independent_route_without_a_version_blocks_the_same_way(self):
+        H.update_state(self.root, lambda d: d.update(backend="fablecut"))
+        for act in (H.act_review, H.act_revision, H.act_export_qa, H.act_delivery, H.act_archive):
+            self.assertEqual(act(self.ctx()).kind, "blocked", act.__name__)
+        self.assertFalse(any(self.root.rglob("lifecycle*.json")))
+
+
+class LedgerCriteria(Base):
+    def test_a_phase_is_recorded_on_its_real_output_not_on_the_hand_offs_own_record(self):
+        outs = {k: H.ledger_output(self.root, k) for k in H.KEYS}
+        self.assertEqual(outs["discovery"], ".film-editor/analysis/catalogue.md")
+        self.assertEqual(outs["build"], "exports/Summer Film v01.mp4")
+        self.assertEqual(outs["review"], "editing/review-record.json")
+        self.assertEqual(outs["delivery"], "exports/delivery.json")
+        self.assertEqual(outs["archive"], ".film-editor/final-products.json")
+        self.assertFalse([k for k, o in outs.items() if k not in ("preflight", "export-qa") and o.startswith(".film-editor/handoff/evidence")])
+
+    def test_the_build_output_names_the_next_version(self):
+        H.update_state(self.root, lambda d: d.update(versions=[{"n": 1}]))
+        self.assertEqual(H.ledger_output(self.root, "build"), "exports/Summer Film v02.mp4")
+
+
 class Approvals(Base):
     def direction(self, text="a look"):
         write(self.root / "editing" / "creative-direction.md", text)
