@@ -565,11 +565,48 @@ class RealStateGuard(unittest.TestCase):
             splice_home.refuse_real_state(link / "lease.json")
 
     def test_a_deliberate_native_run_opts_out_and_so_does_anything_outside_a_test(self):
-        with mock.patch.dict(os.environ, {"SPLICE87_ALLOW_REAL_HOME": "1"}):
+        with mock.patch.dict(os.environ, {"SPLICE87_ALLOW_REAL_HOME": "1", "SPLICE87_NATIVE": "1"}):
             self.assertFalse(splice_home.under_test())
             splice_home.refuse_real_state(self.lease)
         with mock.patch.object(splice_home, "under_test", lambda: False):
             splice_home.refuse_real_state(self.lease)
+
+    def test_an_allow_variable_inherited_from_the_shell_does_not_lift_the_guard_under_unittest(self):
+        env = {k: v for k, v in os.environ.items() if k != "SPLICE87_NATIVE"}
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.dict(os.environ, {"SPLICE87_ALLOW_REAL_HOME": "1"}):
+            self.assertTrue(splice_home.under_test())
+            with self.assertRaises(RuntimeError):
+                splice_home.refuse_real_state(self.lease)
+
+    def test_a_differently_cased_spelling_of_the_real_home_is_the_real_home(self):
+        real = self.fake / ".splice87"
+        real.mkdir()
+        shouted = self.fake / ".Splice87" / "premiere-lease.json"
+        on_this_volume_same = os.path.exists(self.fake / ".Splice87")
+        if sys.platform != "darwin" and not on_this_volume_same:
+            self.skipTest("a case-sensitive volume names a different folder")
+        with self.assertRaises(RuntimeError):
+            splice_home.refuse_real_state(shouted)
+        self.assertFalse(shouted.exists())
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS volumes fold case by default")
+    def test_case_folding_holds_even_before_the_real_home_exists(self):
+        with self.assertRaises(RuntimeError):
+            splice_home.refuse_real_state(self.fake / ".SPLICE87" / "lease.json")
+        with self.assertRaises(RuntimeError):
+            splice_home.refuse_real_state(self.fake / ".Film-Editor" / "x" / "index.json")
+        self.assertFalse((self.fake / ".SPLICE87").exists())
+
+    def test_the_marker_is_exported_when_an_explicit_home_decides(self):
+        with mock.patch.dict(os.environ, {"FILM_EDITOR_HOME": str(self.fake / "elsewhere")}):
+            os.environ.pop("SPLICE87_TEST_ISOLATION", None)
+            splice_home.data_home()
+            self.assertEqual(os.environ.get("SPLICE87_TEST_ISOLATION"), "1")
+
+    def test_an_account_the_password_database_cannot_name_does_not_crash_the_guard(self):
+        with mock.patch.object(splice_home.pwd, "getpwuid", side_effect=KeyError("no such uid")):
+            homes = splice_home.real_homes()
+        self.assertEqual([h.name for h in homes], [".splice87", ".film-editor"])
 
     def test_an_explicit_real_home_variable_cannot_get_a_test_a_real_lease(self):
         real = self.fake / ".splice87"

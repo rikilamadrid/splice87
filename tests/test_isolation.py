@@ -21,7 +21,7 @@ import native_guard as NG  # noqa: E402
 
 def child(code, **env):
     e = {k: v for k, v in os.environ.items() if k not in ("FILM_EDITOR_HOME", "SPLICE87_HOME", "SPLICE87_TEST_ISOLATION",
-                                                         "SPLICE87_ALLOW_REAL_HOME")}
+                                                         "SPLICE87_ALLOW_REAL_HOME", "SPLICE87_NATIVE")}
     e.update(env)
     return subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=e, cwd=str(ROOT / "scripts"))
 
@@ -49,8 +49,34 @@ class HomeIsolation(unittest.TestCase):
         self.assertEqual(Path(plain.stdout.strip()), H.default_home(), "outside tests nothing changes")
 
     def test_the_real_home_needs_a_deliberate_opt_out(self):
-        r = child(self.CODE, SPLICE87_ALLOW_REAL_HOME="1")
+        r = child(self.CODE, SPLICE87_ALLOW_REAL_HOME="1", SPLICE87_NATIVE="1")
         self.assertEqual(Path(r.stdout.split()[0]), H.default_home())
+
+    def test_an_inherited_allow_variable_alone_does_not_switch_isolation_off_under_unittest(self):
+        r = child(self.CODE, SPLICE87_ALLOW_REAL_HOME="1")
+        self.assertIn("splice87-test-home-", r.stdout)
+        r = child("import splice_home as H; print(H.data_home())", SPLICE87_ALLOW_REAL_HOME="1",
+                  SPLICE87_TEST_ISOLATION="1")
+        self.assertIn("splice87-test-home-", r.stdout, "nor in a child of a test")
+
+    def test_the_marker_is_exported_even_when_a_home_variable_decides_the_home(self):
+        with tempfile.TemporaryDirectory() as d:
+            r = child(self.CODE, FILM_EDITOR_HOME=d)
+            self.assertEqual(r.stdout.split(), [d, "1"])
+            r = child(self.CODE, SPLICE87_HOME=d)
+            self.assertEqual(r.stdout.split(), [d, "1"])
+
+    def test_a_grandchild_of_a_test_with_an_explicit_home_still_refuses_the_real_home(self):
+        """The guard used to be off in a child process whenever FILM_EDITOR_HOME was set, because nothing exported
+        the marker; the grandchild here has no unittest of its own and only inherits the environment."""
+        grandchild = ("import splice_home as H, sys\n"
+                      "try:\n    H.refuse_real_state(H.real_homes()[0] / 'premiere-lease.json')\n"
+                      "except RuntimeError:\n    print('refused')\nelse:\n    print('allowed')\n")
+        parent = ("import unittest, splice_home as H, subprocess, sys\nH.data_home()\n"
+                  f"print(subprocess.run([sys.executable, '-c', {grandchild!r}], capture_output=True, text=True).stdout.strip())")
+        with tempfile.TemporaryDirectory() as d:
+            r = child(parent, FILM_EDITOR_HOME=d)
+        self.assertEqual(r.stdout.split(), ["refused"], r.stderr)
 
     def test_the_session_modules_lease_paths_in_this_process_are_not_the_real_ones(self):
         import session
