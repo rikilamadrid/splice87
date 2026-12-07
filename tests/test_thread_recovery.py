@@ -1,5 +1,7 @@
 """Disposable tests for ending production ownership without stopping a shared host."""
 import argparse
+import contextlib
+import io
 import hashlib
 import json
 import sys
@@ -9,6 +11,7 @@ import time
 import unittest
 from contextlib import ExitStack
 from pathlib import Path
+from subprocess import CompletedProcess
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
@@ -18,6 +21,24 @@ import splice
 
 OLD = "00000000-0000-0000-0000-000000000001"
 NEW = "00000000-0000-0000-0000-000000000002"
+
+
+class PortOwnership(unittest.TestCase):
+    def test_denial_is_not_an_empty_connector_port(self):
+        for output, error, code, expected in (
+                ("", "", 1, "none"), ("", "denied", 1, "unknown"),
+                ("p21\n", "partial process access", 0, "unknown")):
+            with self.subTest(output=output, error=error), patch.object(
+                session.subprocess, "run", return_value=CompletedProcess([], code, output, error)
+            ):
+                self.assertEqual(session.port_owner({"pid": 42})["state"], expected)
+
+    def test_another_listener_blocks_even_when_this_session_also_listens(self):
+        with patch.object(session.subprocess, "run", return_value=CompletedProcess([], 0, "p20\np21\n", "")), \
+                patch.object(session, "harness_ancestor", side_effect=[(19, "start", "claude-code"), (42, "start", "codex")]):
+            owner = session.port_owner({"pid": 42})
+        self.assertEqual(owner["state"], "other")
+        self.assertEqual(owner["pid"], 20)
 
 
 class ThreadRecovery(unittest.TestCase):
@@ -68,6 +89,16 @@ class ThreadRecovery(unittest.TestCase):
 
     def retire(self):
         session.retire_codex_thread(self.args, self.new, self.root)
+
+    def test_normal_diagnostics_show_transfer_inputs(self):
+        out = io.StringIO()
+        with patch.object(session, "environment", return_value=self.new), patch.object(
+            session, "project_dir", return_value=self.root
+        ), contextlib.redirect_stdout(out):
+            rc = splice.main(["recover", "--project", str(self.root), "--premiere"])
+        self.assertEqual(rc, 2)
+        self.assertIn(f"generation 5; Codex thread {OLD}", out.getvalue())
+        self.assertIn(f"generation 14; Codex thread {OLD}", out.getvalue())
 
     def test_shared_pid_does_not_make_another_thread_owner(self):
         self.assertEqual(session.lease_state(self.lease, self.new)[0], "held")

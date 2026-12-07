@@ -714,19 +714,27 @@ def other_sessions(project, env, strict=False):
 
 def port_owner(env):
     """Who listens on the connector port: none | mine | other | unknown."""
-    out = sh("lsof", "-nP", f"-iTCP:{PORT}", "-sTCP:LISTEN", "-Fp")
-    if out is None:
+    try:
+        result = subprocess.run(["lsof", "-nP", f"-iTCP:{PORT}", "-sTCP:LISTEN", "-Fp"],
+                                capture_output=True, text=True, timeout=15, env=STABLE_ENV)
+    except (OSError, subprocess.SubprocessError):
         return {"state": "unknown"}
-    pid = None
-    for l in out.splitlines():
-        if l.startswith("p"):
-            pid = int(l[1:])
-    if pid is None:
+    # lsof exits 1 with empty output when there is no matching listener. Diagnostics or partial
+    # output cannot establish exclusive ownership, even if a PID was printed.
+    if result.returncode == 1 and not (result.stdout.strip() or result.stderr.strip()):
         return {"state": "none"}
-    anc = harness_ancestor(pid)
-    owner = {"pid": pid, "harness_pid": anc[0] if anc else None, "harness": anc[2] if anc else "none (runner or orphan)"}
-    owner["state"] = "mine" if anc and anc[0] in (env["pid"], env.get("server_pid")) else "other"
-    return owner
+    if result.returncode or result.stderr.strip():
+        return {"state": "unknown"}
+    rows = result.stdout.splitlines()
+    if not rows or any(not row.startswith("p") or not row[1:].isdecimal() for row in rows):
+        return {"state": "unknown"}
+    owners = []
+    for pid in dict.fromkeys(int(row[1:]) for row in rows):
+        anc = harness_ancestor(pid)
+        owners.append({"pid": pid, "harness_pid": anc[0] if anc else None,
+                       "harness": anc[2] if anc else "none (runner or orphan)",
+                       "state": "mine" if anc and anc[0] in (env["pid"], env.get("server_pid")) else "other"})
+    return next((owner for owner in owners if owner["state"] == "other"), owners[0])
 
 
 def scheduled_jobs(project):
@@ -1343,7 +1351,8 @@ def diagnose(name, path, env, project):
     retired = retired_thread(lease.get("project"), h.get("thread_id"))
     if retired:
         st["why"] = "the production thread was retired after verified transfer"
-    row = dict(lease=name, holder=describe(h), generation=lease.get("generation"), process=st["state"], why=st["why"],
+    row = dict(lease=name, holder=describe(h), generation=lease.get("generation"),
+               thread_id=h.get("thread_id"), process=st["state"], why=st["why"],
                heartbeat_age_s=heartbeat_age(lease), inflight=[dict(o, project=str(Path(fp).resolve())) for o in inflight_operations(fp)] if retired or st["state"] != "alive" else [])
     if h.get("workstation") and h["workstation"] != env.get("workstation") and not retired:
         row.update(verdict="blocked", detail="the lease was recorded on a different workstation")
@@ -1482,6 +1491,8 @@ def cmd_recover(a):
     else:
         for r in rows:
             print(f"{r['lease']}: {r['verdict']}: {r['detail']}")
+            if r.get("generation") is not None:
+                print(f"  generation {r['generation']}" + (f"; Codex thread {r['thread_id']}" if r.get("thread_id") else ""))
             if r.get("heartbeat_age_s") is not None and r["verdict"] != "free":
                 print(f"  last heartbeat {r['heartbeat_age_s']} s ago; holder {r.get('holder')}")
             for o in r.get("inflight", []):
