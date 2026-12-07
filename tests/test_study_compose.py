@@ -32,7 +32,12 @@ def setUpModule():
         # red and blue fields, each with its own tone; a speech-like gated tone; a bed
         ff("-f", "lavfi", "-i", "color=c=red:s=320x180:r=30:d=4", "-f", "lavfi", "-i", "sine=f=440:d=4", "-shortest", "-c:v", "libx264", "-pix_fmt", "yuv420p", d / "red.mp4")
         ff("-f", "lavfi", "-i", "color=c=blue:s=320x180:r=30:d=4", "-f", "lavfi", "-i", "sine=f=880:d=4", "-shortest", "-c:v", "libx264", "-pix_fmt", "yuv420p", d / "blue.mp4")
-        ff("-f", "lavfi", "-i", "aevalsrc='0.3*sin(2*PI*220*t)*between(t,0.4,1.8)':s=48000:d=4", d / "voice.wav")
+        ff("-f", "lavfi", "-i", "aevalsrc='0.3*sin(2*PI*220*t)*between(t,0.4,1.8)+0.002*(random(0)-0.5)':s=48000:d=4", d / "voice.wav")
+        ff("-f", "lavfi", "-i", "aevalsrc='0.3*sin(2*PI*220*t)*between(t,0.4,1.8)':s=48000:d=4", d / "voice-clean.wav")      # no noise floor
+        # a clip whose video stream starts 0.5 s after its audio: red for its first second, then blue
+        ff("-f", "lavfi", "-i", "color=c=red:s=320x180:r=30:d=1", "-f", "lavfi", "-i", "color=c=blue:s=320x180:r=30:d=1", "-filter_complex",
+           "[0][1]concat=n=2:v=1:a=0[v]", "-map", "[v]", "-c:v", "libx264", "-pix_fmt", "yuv420p", d / "offset-v.mkv")
+        ff("-itsoffset", "0.5", "-i", d / "offset-v.mkv", "-f", "lavfi", "-t", "3", "-i", "sine=f=440", "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", d / "offset.mkv")
         ff("-f", "lavfi", "-i", "aevalsrc='0.2*sin(2*PI*330*t)':s=48000:d=4:c=stereo", d / "bed.wav")
         ff("-f", "lavfi", "-i", "aevalsrc='0.9*exp(-30*t)*sin(2*PI*1200*t)':s=48000:d=1", d / "tick.wav")
 
@@ -129,14 +134,24 @@ class Render(unittest.TestCase):
         for o in m["outside"]:
             self.assertAlmostEqual(o["change_db"], 0.0, delta=0.05)
 
-    def test_the_master_reaches_the_target_without_passing_the_ceiling_and_is_measured_again(self):
+    def test_the_master_is_audio_masters_on_the_encoded_file_and_its_record_is_kept(self):
         mm = self.rec["master"]
-        self.assertAlmostEqual(mm["after"]["I"], -18.0, delta=0.6)
-        self.assertLessEqual(mm["after"]["TP"], -2.0 + 0.05)
-        self.assertEqual(mm["shortfall_lu"], 0.0)
+        self.assertEqual(mm["schema"], "splice87.audio-master/1")
+        self.assertIn(mm["exit_code"], (0, 6))
+        self.assertAlmostEqual(mm["result"]["integrated_lufs"], -18.0, delta=0.6)
+        self.assertLessEqual(mm["result"]["true_peak_dbtp"], -2.0 + 0.05)
+        self.assertFalse(mm["parameters"]["limiter"], "no hidden limiting: the limiter is an opt-in")
+        self.assertTrue(Path(self.out).with_suffix(".master.json").is_file())
+        self.assertNotIn("alimiter", " ".join(" ".join(c) for c in self.rec["commands"]), "study_compose no longer limits by itself")
+
+    def test_stems_and_the_mix_are_32_bit_float_until_the_master(self):
+        for name in ("stem-music.wav", "stem-dialogue.wav", "mix.wav"):
+            r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=codec_name", "-of", "csv=p=0",
+                                str(W["dir"] / "stems" / name)], capture_output=True, text=True)
+            self.assertEqual(r.stdout.strip(), "pcm_f32le", name)
 
     def test_the_j_cut_sound_starts_on_the_planned_frame_in_its_own_stem(self):
-        regions, _ = ad.find_regions(W["dir"] / "stems" / "stem-ambience.wav", threshold_db=-60, margin_db=6, min_speech_s=0.2)
+        regions, _ = ad.find_regions(W["dir"] / "stems" / "stem-ambience.wav", threshold_db=-60, margin_db=6, min_speech_s=0.2, floor_db=-90)
         self.assertTrue(regions)
         self.assertAlmostEqual(regions[0][0], 1.5, delta=0.1, msg="1.5 s = frame 45, fifteen frames before the picture cut at frame 60")
         edit = [a for a in self.rec["audio"] if a["id"] == "blue-snd"][0]["split_edit"]
@@ -181,6 +196,80 @@ class Scrim(unittest.TestCase):
             s = spec(video=[{"id": "r", "src": str(d / "red.mp4"), "in_s": 0, "start_s": 0, "dur_s": 2.0, "scrim": bad}])
             with self.assertRaises(sc.Refused):
                 sc.plan(sc.load_spec(s))
+
+
+@needs_ffmpeg
+class Review(unittest.TestCase):
+    """Regressions found in review."""
+
+    def test_an_anchored_sound_lands_its_onset_on_the_anchor_inside_the_trimmed_range(self):
+        d = W["dir"]
+        a = sc.plan(sc.load_spec(spec(audio=[{"id": "t", "role": "sfx", "src": str(d / "tick.wav"), "in_s": 0.2, "onset_in_src_s": 0.5,
+                                              "anchor_s": 2.0, "dur_s": 0.5}])))["audio"][0]
+        self.assertAlmostEqual(a["start_s"], 2.0 - (0.5 - 0.2), places=6, msg="onset 0.3 s into the trimmed range lands on the anchor")
+        with self.assertRaises(sc.Refused) as e:
+            sc.plan(sc.load_spec(spec(audio=[{"id": "t", "role": "sfx", "src": str(d / "tick.wav"), "in_s": 0.4, "onset_in_src_s": 0.1, "anchor_s": 2.0}])))
+        self.assertIn("before the in point", str(e.exception))
+
+    def test_lead_and_tail_are_snapped_to_whole_frames_and_the_snap_is_reported(self):
+        a = sc.plan(sc.load_spec(spec(audio=[{"id": "x", "role": "ambience", "from_video": "blue", "lead_s": 0.51, "tail_s": 0.0}])))["audio"][0]
+        self.assertAlmostEqual(a["lead_s"], 0.5, places=6)
+        self.assertEqual(a["split_edit"]["lead_frames"], 15)
+
+    def test_a_zoom_below_one_and_a_duck_that_targets_its_own_stem_are_refused(self):
+        d = W["dir"]
+        with self.assertRaises(sc.Refused) as e:
+            sc.plan(sc.load_spec(spec(video=[{"id": "r", "src": str(d / "red.mp4"), "dur_s": 2.0, "zoom": [0.9, 1.0]}])))
+        self.assertIn(">= 1", str(e.exception))
+        with self.assertRaises(sc.Refused) as e:
+            sc.plan(sc.load_spec(spec(audio=[{"id": "v", "role": "dialogue", "src": str(d / "voice.wav")}],
+                                      duck={"under": "dialogue", "targets": ["dialogue"]})))
+        self.assertIn("cannot duck itself", str(e.exception))
+
+    def test_a_source_whose_timestamps_do_not_start_at_zero_is_trimmed_by_its_own_clock(self):
+        d = W["dir"]
+        s = spec(duration_s=0.5, video=[{"id": "o", "src": str(d / "offset.mkv"), "in_s": 1.2, "start_s": 0, "dur_s": 0.5}])
+        p = sc.plan(sc.load_spec(s))
+        self.assertAlmostEqual(p["video"][0]["pts0"], 0.5, delta=0.02)
+        out = d / "offset" / "o.mp4"
+        sc.render(s, out)
+        px = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", str(out), "-frames:v", "1", "-vf", "scale=1:1,format=rgb24", "-f", "rawvideo", "-"],
+                            capture_output=True, check=True).stdout
+        self.assertGreater(px[2], px[0], "source time 1.2 s is in the blue second; trimming on the unshifted clock would give red")
+
+    def test_a_clean_voice_with_no_noise_floor_stops_the_render_instead_of_ducking_nothing(self):
+        d = W["dir"]
+        s = spec(audio=[{"id": "v", "role": "dialogue", "src": str(d / "voice-clean.wav"), "dur_s": 4.0},
+                        {"id": "m", "role": "music", "src": str(d / "bed.wav"), "dur_s": 4.0}],
+                 duck={"under": "dialogue", "targets": ["music"], "depth_db": 10})
+        with self.assertRaises(sc.Refused) as e:
+            sc.render(s, d / "clean" / "c.mp4")
+        self.assertIn("no noise floor", str(e.exception))
+        s2 = spec(audio=[{"id": "v", "role": "dialogue", "src": str(d / "voice-clean.wav"), "dur_s": 4.0},
+                         {"id": "m", "role": "music", "src": str(d / "bed.wav"), "dur_s": 4.0}],
+                  duck={"under": "dialogue", "targets": ["music"], "depth_db": 10, "floor_db": -60})
+        rec, _ = sc.render(s2, d / "clean" / "c2.mp4")
+        self.assertEqual(len(rec["duck"]["regions"]), 1)
+
+    def test_verify_with_no_cuts_is_its_own_status_not_a_pass(self):
+        d = W["dir"]
+        out = d / "nocuts" / "n.mp4"
+        s = spec(video=[{"id": "red", "src": str(d / "red.mp4"), "in_s": 0, "start_s": 0, "dur_s": 4.0}])
+        rec, path = sc.render(s, out)
+        self.assertEqual(rec["cuts"], [])
+        self.assertEqual(sc.main(["verify", str(path), "--export", str(out)]), 3)
+
+    def test_a_mix_hotter_than_full_scale_is_not_clipped_before_the_master(self):
+        d = W["dir"]
+        s = spec(audio=[{"id": "m1", "role": "music", "src": str(d / "bed.wav"), "dur_s": 4.0, "gain_db": 12},
+                        {"id": "m2", "role": "ambience", "src": str(d / "bed.wav"), "dur_s": 4.0, "gain_db": 12}])
+        rec, _ = sc.render(s, d / "hot" / "h.mp4", keep_stems=d / "hot" / "stems")
+        mix = d / "hot" / "stems" / "mix.wav"
+        r = subprocess.run(["ffmpeg", "-nostdin", "-hide_banner", "-i", str(mix), "-af", "astats=measure_overall=Peak_level", "-f", "null", "-"],
+                           capture_output=True, text=True)
+        peak = float(r.stderr.split("Peak level dB: ")[-1].split()[0])
+        self.assertGreater(peak, 0.0, "the summed stems pass 0 dBFS and stay intact in float")
+        self.assertLessEqual(rec["master"]["result"]["true_peak_dbtp"], -2.0 + 0.05, "the master brings the peak down by gain, not by clipping")
 
 
 if __name__ == "__main__":

@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
-"""Compose a short audiovisual study with ffmpeg: footage, kit overlays, split edits, dialogue-driven ducking, mastering.
-Standard library + ffmpeg/ffprobe. The independent route's compositor for studies of 6-15 s (not a whole-film editor).
+"""Compose a short audiovisual study with ffmpeg: footage, kit overlays, role stems, split edits, a dialogue-driven duck
+(audio_duck.py), a scrim under type, cut verification, and the final master by audio_master.py.
+EXPERIMENTAL: synthetic-tested and used for seven studies; nobody has listened to the results. Standard library + ffmpeg/ffprobe.
+Not a whole-film editor and not the ffmpeg-composite backend (references/backends/ffmpeg-composite.json lists it as a
+short-study op). What is new here is only: role stems, the duck, split edits measured in frames, cut verification, the scrim.
+Mastering is NOT done here: audio_master.master measures the encoded file, never limits unless the spec opts in, and says
+when the result is out of range.
 
   study_compose.py render SPEC.json --out OUT.mp4 [--keep-stems DIR] [--no-video] [--json]
   study_compose.py verify RECORD.json --export OUT.mp4 [--window 6] [--json]       cut frames found in the export
@@ -19,7 +24,7 @@ SPEC (seconds; paths relative to the spec file):
                 {"id": "hit", "role": "sfx", "src": "tick.wav", "anchor_s": 4.2, "onset_in_src_s": 0.0}],
    "duck":   {"under": "dialogue", "targets": ["music", "ambience"], "depth_db": 12, "attack_s": 0.18, "release_s": 0.6,
               "hold_s": 0.25, "lead_s": 0.0},
-   "master": {"target_lufs": -16.0, "true_peak_dbtp": -2.0}}
+   "master": {"destination": "youtube", "target_lufs": -16.5, "true_peak_dbtp": -2.0, "limiter": false}}
 
 RULES.
 - Every source range is checked against its file (a clip too short, a negative source start, a missing file stop the
@@ -29,12 +34,17 @@ RULES.
 - Roles are mixed as stems first: dialogue, music, ambience, camera, sfx. A `duck` derives the gain curve from the
   DIALOGUE stem (audio_duck.py: voice regions, attack before the first syllable, hold, release) and multiplies the target
   stems by it, then the stems are summed. The record carries the voice regions, the dips and the measured depth.
-- Master: one static gain towards `target_lufs` (never a compressor), a sample-peak limiter at `true_peak_dbtp` minus
-  0.7 dB, the result re-measured (EBU R128 integrated, LRA, true peak). A shortfall against the target is reported, not
-  hidden; the limiter only acts if the ceiling would otherwise be passed.
+- Stems and the mix are 32-bit float until the master, so a hot sum is not clipped on the way. The master is
+  audio_master.master run on the rendered file (video copied bit-exact, audio encoded once to AAC, the ENCODED file
+  measured): one static gain to the target, reduced if true peak would pass the ceiling (shortfall reported), a true-peak
+  limiter only with "limiter": true. audio_master's own record is stored under `master` in the compose record.
 - The record (OUT.compose.json) lists every placement in frames, the cuts a verify pass looks for, the sound events in
   av_timeline format, the duck and loudness measurements and the exact ffmpeg commands. It makes no listening claim.
-Exit codes: 0 ok, 1 render or verification failed, 2 refused (spec or sources).
+- `scrim`: a black gradient under type on one clip; a `zoom` is [z0, z1] with both >= 1 (no soft upscale below the frame).
+- `lead_s` / `tail_s` are snapped to whole frames (the snapped value is in the record). An anchored sound starts at
+  anchor - (onset - in_s); an onset before in_s is refused. Source start times are honoured.
+Exit codes: 0 ok, 1 render or verification failed, 2 refused (spec or sources), 3 verify found no cuts to verify,
+6 rendered but the master is outside the accepted range (audio_master's exit 6).
 """
 import argparse
 import hashlib
@@ -49,7 +59,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import audio_duck  # noqa: E402
-from audio_qa import parse_ebur128_summary  # noqa: E402
+import audio_master  # noqa: E402
 
 SR = 48000
 ROLES = ("dialogue", "music", "ambience", "camera", "sfx")
@@ -71,14 +81,26 @@ def sh(cmd, binary=False):
 
 
 def ffprobe(path):
-    rc, out, err = sh(["ffprobe", "-v", "error", "-show_entries", "format=duration:stream=codec_type,width,height,channels,sample_rate,r_frame_rate",
+    rc, out, err = sh(["ffprobe", "-v", "error", "-show_entries", "format=duration,start_time:stream=codec_type,width,height,channels,sample_rate,r_frame_rate,start_time",
                        "-of", "json", path])
     if rc:
         raise Refused(f"cannot read {path}: {err.strip()[-200:]}")
     j = json.loads(out)
     streams = j.get("streams", [])
-    return {"duration": float(j.get("format", {}).get("duration") or 0), "video": next((s for s in streams if s["codec_type"] == "video"), None),
+    return {"duration": float(j.get("format", {}).get("duration") or 0), "format_start": _num(j.get("format", {}).get("start_time")), "video": next((s for s in streams if s["codec_type"] == "video"), None),
             "audio": next((s for s in streams if s["codec_type"] == "audio"), None)}
+
+
+def _num(v):
+    try:
+        return float(v or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _start(stream, format_start=0.0):
+    """Where the stream's first sample sits on the clock ffmpeg trims by. The CLI subtracts the container start_time from every stream, so a stream's offset is its own start_time minus the container's."""
+    return _num((stream or {}).get("start_time")) - format_start
 
 
 def fr(sec, fps):
@@ -136,6 +158,10 @@ def plan(spec):
             raise Refused(f"video {item['id']}: fit must be cover or contain")
         if item["zoom_ease"] not in EASE:
             raise Refused(f"video {item['id']}: zoom_ease must be one of {', '.join(EASE)}")
+        if item["zoom"]:
+            if len(item["zoom"]) != 2 or min(float(z) for z in item["zoom"]) < 1.0 - 1e-9:
+                raise Refused(f"video {item['id']}: zoom is [z0, z1] with both >= 1: below 1 the picture is smaller than the frame")
+        item["pts0"] = _start(pr["video"], pr["format_start"])
         item["start_frame"], item["end_frame"] = fr(item["start_s"], fps), fr(item["start_s"] + item["dur_s"], fps)
         item["source_fps"] = pr["video"].get("r_frame_rate")
         videos.append(item)
@@ -164,6 +190,8 @@ def plan(spec):
             lead, tail = float(a.get("lead_s", 0)), float(a.get("tail_s", 0))
             if lead < 0 or tail < 0:
                 raise Refused(f"audio {item['id']}: lead_s and tail_s are >= 0")
+            lead, tail = round(lead * fps) / fps, round(tail * fps) / fps          # whole frames: the record reports them
+            item["lead_s"], item["tail_s"] = lead, tail
             if v["in_s"] - lead < -1e-6:
                 raise Refused(f"audio {item['id']}: the lead of {lead:g} s needs {lead - v['in_s']:.2f} s of source before the in point "
                               f"({v['in_s']:g} s); shorten the lead or move the in point later")
@@ -181,7 +209,11 @@ def plan(spec):
             item["src"] = resolve(spec, a["src"])
             item["in_s"] = float(a.get("in_s", 0))
             if "anchor_s" in a:
-                item["start_s"] = float(a["anchor_s"]) - float(a.get("onset_in_src_s", 0.0))
+                onset = float(a.get("onset_in_src_s", 0.0))
+                if onset < item["in_s"] - 1e-9:
+                    raise Refused(f"audio {item['id']}: the onset ({onset:g} s in the source) is before the in point ({item['in_s']:g} s): "
+                                  "the sound it should land on is not in the trimmed range")
+                item["start_s"] = float(a["anchor_s"]) - (onset - item["in_s"])     # the onset lands on the anchor
                 item["anchor_s"] = float(a["anchor_s"])
             else:
                 item["start_s"] = float(a.get("start_s", 0))
@@ -196,6 +228,7 @@ def plan(spec):
         if item["start_s"] < -1e-6:
             raise Refused(f"audio {item['id']}: starts before the timeline ({item['start_s']:.3f} s)")
         item["channels"] = int(pr["audio"].get("channels") or 2)
+        item["pts0"] = _start(pr["audio"], pr["format_start"])
         item["start_frame"] = fr(item["start_s"], fps)
         item["end_frame"] = fr(item["start_s"] + item["dur_s"], fps)
         audio.append(item)
@@ -213,6 +246,8 @@ def plan(spec):
         bad = [t for t in duck.get("targets", ["music"]) if t not in ROLES]
         if bad:
             raise Refused(f"duck: unknown target role(s) {bad}")
+        if duck.get("under", "dialogue") in duck.get("targets", ["music"]):
+            raise Refused(f"duck: the {duck.get('under', 'dialogue')} stem cannot duck itself (targets {duck.get('targets', ['music'])})")
     cuts = []
     ordered = sorted(videos, key=lambda v: v["start_frame"])
     for a, b in zip(ordered, ordered[1:]):
@@ -231,7 +266,7 @@ def video_graph(p, inputs):
     for n, v in enumerate(p["video"]):
         i = inputs[("v", v["id"])]
         a, d = v["in_s"], v["dur_s"]
-        ch = [f"trim=start={a:.4f}:duration={d:.4f}", "setpts=PTS-STARTPTS", f"fps={fps:g}"]
+        ch = [f"trim=start={a + v.get('pts0', 0.0):.4f}:duration={d:.4f}", "setpts=PTS-STARTPTS", f"fps={fps:g}"]
         if v["fit"] == "cover":
             ch.append(f"scale={W}:{H}:force_original_aspect_ratio=increase:flags=lanczos")
         else:
@@ -288,7 +323,7 @@ def item_chain(a, D):
     ms = max(0, int(round(a["start_s"] * 1000)))
     upmix = "pan=stereo|c0=c0|c1=c0" if a["channels"] == 1 else "aformat=channel_layouts=stereo"
     d = a["dur_s"]
-    ch = [f"atrim=start={a['in_s']:.4f}:duration={d:.4f}", "asetpts=PTS-STARTPTS", f"aresample={SR}", upmix,
+    ch = [f"atrim=start={a['in_s'] + a.get('pts0', 0.0):.4f}:duration={d:.4f}", "asetpts=PTS-STARTPTS", f"aresample={SR}", upmix,
           "aformat=sample_fmts=fltp:channel_layouts=stereo", f"volume={a['gain_db']:.3f}dB"]
     if a["fade_in_s"]:
         ch.append(f"afade=t=in:st=0:d={a['fade_in_s']:.3f}:curve=tri")
@@ -309,62 +344,25 @@ def render_stem(role, items, p, out_wav, commands):
     mix = "".join(f"[a{i}]" for i in range(len(items)))
     # no atrim after apad: it cut a padded stem back to the item's own length; the output is bounded by -t instead
     parts.append(f"{mix}amix=inputs={len(items)}:normalize=0:duration=longest[o]" if len(items) > 1 else "[a0]anull[o]")
-    cmd += ["-filter_complex", ";".join(parts), "-map", "[o]", "-t", f"{D:.4f}", "-ar", str(SR), "-c:a", "pcm_s16le", "-y", str(out_wav)]
+    cmd += ["-filter_complex", ";".join(parts), "-map", "[o]", "-t", f"{D:.4f}", "-ar", str(SR), "-c:a", "pcm_f32le", "-y", str(out_wav)]
     commands.append([str(c) for c in cmd])
     rc, _, err = sh(cmd)
     if rc:
         raise RenderError(f"{role} stem failed: {err.strip()[-400:]}")
 
 
-def measure_loudness(path_or_graph_inputs, label=None):
-    """Integrated LUFS, LRA and true peak of an audio file (one streaming pass)."""
-    rc, _, err = sh(["ffmpeg", "-nostdin", "-hide_banner", "-nostats", "-i", path_or_graph_inputs, "-af", "ebur128=peak=true", "-f", "null", "-"])
-    res = parse_ebur128_summary(err)
-    if rc or not res:
-        raise RenderError(f"loudness measurement failed: {err.strip()[-300:]}")
-    return {k: (round(v, 2) if v is not None else None) for k, v in res.items()}
-
-
-def mix_and_master(stems, p, out_wav, commands, work):
-    """Sum the stems, set one static gain towards the target, limit the sample peak below the true-peak ceiling."""
-    master = p.get("master") or {}
+def mix_stems(stems, p, out_wav, commands):
+    """Sum the stems into one 32-bit float WAV. No gain, no limiter: the master is audio_master's job on the encoded file."""
     cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-v", "error"]
-    for s in stems:
-        cmd += ["-i", str(s)]
+    for s_ in stems:
+        cmd += ["-i", str(s_)]
     n = len(stems)
     mixf = (f"{''.join(f'[{i}:a]' for i in range(n))}amix=inputs={n}:normalize=0:duration=longest" if n > 1 else "[0:a]anull")
-    raw = Path(work) / "mix.raw.wav"
-    c0 = cmd + ["-filter_complex", f"{mixf}[o]", "-map", "[o]", "-t", f"{p['duration_s']:.4f}", "-c:a", "pcm_s16le", "-ar", str(SR), "-y", str(raw)]
+    c0 = cmd + ["-filter_complex", f"{mixf}[o]", "-map", "[o]", "-t", f"{p['duration_s']:.4f}", "-c:a", "pcm_f32le", "-ar", str(SR), "-y", str(out_wav)]
     commands.append([str(c) for c in c0])
     rc, _, err = sh(c0)
     if rc:
         raise RenderError(f"mix failed: {err.strip()[-300:]}")
-    before = measure_loudness(str(raw))
-    target, tp = master.get("target_lufs"), master.get("true_peak_dbtp", -2.0)
-    if target is None:
-        shutil.copy(raw, out_wav)
-        return {"before": before, "after": before, "gain_db": 0.0, "limited": False, "target_lufs": None, "true_peak_ceiling_dbtp": None, "shortfall_lu": None}
-    gain = float(target) - before["I"]
-    ceiling = float(tp) - 0.7
-    res = None
-    for attempt in range(3):
-        lim = audio_duck_db_to_lin(ceiling)
-        c1 = ["ffmpeg", "-nostdin", "-hide_banner", "-v", "error", "-i", str(raw), "-af",
-              f"volume={gain:.3f}dB,alimiter=limit={lim:.5f}:level=disabled", "-c:a", "pcm_s16le", "-ar", str(SR), "-y", str(out_wav)]
-        commands.append([str(c) for c in c1])
-        rc, _, err = sh(c1)
-        if rc:
-            raise RenderError(f"master failed: {err.strip()[-300:]}")
-        res = measure_loudness(str(out_wav))
-        if res["TP"] <= float(tp) + 0.01:
-            break
-        ceiling -= (res["TP"] - float(tp)) + 0.2
-    return {"before": before, "after": res, "gain_db": round(gain, 2), "limited": True, "target_lufs": float(target),
-            "true_peak_ceiling_dbtp": float(tp), "shortfall_lu": round(float(target) - res["I"], 2) if res["I"] < float(target) - 0.5 else 0.0}
-
-
-def audio_duck_db_to_lin(db):
-    return min(1.0, max(0.0625, 10 ** (float(db) / 20)))
 
 
 def sound_events(p):
@@ -402,11 +400,16 @@ def render(spec_path, out, keep_stems=None, no_video=False):
         if duck:
             under = duck.get("under", "dialogue")
             envp, jp = work / "duck-env.wav", work / "duck.json"
-            regions, vad = audio_duck.find_regions(role_stem[under], **{k: duck.get(k) for k in ("threshold_db", "margin_db", "min_speech_s", "min_gap_s")})
+            regions, vad = audio_duck.find_regions(role_stem[under], **{k: duck.get(k) for k in ("threshold_db", "margin_db", "min_speech_s", "min_gap_s", "floor_db")})
+            if not regions:
+                raise Refused("duck: " + (vad.get("warning") or f"no voice found in the {under} stem"))
+            hold_through = float(duck.get("hold_through_s", 0.0))
             env, dips = audio_duck.build_envelope(regions, p["duration_s"], duck.get("depth_db", 12.0), duck.get("attack_s", 0.18),
-                                                  duck.get("release_s", 0.6), duck.get("hold_s", 0.25), duck.get("lead_s", 0.0))
+                                                  duck.get("release_s", 0.6), duck.get("hold_s", 0.25), duck.get("lead_s", 0.0),
+                                                  hold_through_s=hold_through)
             audio_duck.write_envelope_wav(envp, env)
-            ramps = {"attack_s": duck.get("attack_s", 0.18), "release_s": duck.get("release_s", 0.6), "hold_s": duck.get("hold_s", 0.25)}
+            ramps = {"attack_s": duck.get("attack_s", 0.18), "release_s": duck.get("release_s", 0.6), "hold_s": duck.get("hold_s", 0.25),
+                     "lead_s": duck.get("lead_s", 0.0), "hold_through_s": hold_through}
             measured = {}
             for t in duck.get("targets", ["music"]):
                 if t not in role_stem:
@@ -414,18 +417,20 @@ def render(spec_path, out, keep_stems=None, no_video=False):
                 ducked = work / f"stem-{t}.ducked.wav"
                 audio_duck.apply_envelope(role_stem[t], envp, ducked)
                 m = audio_duck.measure_depth(regions, role_stem[t], ducked, ramps)
-                m["problems"] = audio_duck.verdict(m)
+                m["problems"] = audio_duck.verdict(m, requested_db=float(duck.get("depth_db", 12.0)))
                 measured[t] = m
                 if keep_stems:
                     Path(keep_stems).mkdir(parents=True, exist_ok=True)
                     shutil.copy(role_stem[t], Path(keep_stems) / f"stem-{t}.preduck.wav")
                 role_stem[t] = ducked
             record["duck"] = {"under": under, "targets": duck.get("targets", ["music"]), "depth_db": duck.get("depth_db", 12.0), "attack_s": ramps["attack_s"],
-                              "release_s": ramps["release_s"], "hold_s": ramps["hold_s"], "lead_s": duck.get("lead_s", 0.0), "vad": vad,
+                              "release_s": ramps["release_s"], "hold_s": ramps["hold_s"], "lead_s": duck.get("lead_s", 0.0),
+                              "hold_through_s": hold_through, "vad": vad,
                               "regions": regions, "dips": [[round(a, 3), round(b, 3)] for a, b in dips],
                               "regions_frames": [[fr(a, p["fps"]), fr(b, p["fps"])] for a, b in regions], "measured": measured}
         mix = work / "mix.wav"
-        record["master"] = mix_and_master(list(role_stem.values()), p, mix, commands, work) if role_stem else None
+        if role_stem:
+            mix_stems(list(role_stem.values()), p, mix, commands)
         if keep_stems:
             Path(keep_stems).mkdir(parents=True, exist_ok=True)
             for role, w in role_stem.items():
@@ -454,16 +459,30 @@ def render(spec_path, out, keep_stems=None, no_video=False):
             if role_stem:
                 cmd += ["-map", f"{ain}:a"]
             W, H = p["size"]
+            encoded = (work / "unmastered.mov") if role_stem else out
             cmd += ["-c:v", "libx264", "-preset", "medium", "-crf", "15", "-pix_fmt", "yuv420p", "-profile:v", "high", "-r", f"{p['fps']:g}",
                     "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
-                    "-x264-params", "colorprim=bt709:transfer=bt709:colormatrix=bt709:range=tv", "-movflags", "+faststart", "-t", f"{p['duration_s']:.4f}"]
+                    "-x264-params", "colorprim=bt709:transfer=bt709:colormatrix=bt709:range=tv", "-t", f"{p['duration_s']:.4f}"]
             if role_stem:
-                cmd += ["-c:a", "aac", "-b:a", "192k", "-ar", str(SR)]
-            cmd += ["-y", str(out)]
+                cmd += ["-c:a", "pcm_f32le", "-ar", str(SR)]      # unmastered, float: audio_master encodes once, from this
+            else:
+                cmd += ["-movflags", "+faststart"]
+            cmd += ["-y", str(encoded)]
             commands.append([str(c) for c in cmd])
             rc, _, err = sh(cmd)
             if rc:
                 raise RenderError(f"video render failed: {err.strip()[-600:]}")
+            if role_stem:
+                m = p.get("master") or {}
+                mrec_path = out.with_suffix(".master.json")
+                for stale in (out, mrec_path):                    # this tool's own earlier render of the same name; audio_master never overwrites
+                    stale.unlink(missing_ok=True)
+                code, mrec = audio_master.master(encoded, out, destination=m.get("destination"), target=m.get("target_lufs"),
+                                                 tp=m.get("true_peak_dbtp"), limiter=bool(m.get("limiter", False)),
+                                                 lra_tol=float(m.get("lra_tol", 1.0)), record=mrec_path, with_advice=False)
+                record["master"] = {**mrec, "exit_code": code}
+                if code not in (0, 6):
+                    raise RenderError(f"audio_master {mrec.get('status')}: {'; '.join(mrec.get('problems') or [])}")
             record["output"] = str(out)
             h = hashlib.sha256()
             with open(out, "rb") as f:
@@ -565,11 +584,19 @@ def main(argv=None):
                 print(json.dumps(rec, indent=1))
             else:
                 m = rec.get("master") or {}
-                after = m.get("after") or {}
-                print(f"{rec['output']}  {rec['frames']} frames  loudness {after.get('I')} LUFS  true peak {after.get('TP')} dBTP  -> {path}")
-            return 0
+                res = m.get("result") or {}
+                print(f"{rec['output']}  {rec['frames']} frames  loudness {res.get('integrated_lufs')} LUFS  true peak {res.get('true_peak_dbtp')} dBTP"
+                      f"  master {m.get('status')}  -> {path}")
+                for prob in m.get("problems") or []:
+                    print("  MASTER: " + prob, file=sys.stderr)
+            return 6 if (rec.get("master") or {}).get("exit_code") == 6 else 0
         if a.cmd == "verify":
             rows = verify(a.record, a.export, a.window)
+            if not rows:
+                print("no cuts to verify: the record lists no hard cut (a fade or overlap is not a cut this tool can find)")
+                if a.json:
+                    print(json.dumps({"status": "no-cuts", "rows": []}))
+                return 3
             if a.json:
                 print(json.dumps(rows, indent=1))
             for r_ in rows:
