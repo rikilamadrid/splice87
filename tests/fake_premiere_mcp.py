@@ -11,6 +11,7 @@ behaviours the skill's builders must handle, as observed on Premiere 26.3:
 
 Behaviour from the environment:
   FAKE_PANEL      connected (default) | disconnected | late:N (connected from the Nth get_status on)
+  FAKE_PANEL_GONE_AFTER  N: the panel answers disconnected from the (N+1)th get_status on (needs FAKE_STATE)
   FAKE_HANG       a tool name that never answers (simulates a modal dialog in Premiere)
   FAKE_EXPOSE     comma-separated extra tool names to list
   FAKE_LOG        file: every request is appended as one JSON line
@@ -46,6 +47,8 @@ Behaviour from the environment:
   Sequence retention (native_retention.py): a seeded sequence may carry "media" (absolute paths) and "nests" (names of
   sequences it contains); save_project then writes a gzip Premiere-like project of exactly those (gzip XML, the shape
   lifecycle.sequence_media reads), so the saved file always mirrors the fake's sequences.
+  FAKE_ACTIVE_UNKNOWN_AFTER  N: once N mutations have been applied (0 = from the start) the connector reports the active
+                        sequence nowhere: get_project_info has no activeSequence and get_active_sequence answers an error
   FAKE_DELETE_FAIL      a sequence name whose delete_sequence answers an error
   FAKE_DELETE_NOOP      a sequence name whose delete_sequence answers success and removes nothing
   FAKE_DELETE_COLLATERAL  "A=B": deleting sequence A also removes sequence B (a kept one)
@@ -99,6 +102,11 @@ def load_state():
         state.update(saved)
         for n, info in state["media"].items():
             ITEMS[n] = tuple(info)
+
+
+def active_unknown():
+    after = os.environ.get("FAKE_ACTIVE_UNKNOWN_AFTER")
+    return after not in (None, "") and state["mutations"] >= int(after)
 
 
 def prproj_bytes():
@@ -178,6 +186,9 @@ def text(*objs, error=False):
 
 
 def connected():
+    gone = os.environ.get("FAKE_PANEL_GONE_AFTER")
+    if gone and state["status_calls"] > int(gone):
+        return False
     panel = os.environ.get("FAKE_PANEL", "connected")
     if panel.startswith("late:"):
         return state["status_calls"] >= int(panel.split(":")[1])
@@ -293,14 +304,18 @@ def tool(name, args):
         open_ = [{"name": pname, "path": path}]
         if os.environ.get("FAKE_OTHER_OPEN"):
             open_.append({"name": os.environ["FAKE_OTHER_OPEN"], "path": "/elsewhere/" + os.environ["FAKE_OTHER_OPEN"]})
-        return text({"name": pname, "path": path, "openProjects": open_,
-                     "activeSequence": state.get("active")})
+        info = {"name": pname, "path": path, "openProjects": open_, "activeSequence": state.get("active")}
+        if active_unknown():
+            del info["activeSequence"]
+        return text(info)
     if name == "set_active_sequence":
         if os.environ.get("FAKE_NO_ACTIVATE") != "yes":
             state["active"] = next(s["name"] for s in state["sequences"]
                                    if args["sequence"] in (s.get("id"), s["name"]))
         return text({"active": state.get("active")})
     if name == "get_active_sequence":
+        if active_unknown():
+            return text({"error": "no active sequence information available"}, error=True)
         s = next((s for s in state["sequences"] if s["name"] == state.get("active")), None)
         if not s:
             return text({"name": None})

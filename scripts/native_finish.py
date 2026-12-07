@@ -182,6 +182,10 @@ def main(argv=None):
             raise BuildError("--out must be an absolute path")
         if a.rounds < 1:
             raise BuildError("--rounds must be at least 1")
+        if a.retention == "apply" and not a.save:
+            raise BuildError("--retention apply needs --save: retention saves the project first, which would save this "
+                             "finish's gain changes without the director's go-ahead. Pass --save (after asking), or "
+                             "--retention report", 1)
         outputs = [out, *(round_path(out, n) for n in range(1, a.rounds + 1))]
         clash = [str(p) for p in outputs + [Path(f"{p}.round.json") for p in outputs[1:]]
                  if p.exists() or p.is_symlink()]
@@ -268,20 +272,28 @@ def main(argv=None):
             return 6
         if a.retention == "off" or native is None:
             return 0
-        # the review export is verified: the validated checkpoint at which obsolete native sequences may go
+        # the review export is verified: the validated checkpoint at which obsolete native sequences may go. The export and
+        # its QA are the result of this command: whatever happens below is reported, never turned into its exit code.
         import native_retention as NR
         mode = NR.resolve_mode(a.project, a.retention)
         if a.retention == "auto" and not a.save:
             mode = "report"
-        if lease:
-            lease()
-        with prc.open_client(a.project, a.timeout) as s:
-            connected, _ = s.status(wait=15)
-            outcome = NR.at_checkpoint(s, a.project, a.expect_project, mode, lease=lease, protect=[a.sequence, sq["id"]],
-                                    trigger="review-export") if connected \
-                else dict(mode=mode, exit=5, error="the connector is not connected: retention not run")
-        print(json.dumps({"retention": {k: outcome.get(k) for k in ("mode", "planned_removals", "removed", "backup", "error", "exit", "files")}}))
-        return outcome.get("exit", 0) if mode == "apply" else 0
+        try:
+            if lease:
+                lease()
+            with prc.open_client(a.project, a.timeout) as s:
+                connected, _ = s.status(wait=15)
+                outcome = NR.at_checkpoint(s, a.project, a.expect_project, mode, lease=lease, protect=[a.sequence, sq["id"]],
+                                           trigger="review-export") if connected \
+                    else dict(mode=mode, exit=5, outcome="failed", error="the connector is not connected: retention not run")
+        except (BuildError, prc.ClientError, OSError) as e:
+            outcome = dict(mode=mode, exit=getattr(e, "code", 2), outcome="failed", error=f"retention not run: {e}")
+        print(json.dumps({"retention": {k: outcome.get(k) for k in ("mode", "outcome", "planned_removals", "removed", "backup", "error",
+                                                                       "exit", "files")}}))
+        if outcome.get("exit"):
+            print(f"native_finish: the export is delivered, but native sequence retention did not finish: {outcome.get('error')}",
+                  file=sys.stderr)
+        return 0
     except (BuildError, prc.ClientError, OSError) as e:
         print(f"native_finish: {e}", file=sys.stderr)
         return getattr(e, "code", 2)

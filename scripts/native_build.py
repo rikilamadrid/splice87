@@ -2836,15 +2836,17 @@ def main(argv=None):
                               saved=False, journal=str(journal.path))
                 if isinstance(e, Paused):
                     report["paused"] = dict(e.info, message=str(e))
-            retention_exit = 0
             if (report.get("saved") and not report.get("readback_problems") and not report.get("paused")
                     and a.retention != "off"):
                 volumes.check()
                 import native_retention as NR
                 mode = NR.resolve_mode(a.project, a.retention)
+                # The build's own result stays authoritative: the retention outcome is reported (report["retention"],
+                # stderr below) and never changes this exit code.
                 report["retention"] = NR.at_checkpoint(client, a.project, a.expect_project, mode, lease=lease,
-                                                       protect=[target, a.name, str(b.seqid)], trigger="build")
-                retention_exit = report["retention"].get("exit", 0) if mode == "apply" else 0
+                                                       protect=[target, a.name, str(b.seqid)], trigger="build",
+                                                       swap_stop_gb=a.swap_stop_gb, memory_stop_gb=a.memory_stop_gb,
+                                                       growth_mb_per_op=a.growth_mb_per_op)
         volumes.check()
         if report.get("paused") and out.exists():
             out = out.with_name(out.stem + ".paused.json")      # never clobber an earlier complete report
@@ -2858,7 +2860,11 @@ def main(argv=None):
         if report.get("paused"):
             print(f"native_build: {report['paused']['message']}", file=sys.stderr)
             return host_memory.EXIT_PAUSED
-        return 6 if report["readback_problems"] else retention_exit
+        retention = report.get("retention") or {}
+        if retention.get("exit"):
+            print(f"native_build: the build is complete, but native sequence retention did not finish "
+                  f"({retention.get('outcome')}, exit {retention['exit']}): {retention.get('error')}", file=sys.stderr)
+        return 6 if report["readback_problems"] else 0
     except production_storage.Unavailable as e:
         if client is None or not client.sent_calls:
             print("native_build: " + STORAGE_STARTUP.format(why=e), file=sys.stderr)

@@ -240,14 +240,11 @@ def retention_report(production, keep=2, film=None, now=None, also_scan=()):
     package = root / 'exports' / 'delivery.json'
     declared_delivery = set()
     if os.path.lexists(package):
-        doc = cleanup._load_json(package) if not package.is_symlink() else None
-        if (not isinstance(doc, dict) or doc.get('kind') != 'film-editor/delivery-package'
-                or not isinstance(doc.get('master'), str) or not doc['master'].strip()
-                or not isinstance(doc.get('exports'), list) or not doc['exports']
-                or any(not isinstance(row, dict) or not isinstance(row.get('file'), str) or not row['file'].strip()
-                       for row in doc['exports'])):
-            ctx.blockers.append('delivery package is unreadable or has an unknown format')
+        problem = delivery_problem(root)
+        if problem:
+            ctx.blockers.append(problem)
         else:
+            doc = cleanup._load_json(package)
             # Keep declarations even if the spelling does not resolve on a case-sensitive filesystem.
             for name in cleanup._json_strings(doc):
                 declared_delivery.update(cleanup.keys_of(root / name))
@@ -552,6 +549,27 @@ def _input_keys(root, vctx):
                         for k in cleanup.keys_of(q):
                             out.setdefault(k, rec['source'])
     return out
+
+
+DELIVERY_UNREADABLE = 'delivery package is unreadable or has an unknown format'
+
+
+def delivery_problem(production):
+    """DELIVERY_UNREADABLE when exports/delivery.json exists but cannot be trusted (unreadable, oversized, a symlink,
+    not JSON, not the delivery-package format), else None. An unreadable package names nothing, so every consumer
+    must treat it as a blocker and keep what it cannot rule out, never as an empty package."""
+    import cleanup
+    package = Path(production) / 'exports' / 'delivery.json'
+    if not os.path.lexists(package):
+        return None
+    doc = cleanup._load_json(package) if not package.is_symlink() else None
+    if (not isinstance(doc, dict) or doc.get('kind') != 'film-editor/delivery-package'
+            or not isinstance(doc.get('master'), str) or not doc['master'].strip()
+            or not isinstance(doc.get('exports'), list) or not doc['exports']
+            or any(not isinstance(row, dict) or not isinstance(row.get('file'), str) or not row['file'].strip()
+                   for row in doc['exports'])):
+        return DELIVERY_UNREADABLE
+    return None
 
 
 def _delivered(root):
