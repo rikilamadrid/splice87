@@ -202,8 +202,9 @@ Commands:
   4. Retimed ranges (`speed`, `reverse`, `freeze`, remap, hold) are refused with the reason and alternatives, not approximated.
   5. VFR and mixed-rate sources map slot by slot (timeline slot k shows the picture displayed at in + k/rate); repeated
      and skipped source pictures are counted in the evidence.
-  Picture times come from the demuxer's packet timestamps when they are valid (no decode, so a long 4K file costs
-  seconds) and from the decoder otherwise; the table is cached by file identity and handed to the conform subprocess, so a
+  Picture times come from the demuxer's packet timestamps when they are valid and the earliest packet in presentation
+  order is a keyframe (no decode, so a long 4K file costs seconds) and from the decoder otherwise (an open-GOP HEVC or
+  H.264 stream copy-cut into MPEG-TS keeps leading pictures in its packets that the decoder never presents); the table is cached by file identity and handed to the conform subprocess, so a
   build probes and hashes each source once. The nominal rate is measured over the whole span (a 1 ms Matroska timebase
   does not make 29.97 fps look like 30.3). A clip whose source is already constant-rate at the timeline rate with zero origins
   passes through unchanged. Any other clip is rendered as an all-intra constant-rate segment (video re-encoded at CRF 8,

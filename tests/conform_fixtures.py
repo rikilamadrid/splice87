@@ -56,6 +56,22 @@ def make_source(path, *, rate="30", frames=90, video_offset=0.0, audio=False, au
     return path
 
 
+def make_open_gop_cut(path, *, cut_at=1.6, frames=150):
+    """HEVC with open GOPs and B pictures, stream-copied from a keyframe-aligned cut into MPEG-TS: the cut starts at a
+    CRA keyframe, so the leading (RASL) pictures that need the earlier GOP stay in the packets but the decoder drops
+    them. Packets then list more pictures than are decoded (122 against 120 with these settings)."""
+    path = Path(path)
+    whole = path.with_suffix(".whole.mp4")
+    graph = (f"color=c=gray:s={WIDTH}x{HEIGHT}:r=30,format=yuv420p,"
+             "geq=lum='if(lt(Y,36),255*mod(floor(N/pow(2,floor(X/16))),2),110)':cb=128:cr=128")
+    run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", graph, "-frames:v", str(frames), "-c:v",
+         "libx265", "-x265-params", "open-gop=1:keyint=30:bframes=4:log-level=0", "-tag:v", "hvc1", str(whole)])
+    run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-ss", str(cut_at), "-i", str(whole), "-c", "copy", "-f", "mpegts",
+         str(path)])
+    whole.unlink()
+    return path
+
+
 def picture_numbers(path, *, start=None, frames=None):
     """The barcode number of every decoded picture of `path`, in presentation order (no frame duplication)."""
     cmd = ["ffmpeg", "-nostdin", "-v", "error", "-i", str(path), "-map", "0:v:0", "-fps_mode", "passthrough"]

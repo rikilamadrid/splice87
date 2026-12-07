@@ -638,6 +638,35 @@ class SourceTables(unittest.TestCase):
         self.assertIs(first, again)
         self.assertEqual(probe.call_count, 1)
 
+    @unittest.skipUnless(HAVE_FFMPEG and "libx265" in subprocess.run(
+        ["ffmpeg", "-hide_banner", "-encoders"], capture_output=True, text=True).stdout, "libx265 not available")
+    def test_an_open_gop_copy_cut_does_not_take_its_origin_from_dropped_leading_pictures(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ts = cf.make_open_gop_cut(Path(tmp) / "open.ts")
+            decoded = cf.picture_numbers(ts)
+            packets = sc.af.picture_table(ts, method="frames")
+            # the premise: the demuxer lists more pictures than the decoder presents
+            listed = json.loads(subprocess.run(
+                ["ffprobe", "-v", "error", "-select_streams", "V:0", "-show_packets", "-show_entries", "packet=pts",
+                 "-of", "json", str(ts)], capture_output=True, text=True).stdout)["packets"]
+            self.assertGreater(len(listed), len(decoded))
+            self.assertEqual(len(packets["ticks"]), len(decoded))     # (this one is the decoder's table)
+            with self.assertRaises(ValueError) as refused:
+                sc.af.picture_table(ts, method="packets")
+            self.assertIn("not a keyframe", str(refused.exception))
+            sc.TABLES.clear()
+            table = sc.load_source(ts)
+            self.assertEqual(table["method"], "frames")
+            self.assertEqual(len(table["ticks"]), len(decoded))
+            # source time 1.0 s is the 31st decoded picture, counted from the first one the decoder presents
+            evidence = sc.plan_range(table, start=Fraction(1), frames=10, rate=Fraction(30))
+            self.assertEqual(evidence["first"]["index"], 30)
+            segment = Path(tmp) / "segment.mov"
+            evidence["segment"] = sc.render_segment(ts, table, evidence, segment)
+            self.assertEqual(cf.picture_numbers(segment), decoded[30:40])
+            self.assertTrue(sc.check_segment(segment, ts, table, evidence)["ok"])
+            sc.TABLES.clear()
+
     def test_invalid_packet_timestamps_fall_back_to_the_decoder(self):
         sc.TABLES.clear()
         real = sc.af.picture_table

@@ -53,9 +53,9 @@ def picture_table(source, timeout=None, method="frames"):
 
     method "frames" (default) reads the decoder's own PTS with ffprobe -show_frames and refuses on any decoder
     message. method "packets" reads the demuxer's packet PTS (no decode, so a long 4K file needs seconds); it is
-    refused with ValueError whenever the packets do not give one valid, distinct PTS per picture, and callers fall back
-    to "frames". The table is the single timestamp truth shared by `source-window` and the source conform
-    (source_conform.py). Times are exact Fractions of seconds; `origin` is the first presented picture."""
+    refused with ValueError whenever the packets do not give one valid, distinct PTS per picture or the earliest packet
+    in presentation order is not a keyframe (open-GOP leading pictures), and callers fall back to "frames". The table is the single timestamp truth shared by `source-window`
+    and the source conform (source_conform.py). Times are exact Fractions of seconds; `origin` is the first presented picture."""
     source = Path(source).resolve(strict=True)
     if not source.is_file():
         raise ValueError("source-window requires a local video file")
@@ -77,6 +77,12 @@ def picture_table(source, timeout=None, method="frames"):
     if method == "packets":
         frames = sorted((f for f in frames if "D" not in str(f.get("flags", ""))),
                         key=lambda f: int(f["pts"]) if "pts" in f else -1)
+        if frames and "K" not in str(frames[0].get("flags", "")):
+            # the earliest packet in presentation order is not a keyframe: an open-GOP stream cut at a keyframe
+            # (stream copy to .ts, for one) still carries leading pictures the decoder drops or conceals, so the
+            # packets list more pictures than are decoded and the origin would be one of those. Decode instead.
+            raise ValueError("the earliest packet in presentation order is not a keyframe; "
+                             "packet times do not name the decoded pictures")
     streams = data.get("streams", [])
     if not frames or len(streams) != 1:
         raise ValueError("no uniquely decoded video stream")
