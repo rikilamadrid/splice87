@@ -62,7 +62,7 @@ import backend_plan  # noqa: E402
 from backend_plan import PlanError, read_choice  # noqa: E402
 import backends  # noqa: E402
 import licences  # noqa: E402
-from backends import Unsupported  # noqa: E402
+from backends import Unsupported, safety  # noqa: E402
 
 BACKENDS = ("fablecut", "kdenlive-mlt")
 NATIVE = (None, "native", "native-parametric")
@@ -470,6 +470,21 @@ def cmd_build(a):
             print(json.dumps([{k: r[k] for k in ("key", "reason", "alternatives", "evidence")} for r in analysis["refused"]],
                              indent=2), file=sys.stderr)
             return 3
+    # The backend's own safety contract (its manifest) decides which leases the build holds: a project-only backend
+    # holds the project lease; the Premiere application lease is the operator's and native_build's to keep.
+    manifest = backend_plan.load_manifests()[backend]
+    try:
+        with safety.hold(manifest, a.project, note=f"independent build ({backend})") as held:
+            return _execute(a, production, backend, report, provenance, held, spec, analysis)
+    except safety.LeaseRefused as e:
+        print(f"refused: {e}", file=sys.stderr)
+        return 3
+    except safety.ContractMissing as e:
+        print(f"refused: the backend's safety contract is not usable: {e}", file=sys.stderr)
+        return 3
+
+
+def _execute(a, production, backend, report, provenance, held, spec, analysis):
     try:
         choice = record_first_choice(a.project, backend)
     except PlanError as e:
@@ -563,7 +578,8 @@ def cmd_build(a):
               "production_sha256": hashlib.sha256(Path(a.production).read_bytes()).hexdigest(),
               "conform": conform,
               "outcome": "synthetic-tested" if stage.get("ok") else "failed", "render": None,
-              "backend_choice": choice, "provenance": provenance}
+              "backend_choice": choice, "provenance": provenance,
+              "safety": {"contract": manifest_safety(backend), "held": held}}
     if stage.get("ok") and a.render:
         output = folder / (f"{name}.unmastered.mp4" if a.master else f"{name}.mp4")
         if backend == "fablecut":
@@ -658,6 +674,16 @@ def conform_readback(production, a, evidence_path, output, folder, name):
             "fully_verified": bool(report.get("fully_verified")),
             "audio_tolerance_ms": report.get("audio_tolerance_ms"),
             "evidence_level": report.get("evidence_level")}
+
+
+def manifest_safety(backend):
+    """The backend's declared checkpoint, readback and retention as the result records them (the contract it was
+    negotiated under), beside what was actually held."""
+    sf = backend_plan.load_manifests()[backend]["safety"]
+    return {"lease": {k: sf["lease"].get(k) for k in ("project", "application", "recovery")},
+            "checkpoint": sf["checkpoint"]["kind"], "readback": sf["readback"]["mechanism"],
+            "retention": sf["retention"]["keeps"],
+            "status": backends.weakest(*[sf[part]["status"] for part in backends.SAFETY_PARTS])}
 
 
 def record_first_choice(project, backend):

@@ -68,7 +68,7 @@ import tomllib
 import unicodedata
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from splice_home import data_home, default_home  # noqa: E402
+from splice_home import data_home, default_home, refuse_real_state  # noqa: E402
 
 HOME = Path.home()
 DATA = data_home()
@@ -259,6 +259,7 @@ def load(path, default=None):
 
 def save(path, data):
     path = Path(path)
+    refuse_real_state(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(f"{path.suffix}.{os.getpid()}.tmp")
     tmp.write_text(json.dumps(data, indent=2) + "\n")
@@ -275,6 +276,7 @@ def locked(path, wait=10.0, nowait=False, *, create=True):
     sub-agents each run this script as their own process). The lock is a file created
     exclusively next to the target; one left by a killed process is broken after 30 s."""
     lock = Path(f"{path}.lock")
+    refuse_real_state(lock)
     if create:
         lock.parent.mkdir(parents=True, exist_ok=True)
     deadline = time.monotonic() + wait
@@ -1162,6 +1164,7 @@ def cmd_claim(a):
 
 def release_one(path, env, project):
     """Give up a lease this session holds. Never removes a lease held, or left, by another session."""
+    refuse_real_state(path)
     with locked(path):
         state, lease = lease_state(path, env)
         if state == "mine":

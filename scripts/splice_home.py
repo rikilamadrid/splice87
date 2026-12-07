@@ -12,6 +12,7 @@ Under unittest (or a child of it) with neither variable set, a throwaway home re
 home. SPLICE87_ALLOW_REAL_HOME=1 opts out, for a deliberate native run.
 """
 import os
+import pwd
 import sys
 import tempfile
 from pathlib import Path
@@ -46,3 +47,25 @@ def data_home():
         os.environ["SPLICE87_TEST_ISOLATION"] = "1"
         return Path(_TEST_HOME)
     return default_home()
+
+
+def real_homes():
+    """The account's real data homes, from the password database and not from $HOME (a test may point $HOME at
+    a temp folder; it must not be able to hide the real one)."""
+    base = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    return [base / NEW, base / OLD]
+
+
+def refuse_real_state(path):
+    """Tests never take a real lease or write the real index (#70). Under unittest (or a child of it), a path inside
+    the real data home raises instead of being written; a deliberate native run opts out with
+    SPLICE87_ALLOW_REAL_HOME=1 (under_test() is then false) and so does anything outside a test."""
+    if not under_test():
+        return
+    shown = Path(os.path.abspath(os.path.expanduser(str(path))))
+    resolved = Path(os.path.realpath(shown))
+    for home in real_homes():
+        for target in {home, Path(os.path.realpath(home))}:
+            if any(candidate == target or target in candidate.parents for candidate in (shown, resolved)):
+                raise RuntimeError(f"a test tried to write {path}, inside the real data home {home}: "
+                                   "use FILM_EDITOR_HOME (a temp folder) or the isolated default")

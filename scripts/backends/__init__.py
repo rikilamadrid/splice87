@@ -108,6 +108,66 @@ def _with_status(record, where):
     return {**record, "status": word, "status_basis": basis}
 
 
+# Production safety, negotiated per backend (the `safety` block of each manifest, references/backends.md). A backend
+# declares what it needs and what it offers; nothing is reduced to a common denominator. Each part carries its own
+# status and evidence in the one vocabulary above, and none may claim more than the manifest's overall status.
+APPLICATION_LEASES = ("premiere",)          # keys of session.application_lease_path that a backend can require
+CHECKPOINT_KINDS = ("native-journal", "project-file", "none")
+RETENTION_KEEPS = ("project-file", "journal", "editable-sources", "receipts")
+SAFETY_PARTS = ("lease", "checkpoint", "readback", "retention")
+RECOVERY = "zombie-aware"                    # session.py recover / claim_one (#69, #89): the only recovery path
+
+
+def safety_problems(safety, role, overall):
+    """-> problems with a manifest's `safety` block (empty when it honours the contract)."""
+    if not isinstance(safety, dict):
+        return ["safety must be an object with lease, checkpoint, readback and retention"]
+    probs = [f"safety.{k} is required" for k in SAFETY_PARTS if not isinstance(safety.get(k), dict)]
+    probs += [f"safety.{k} is not a safety part" for k in safety if k not in SAFETY_PARTS]
+    if probs:
+        return probs
+    for name in SAFETY_PARTS:
+        part = safety[name]
+        try:
+            word = check_status(part.get("status"), f"safety.{name}")
+            if overall in RANK and RANK[word] > RANK[overall]:
+                probs.append(f"safety.{name}: status {word} is above the manifest's overall {overall}")
+        except StatusError as e:
+            probs.append(str(e))
+        ev = part.get("evidence")
+        if not (isinstance(ev, list) and ev and all(isinstance(x, str) and x for x in ev)):
+            probs.append(f"safety.{name}: a status needs its evidence")
+    lease = safety["lease"]
+    if not isinstance(lease.get("project"), bool):
+        probs.append("safety.lease.project must be true or false")
+    app = lease.get("application")
+    if app is not None and app not in APPLICATION_LEASES:
+        probs.append(f"safety.lease.application must be null or one of {', '.join(APPLICATION_LEASES)}")
+    if app is not None and lease.get("project") is not True:
+        probs.append("safety.lease: an application lease is always taken together with the project lease")
+    if role == "editor" and lease.get("project") is not True:
+        probs.append("safety.lease: an editor backend holds the project lease")
+    if lease.get("project") is False and role != "import":
+        probs.append("safety.lease: only a manual import target takes no lease")
+    if lease.get("project") or app:
+        if lease.get("recovery") != RECOVERY:
+            probs.append(f"safety.lease.recovery must be {RECOVERY!r} (session.py recover, the zombie-aware path)")
+    check = safety["checkpoint"]
+    if check.get("kind") not in CHECKPOINT_KINDS:
+        probs.append(f"safety.checkpoint.kind must be one of {', '.join(CHECKPOINT_KINDS)}")
+    if role == "editor" and check.get("kind") == "none":
+        probs.append("safety.checkpoint: an editor backend has a checkpoint")
+    for name in ("checkpoint", "readback"):
+        if not (isinstance(safety[name].get("mechanism"), str) and safety[name]["mechanism"].strip()):
+            probs.append(f"safety.{name}.mechanism must say how")
+    keeps = safety["retention"].get("keeps")
+    if not (isinstance(keeps, list) and all(k in RETENTION_KEEPS for k in keeps)):
+        probs.append(f"safety.retention.keeps must list only {', '.join(RETENTION_KEEPS)}")
+    elif role == "editor" and not {"project-file", "receipts"} <= set(keeps):
+        probs.append("safety.retention: an editor backend keeps its project file and its receipts")
+    return probs
+
+
 @dataclass(frozen=True)
 class Unsupported:
     reason: str

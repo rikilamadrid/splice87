@@ -187,5 +187,46 @@
  ],
  "validation": {
   "overall": "render-validated"
+ },
+ "safety": {
+  "lease": {
+   "project": true,
+   "application": null,
+   "recovery": "zombie-aware",
+   "enforced_by": null,
+   "note": "an engine writes overlays into the production, so the session that runs it holds the project lease; the engine scripts do not take it themselves yet",
+   "status": "implemented",
+   "evidence": [
+    "tests/test_lease_recovery.py (the project lease itself)"
+   ]
+  },
+  "checkpoint": {
+   "kind": "project-file",
+   "mechanism": "each render writes its editable source (HTML and JSON) beside the movie; the source is what is kept and re-rendered",
+   "resume": null,
+   "status": "implemented",
+   "evidence": [
+    "tests/test_web_render.py"
+   ]
+  },
+  "readback": {
+   "mechanism": "the rendered movie is probed for size, duration and alpha, and the editable source's sha256 is recorded",
+   "status": "implemented",
+   "evidence": [
+    "tests/test_web_render.py",
+    "scripts/verify_export.py"
+   ]
+  },
+  "retention": {
+   "keeps": [
+    "editable-sources",
+    "receipts"
+   ],
+   "note": "a rendered overlay without its editable source cannot be re-made: cleanup must keep the source",
+   "status": "researched",
+   "evidence": [
+    "scripts/backends/safety.py retention_keeps"
+   ]
+  }
  }
 }

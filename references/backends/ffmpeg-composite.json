@@ -208,5 +208,44 @@
  ],
  "validation": {
   "overall": "render-validated"
+ },
+ "safety": {
+  "lease": {
+   "project": true,
+   "application": null,
+   "recovery": "zombie-aware",
+   "enforced_by": null,
+   "note": "an engine writes overlays into the production, so the session that runs it holds the project lease; the engine scripts do not take it themselves yet",
+   "status": "implemented",
+   "evidence": [
+    "tests/test_lease_recovery.py (the project lease itself)"
+   ]
+  },
+  "checkpoint": {
+   "kind": "none",
+   "mechanism": "stateless: every output is regenerated from the recorded inputs and command, nothing resumes",
+   "resume": null,
+   "status": "implemented",
+   "evidence": [
+    "references/backends/ffmpeg-composite.json"
+   ]
+  },
+  "readback": {
+   "mechanism": "the output is probed (ffprobe) for size, duration and streams against what was asked",
+   "status": "implemented",
+   "evidence": [
+    "scripts/verify_export.py"
+   ]
+  },
+  "retention": {
+   "keeps": [
+    "receipts"
+   ],
+   "note": "a baked join or stem keeps only its receipt; the inputs are the production's own",
+   "status": "researched",
+   "evidence": [
+    "scripts/backends/safety.py retention_keeps"
+   ]
+  }
  }
 }

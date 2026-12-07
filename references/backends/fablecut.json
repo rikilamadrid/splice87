@@ -364,5 +364,48 @@
  "validation": {
   "overall": "render-validated",
   "not_production_proven_here": "Benchmark 001 is synthetic; an independent creative review of it had not been recorded in these reports."
+ },
+ "safety": {
+  "lease": {
+   "project": true,
+   "application": null,
+   "recovery": "zombie-aware",
+   "enforced_by": "independent_build.py build holds the project lease through scripts/backends/safety.py hold()",
+   "note": "project-only lease: FableCut has no application lease; its server and editor data are private to the build",
+   "status": "synthetic-tested",
+   "evidence": [
+    "tests/test_lease_recovery.py (real zombie process, isolated data home, no Adobe app)",
+    "tests/test_backend_safety.py"
+   ]
+  },
+  "checkpoint": {
+   "kind": "project-file",
+   "mechanism": "each build stages an isolated FableCut data folder, saves it, restarts the server and reopens it; the data folder and plan.json are the checkpoint, a failed build leaves its folder for inspection and a rebuild starts a new one",
+   "resume": null,
+   "status": "synthetic-tested",
+   "evidence": [
+    "tests/test_independent_adapters.py",
+    "tools/independence/test_fablecut_driver.py"
+   ]
+  },
+  "readback": {
+   "mechanism": "the reopened project is compared with the compiled plan (fablecut.verify) and its placement with the intended production (production_model.readback)",
+   "status": "synthetic-tested",
+   "evidence": [
+    "tests/test_independent_adapters.py"
+   ]
+  },
+  "retention": {
+   "keeps": [
+    "project-file",
+    "editable-sources",
+    "receipts"
+   ],
+   "note": "the editor data folder is the project file; proxies are derived and not listed",
+   "status": "researched",
+   "evidence": [
+    "scripts/backends/safety.py retention_keeps"
+   ]
+  }
  }
 }

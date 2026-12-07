@@ -125,5 +125,42 @@
  "validation": {
   "overall": "researched",
   "import_only": true
+ },
+ "safety": {
+  "lease": {
+   "project": false,
+   "application": null,
+   "recovery": null,
+   "enforced_by": null,
+   "note": "a manual import target: SPLICE 87 writes nothing to Resolve and never drives it, so there is nothing to lease",
+   "status": "researched",
+   "evidence": [
+    "references/backends/resolve-import.json"
+   ]
+  },
+  "checkpoint": {
+   "kind": "none",
+   "mechanism": "manual: a person imports the FCP7 XML by hand",
+   "resume": null,
+   "status": "researched",
+   "evidence": [
+    "references/backends/resolve-import.json"
+   ]
+  },
+  "readback": {
+   "mechanism": "manual: a person inspects the imported timeline; nothing is read back by SPLICE 87",
+   "status": "researched",
+   "evidence": [
+    "references/backends/resolve-import.json"
+   ]
+  },
+  "retention": {
+   "keeps": [],
+   "note": "nothing of Resolve's is kept: the FCP7 XML is the production's own export",
+   "status": "researched",
+   "evidence": [
+    "references/backends/resolve-import.json"
+   ]
+  }
  }
 }

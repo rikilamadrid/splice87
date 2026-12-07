@@ -138,6 +138,7 @@ jobs:
           python3 splice87/tests/test_backend_status.py
           python3 splice87/tests/test_backend_switching.py
           python3 splice87/tests/test_licences.py
+          python3 splice87/tests/test_backend_safety.py
       - name: Source conform (generated frame-numbered ffmpeg fixtures; the MLT cases skip without melt)
         run: python3 splice87/tests/test_source_conform.py
       - name: Release gate logic

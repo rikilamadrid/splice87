@@ -331,5 +331,49 @@
  "validation": {
   "overall": "render-validated",
   "gui_editing": "researched"
+ },
+ "safety": {
+  "lease": {
+   "project": true,
+   "application": null,
+   "recovery": "zombie-aware",
+   "enforced_by": "independent_build.py build holds the project lease through scripts/backends/safety.py hold()",
+   "note": "project-only lease: melt and Kdenlive hold no application lease",
+   "status": "synthetic-tested",
+   "evidence": [
+    "tests/test_lease_recovery.py (real zombie process, isolated data home, no Adobe app)",
+    "tests/test_backend_safety.py"
+   ]
+  },
+  "checkpoint": {
+   "kind": "project-file",
+   "mechanism": "the .kdenlive project is written once and is the checkpoint; a render can be repeated from it, an unmastered render stays beside the master",
+   "resume": null,
+   "status": "synthetic-tested",
+   "evidence": [
+    "tests/test_independent_adapters.py",
+    "tools/independence/test_kdenlive_readback.py"
+   ]
+  },
+  "readback": {
+   "mechanism": "the written project is read back (kdenlive_readback) and compared with the intended clips, trims and titles (kdenlive_mlt.verify)",
+   "status": "synthetic-tested",
+   "evidence": [
+    "tests/test_independent_adapters.py",
+    "tools/independence/test_kdenlive_readback.py"
+   ]
+  },
+  "retention": {
+   "keeps": [
+    "project-file",
+    "editable-sources",
+    "receipts"
+   ],
+   "note": "opening the project in the Kdenlive window for hand editing is not verified, so it is kept as a render recipe",
+   "status": "researched",
+   "evidence": [
+    "scripts/backends/safety.py retention_keeps"
+   ]
+  }
  }
 }

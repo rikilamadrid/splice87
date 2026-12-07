@@ -124,6 +124,38 @@ record and the stage receipt; the Premiere adapter writes it into its build resu
 unverified assets; `--require-provenance` refuses before anything is written (and before a first-build backend choice
 is recorded). Only the director can supply an asset's licence: the skill never fills one in.
 
+## Production safety (`safety` in each manifest, `scripts/backends/safety.py`)
+
+Every manifest carries a `safety` block that says what protects a production built through that backend. Four parts,
+each with its own `status` (same vocabulary, never above the manifest's overall status) and `evidence`:
+
+| Part | Declares |
+|---|---|
+| `lease` | `project` (needs the project lease, `.film-editor/lease.json`), `application` (`null` or `"premiere"`), `recovery: "zombie-aware"`, `enforced_by`, `note` |
+| `checkpoint` | `kind`: `native-journal` (Premiere's operation journal), `project-file` (the one structured project file, FableCut and MLT) or `none` |
+| `readback` | how the result is read back and compared (`production_model.readback` for the editors) |
+| `retention` | `keeps`, a subset of `project-file`, `journal`, `editable-sources`, `receipts`: what cleanup and archiving must not remove |
+
+Premiere uses the existing application leases (the machine-wide Premiere lease plus the project lease). FableCut and
+Kdenlive/MLT use project-only leases. The engines declare the project lease and a checkpoint; `resolve-import` declares
+none and is `researched`. A manifest with no valid `safety` block fails validation and its backend cannot build.
+
+There is no second lease system. `backends.safety.hold(manifest, project)` takes the project lease through
+`session.claim_one` for the length of an independent build and releases only what it took. A live holder, or native
+operations in flight that nobody has confirmed, refuse it; a stale or zombie holder goes through the same recovery path
+as `session.py recover` (#69, #89). An application lease is verified, never claimed. Without a harness session no lease
+can be owned, so nothing is written: a free lease passes (reported `checked-only`) and a held one refuses. `plan`
+prints a `leases:` line and the weakest production-safety status among the backends it uses.
+
+Retention is `researched` for every backend: the manifest says what must be kept, but no retention code reads it yet.
+Retention code should call `backends.safety.retention_keeps(root)` (the recorded backend, or the one implied by
+existing Premiere work) and honour `keeps`.
+
+Tests never take a real lease (#70). Under test, `splice_home` isolates to a temporary home, and
+`splice_home.refuse_real_state(path)` (called by `session.py` and `adobe_common.py` before any lease or index write)
+raises if a write targets the real home. `SPLICE87_ALLOW_REAL_HOME=1` is the opt-out for a native session.
+`tests/test_backend_safety.py` also lints lease-touching test modules for the isolation guard.
+
 ## Discovery and planning (`scripts/backend_plan.py`)
 
 ```sh

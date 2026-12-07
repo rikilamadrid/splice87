@@ -176,5 +176,47 @@
  ],
  "validation": {
   "overall": "render-validated"
+ },
+ "safety": {
+  "lease": {
+   "project": true,
+   "application": null,
+   "recovery": "zombie-aware",
+   "enforced_by": null,
+   "note": "an engine writes overlays into the production, so the session that runs it holds the project lease; the engine scripts do not take it themselves yet",
+   "status": "implemented",
+   "evidence": [
+    "tests/test_lease_recovery.py (the project lease itself)"
+   ]
+  },
+  "checkpoint": {
+   "kind": "project-file",
+   "mechanism": "each render writes its editable source (the style and plan JSON) beside the movie; the source is what is kept and re-rendered",
+   "resume": null,
+   "status": "implemented",
+   "evidence": [
+    "tests/test_motion_lifecycle.py",
+    "tests/test_map_treatments.py"
+   ]
+  },
+  "readback": {
+   "mechanism": "the rendered movie is probed for size, duration and alpha, and the editable source is recorded with its sha256",
+   "status": "implemented",
+   "evidence": [
+    "tests/test_motion_lifecycle.py",
+    "scripts/verify_export.py"
+   ]
+  },
+  "retention": {
+   "keeps": [
+    "editable-sources",
+    "receipts"
+   ],
+   "note": "map data is re-downloadable and pinned by SHA-256; the source and the movie's receipt are kept",
+   "status": "researched",
+   "evidence": [
+    "scripts/backends/safety.py retention_keeps"
+   ]
+  }
  }
 }

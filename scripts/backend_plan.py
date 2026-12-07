@@ -44,7 +44,8 @@ SKILL = HERE.parent
 sys.path.insert(0, str(HERE))
 import production_model as pm  # noqa: E402
 from backends import (ROLES, ROUTES, STATUS, TECHNICAL_STATUS, StatusError, check_status,  # noqa: E402
-                      normalize_capabilities, normalize_record, stamp, status_of, weakest)
+                      normalize_capabilities, normalize_record, safety_problems, stamp, status_of, weakest,
+                      LOWEST, SAFETY_PARTS)
 
 MANIFESTS = SKILL / "references" / "backends"
 SCHEMA = "splice87.backend/1"
@@ -143,6 +144,7 @@ def validate_manifest(m):
         probs.append("validation.overall must be one of the status words")
     if "status" in m and m["status"] != (m.get("validation") or {}).get("overall"):
         probs.append("status must equal validation.overall (one overall status per backend)")
+    probs += safety_problems(m.get("safety"), m.get("role"), (m.get("validation") or {}).get("overall"))
     return probs
 
 
@@ -520,6 +522,32 @@ def _score(rows, manifests, avail, primary, min_validation):
             sum(VRANK[x["status"]] for x in res))
 
 
+def production_safety(manifests, used):
+    """What each backend a plan uses needs and offers for production safety, side by side. Negotiated, not reduced
+    to a common denominator: every backend keeps its own lease, checkpoint, readback and retention, and the plan
+    only lists the leases the whole run needs and the weakest part, so the director sees the real floor."""
+    rows, leases = [], []
+    for b in used:
+        sf = manifests[b].get("safety")
+        if not sf:                      # a manifest without the block is refused by validate_manifest; say so here too
+            rows.append({"backend": b, "declared": False, "status": LOWEST})
+            continue
+        rows.append({"backend": b, "declared": True, "status": weakest(*[sf[part]["status"] for part in SAFETY_PARTS]),
+                     "lease": {k: sf["lease"].get(k) for k in ("project", "application", "recovery", "status")},
+                     "checkpoint": {"kind": sf["checkpoint"]["kind"], "resume": sf["checkpoint"].get("resume"),
+                                    "status": sf["checkpoint"]["status"]},
+                     "readback": {"mechanism": sf["readback"]["mechanism"], "status": sf["readback"]["status"]},
+                     "retention": {"keeps": sf["retention"]["keeps"], "status": sf["retention"]["status"]}})
+        for key in (["project"] if sf["lease"].get("project") else []) + (
+                [sf["lease"]["application"]] if sf["lease"].get("application") else []):
+            entry = next((x for x in leases if x["lease"] == key), None)
+            if entry is None:
+                entry = {"lease": key, "required_by": []}
+                leases.append(entry)
+            entry["required_by"].append(b)
+    return {"backends": rows, "leases": leases, "weakest": weakest(*[r["status"] for r in rows]) if rows else None}
+
+
 def plan(doc, disc, manifests, prefer=None, recorded=None, change_reason=None, assume=(), min_validation="implemented"):
     """Resolve every element of a production to a backend or a reason. Never changes the recorded backend."""
     if min_validation not in VRANK:
@@ -577,7 +605,8 @@ def plan(doc, disc, manifests, prefer=None, recorded=None, change_reason=None, a
     warnings = [{"backend": b, "op": op, "count": len(ids), "ids": ids, "warning": w}
                 for (b, op, w), ids in sorted(wgroups.items())]
     mode = "edit" if manifests[primary].get("editable_workflow", True) else "render"
-    return {"production": doc.get("name"), "warnings": warnings,
+    safety = production_safety(manifests, used)
+    return {"production": doc.get("name"), "warnings": warnings, "safety": safety,
             "primary": {"backend": primary, "source": source, "mode": mode,
                         "status": _overall(manifests[primary])},
             "assumed": sorted(set(assume)), "min_validation": min_validation, "elements": res, "refused": refused,
@@ -614,6 +643,10 @@ def _print_plan(p):
         print(f"skipped {r['op']} x{len(p['skipped'])}: {r['reason']}")
     for m in p["manual_interventions"]:
         print(f"manual ({m['backend']}): {m['op']} by {m['who']}")
+    sf = p.get("safety")
+    if sf and sf["backends"]:
+        print("leases: " + (", ".join(f"{x['lease']} ({', '.join(x['required_by'])})" for x in sf["leases"]) or "none")
+              + f"; weakest production-safety status {sf['weakest']}")
 
 
 def main(argv=None):

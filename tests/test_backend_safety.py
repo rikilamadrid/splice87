@@ -1,0 +1,482 @@
+#!/usr/bin/env python3
+"""Production safety expressed through each backend's capability contract: the leases it needs (Premiere's existing
+application lease, project-only leases for FableCut and Kdenlive/MLT), the zombie-aware recovery path, checkpoint,
+readback and retention, negotiated per backend and never reduced to a common denominator. Also the guard that keeps
+every test away from a real lease (#70). Real processes (a real zombie), isolated data home and temp projects; no
+Adobe application, nothing outside temp folders.
+
+    python3 tests/test_backend_safety.py
+"""
+import contextlib
+import copy
+import io
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from hashlib import sha256
+from pathlib import Path
+from unittest import mock
+
+SKILL = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(SKILL / "scripts"))
+sys.path.insert(0, str(SKILL / "tests"))
+from fe_testkit import ModuleEnv  # noqa: E402
+import adobe_common  # noqa: E402
+import backend_plan as bp  # noqa: E402
+import backends  # noqa: E402
+import independent_build as ib  # noqa: E402
+import session as S  # noqa: E402
+import splice_home  # noqa: E402
+from backends import safety  # noqa: E402
+from test_lease_recovery import Zombie, gone_pid, started  # noqa: E402
+
+ENV = ModuleEnv.temp_home(prefix="fe-backend-safety-home-")
+ENV.install(globals())
+EDIT = json.loads((SKILL / "tests" / "fixtures" / "benchmark001_edit.json").read_text())
+EDITORS = ("premiere-native", "fablecut", "kdenlive-mlt")
+
+
+def manifests():
+    return copy.deepcopy(bp.load_manifests())
+
+
+def available(*ids):
+    return {i: {"status": "available", "missing": [], "name": i, "dependencies": []} for i in ids}
+
+
+class TheContract(unittest.TestCase):
+    def test_every_manifest_declares_a_valid_safety_contract_with_evidence_that_exists(self):
+        for bid, m in manifests().items():
+            self.assertEqual(bp.validate_manifest(m), [], bid)
+            sf = safety.contract(m)
+            self.assertEqual(set(sf), set(backends.SAFETY_PARTS), bid)
+            for name, part in sf.items():
+                self.assertIn(part["status"], backends.TECHNICAL_STATUS, (bid, name))
+                for item in part["evidence"]:
+                    target = re.split(r" \(", item)[0].split(" ")[0]
+                    if "/" in target and not target.startswith("http"):
+                        self.assertTrue((SKILL / target).exists(), (bid, name, target))
+
+    def test_leases_follow_what_each_backend_really_needs(self):
+        ms = manifests()
+        for bid in EDITORS:
+            lease = ms[bid]["safety"]["lease"]
+            self.assertTrue(lease["project"], bid)
+            self.assertEqual(lease["recovery"], "zombie-aware", bid)
+        self.assertEqual(ms["premiere-native"]["safety"]["lease"]["application"], "premiere")
+        for bid in ("fablecut", "kdenlive-mlt", "web-render", "kit-swift", "ffmpeg-composite"):
+            self.assertIsNone(ms[bid]["safety"]["lease"]["application"], bid)
+        self.assertFalse(ms["resolve-import"]["safety"]["lease"]["project"], "nothing of Resolve is driven")
+        for bid, m in ms.items():          # the older resource flag says the same thing
+            self.assertEqual(bool(m["resources"]["needs_app_lease"]), m["safety"]["lease"]["application"] is not None, bid)
+
+    def test_the_premiere_contract_names_the_lease_session_py_keeps_and_native_build_checks(self):
+        import inspect
+        import native_build
+        key = manifests()["premiere-native"]["safety"]["lease"]["application"]
+        self.assertIn(key, backends.APPLICATION_LEASES)
+        self.assertEqual(S.application_lease_path(key), S.PREMIERE_LEASE)
+        self.assertIn('"--premiere"', inspect.getsource(native_build.check_lease))
+        for app in backends.APPLICATION_LEASES:      # every key a manifest may name resolves to a real lease file
+            self.assertIsInstance(S.application_lease_path(app), Path)
+
+    def test_the_contract_is_validated_and_each_rule_has_a_failing_case(self):
+        base = manifests()
+
+        def broken(bid, edit):
+            m = copy.deepcopy(base[bid])
+            edit(m["safety"])
+            return " | ".join(bp.validate_manifest(m))
+
+        cases = [
+            ("fablecut", lambda s: s.pop("lease"), "safety.lease is required"),
+            ("fablecut", lambda s: s.update(extra={}), "not a safety part"),
+            ("fablecut", lambda s: s["readback"].update(status="verified"), "not a status word"),
+            ("fablecut", lambda s: s["readback"].update(status="production-proven"), "above the manifest's overall"),
+            ("fablecut", lambda s: s["readback"].update(evidence=[]), "needs its evidence"),
+            ("fablecut", lambda s: s["lease"].update(project=False), "an editor backend holds the project lease"),
+            ("fablecut", lambda s: s["lease"].update(application="photoshop"), "application must be null or one of"),
+            ("kit-swift", lambda s: s["lease"].update(project=False, application="premiere"),
+             "taken together with the project lease"),
+            ("kit-swift", lambda s: s["lease"].update(project=False), "only a manual import target"),
+            ("fablecut", lambda s: s["lease"].update(recovery="kill-the-parent"), "zombie-aware"),
+            ("fablecut", lambda s: s["checkpoint"].update(kind="magic"), "checkpoint.kind must be one of"),
+            ("fablecut", lambda s: s["checkpoint"].update(kind="none"), "an editor backend has a checkpoint"),
+            ("fablecut", lambda s: s["checkpoint"].update(mechanism=""), "mechanism must say how"),
+            ("fablecut", lambda s: s["retention"].update(keeps=["everything"]), "keeps must list only"),
+            ("fablecut", lambda s: s["retention"].update(keeps=["project-file"]), "keeps its project file and its receipts"),
+        ]
+        for bid, edit, needle in cases:
+            self.assertIn(needle, broken(bid, edit), needle)
+        m = copy.deepcopy(base["fablecut"])
+        del m["safety"]
+        self.assertIn("safety must be an object", " | ".join(bp.validate_manifest(m)))
+        with self.assertRaises(safety.ContractMissing):
+            safety.contract(m)
+
+    def test_nothing_overclaims_and_retention_is_declared_not_pretended(self):
+        for bid, m in manifests().items():
+            overall = m["validation"]["overall"]
+            for name, part in m["safety"].items():
+                self.assertLessEqual(backends.RANK[part["status"]], backends.RANK[overall], (bid, name))
+            self.assertEqual(m["safety"]["retention"]["status"], "researched",
+                             f"{bid}: no retention code reads `keeps` yet, so it cannot be tested")
+
+    def test_plan_lists_each_backends_own_contract_and_the_union_of_leases(self):
+        ms = manifests()
+        disc = available(*ms)
+        plan = bp.plan(EDIT, disc, ms, prefer="premiere-native")
+        rows = {r["backend"]: r for r in plan["safety"]["backends"]}
+        self.assertIn("premiere-native", rows)
+        self.assertEqual(rows["premiere-native"]["lease"]["application"], "premiere")
+        self.assertEqual(rows["premiere-native"]["checkpoint"]["kind"], "native-journal")
+        self.assertEqual({x["lease"] for x in plan["safety"]["leases"]} >= {"project", "premiere"}, True)
+        premiere_only = [x for x in plan["safety"]["leases"] if x["lease"] == "premiere"][0]
+        self.assertEqual(premiere_only["required_by"], ["premiere-native"])
+        fable = bp.plan(EDIT, disc, ms, prefer="fablecut")
+        self.assertEqual([x["lease"] for x in fable["safety"]["leases"]], ["project"],
+                         "FableCut needs no Premiere lease and the plan does not ask for one")
+        fr = {r["backend"]: r for r in fable["safety"]["backends"]}["fablecut"]
+        self.assertEqual((fr["checkpoint"]["kind"], fr["lease"]["application"]), ("project-file", None))
+        self.assertNotEqual(rows["premiere-native"]["checkpoint"]["status"], fr["checkpoint"]["status"],
+                            "each backend is judged on its own evidence")
+        self.assertIn(plan["safety"]["weakest"], backends.TECHNICAL_STATUS)
+
+    def test_a_manifest_without_the_contract_is_visible_in_the_plan_not_assumed_safe(self):
+        ms = manifests()
+        del ms["fablecut"]["safety"]
+        plan = bp.plan(EDIT, available(*ms), ms, prefer="fablecut")
+        row = [r for r in plan["safety"]["backends"] if r["backend"] == "fablecut"][0]
+        self.assertEqual((row["declared"], row["status"]), (False, "researched"))
+
+    def test_the_printed_plan_names_the_leases_and_the_floor(self):
+        ms = manifests()
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            bp._print_plan(bp.plan(EDIT, available(*ms), ms, prefer="fablecut"))
+        self.assertRegex(buf.getvalue(), r"leases: project \(fablecut[^)]*\); weakest production-safety status \w")
+
+    def test_retention_hook_reports_what_the_productions_backend_keeps(self):
+        root = Path(tempfile.mkdtemp(prefix="fe-keeps-"))
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        self.assertEqual(safety.retention_keeps(root), {"backend": None, "keeps": [], "status": None,
+                                                        "declared": False, "implied": False})
+        (root / "Film.prproj").write_bytes(b"x")
+        got = safety.retention_keeps(root)
+        self.assertEqual((got["backend"], got["implied"]), ("premiere-native", True))
+        self.assertEqual(set(got["keeps"]), {"project-file", "journal", "editable-sources", "receipts"})
+        (root / "editing").mkdir()
+        bp.select(root, "fablecut", available("fablecut"), bp.load_manifests(), change_reason="trial")
+        got = safety.retention_keeps(root)
+        self.assertEqual((got["backend"], got["implied"], got["declared"]), ("fablecut", False, True))
+        self.assertIn("editable-sources", got["keeps"])
+        for m in manifests().values():
+            self.assertTrue(set(m["safety"]["retention"]["keeps"]) <= set(backends.RETENTION_KEEPS))
+
+
+class Leases(unittest.TestCase):
+    """hold() over the real session.py lease code: a real `sleep` process is this session, a real zombie is a stale
+    holder, and a vanished pid is a holder that left. The project lives in a temp folder."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="fe-hold-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.proj = self.tmp / "film"
+        (self.proj / ".film-editor" / "builds").mkdir(parents=True)
+        self.lease = self.proj / ".film-editor" / "lease.json"
+        self.me_proc = subprocess.Popen(["sleep", "120"])
+        self.addCleanup(lambda: (self.me_proc.kill(), self.me_proc.wait()))
+        time.sleep(0.2)
+        self.me = {"pid": self.me_proc.pid, "pid_started": started(self.me_proc.pid), "harness": "claude-code",
+                   "config_dir": "c", "account": "a", "thread_id": None, "server_pid": None,
+                   "workstation": os.uname().nodename}
+        self.premiere = self.tmp / "premiere-lease.json"
+        patches = [mock.patch.object(S, "environment", lambda override=None: self.me),
+                   mock.patch.object(S, "PREMIERE_LEASE", self.premiere),
+                   mock.patch.object(S, "DATA", self.tmp),
+                   mock.patch.object(S, "OUTSTANDING", self.tmp / "outstanding.json")]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        self.ms = manifests()
+
+    def hold(self, bid="fablecut", **kw):
+        return safety.hold(self.ms[bid], self.proj, **kw)
+
+    def events(self):
+        f = self.proj / ".film-editor" / "handoffs.jsonl"
+        return [json.loads(line) for line in f.read_text().splitlines()] if f.exists() else []
+
+    def quiet(self):
+        return contextlib.redirect_stdout(io.StringIO())
+
+    def write_holder(self, holder, path=None, **extra):
+        (path or self.lease).write_text(json.dumps(dict(
+            holder=holder, project=str(self.proj), claimed_at="2026-12-01T10:00:00+01:00", generation=3, **extra)))
+
+    def test_a_project_only_backend_holds_the_project_lease_and_releases_it(self):
+        with self.quiet(), self.hold() as report:
+            self.assertEqual([(x["lease"], x["action"]) for x in report["leases"]], [("project", "claimed")])
+            self.assertEqual(report["recovery"], "zombie-aware")
+            held = json.loads(self.lease.read_text())
+            self.assertEqual(held["holder"]["pid"], self.me["pid"])
+            self.assertFalse(self.premiere.exists(), "FableCut and MLT never touch the Premiere lease")
+        self.assertFalse(self.lease.exists())
+        self.assertEqual([e["event"] for e in self.events()], ["claim", "release"])
+
+    def test_it_is_released_when_the_build_fails_and_a_lease_already_held_is_left_alone(self):
+        with self.quiet():
+            with self.assertRaises(RuntimeError):
+                with self.hold():
+                    raise RuntimeError("the build failed")
+            self.assertFalse(self.lease.exists())
+            self.assertIsNotNone(S.claim_one(self.lease, self.me, self.proj, "operator"))
+            with self.hold() as report:
+                self.assertEqual([x["action"] for x in report["leases"]], ["already-held"])
+        self.assertTrue(self.lease.exists(), "a lease the operator claimed is not ours to release")
+
+    def test_a_live_holder_blocks_the_build_and_nothing_changes(self):
+        other = subprocess.Popen(["sleep", "60"])
+        self.addCleanup(lambda: (other.kill(), other.wait()))
+        time.sleep(0.2)
+        self.write_holder({"pid": other.pid, "pid_started": started(other.pid), "harness": "codex", "config_dir": "~/.codex"},
+                          heartbeat_at="2020-01-01T00:00:00+00:00")
+        before = self.lease.read_bytes()
+        with self.quiet(), self.assertRaises(safety.LeaseRefused) as cm:
+            with self.hold():
+                self.fail("the body must not run")
+        self.assertIn("session.py recover", str(cm.exception))
+        self.assertIn("Nothing was taken or stopped", str(cm.exception))
+        self.assertEqual(self.lease.read_bytes(), before, "a stale heartbeat never overrides a live holder")
+        self.assertTrue(other.poll() is None, "and nothing was signalled")
+
+    def test_a_zombie_holder_is_recovered_by_the_zombie_aware_path_and_nothing_is_killed(self):
+        with Zombie() as z:
+            self.write_holder({"pid": z.pid, "pid_started": started(z.pid), "harness": "codex", "config_dir": "~/.codex"})
+            with self.quiet(), self.hold() as report:
+                self.assertEqual([x["action"] for x in report["leases"]], ["taken-over-stale"])
+                self.assertEqual(json.loads(self.lease.read_text())["holder"]["pid"], self.me["pid"])
+            takeover = [e for e in self.events() if e["event"] == "takeover-stale"][0]
+            self.assertIn("zombie", takeover["reason"])
+            self.assertTrue(S.sh("ps", "-o", "pid=", "-p", str(z.parent.pid)), "the zombie's parent was left running")
+            z.parent.stdout.close()
+
+    def test_unconfirmed_native_operations_hold_the_claim_back_until_acknowledged(self):
+        (self.proj / ".film-editor" / "builds" / "Film v01.jsonl").write_text(
+            json.dumps({"ev": "intent", "key": "p:b", "t": "2026-12-01T10:02:00"}) + "\n")
+        self.write_holder({"pid": gone_pid(), "pid_started": "x", "harness": "codex"})
+        before = self.lease.read_bytes()
+        with self.quiet(), self.assertRaises(safety.LeaseRefused):
+            with self.hold():
+                self.fail("held back")
+        self.assertEqual(self.lease.read_bytes(), before)
+        with self.quiet(), self.hold(acknowledge_inflight=True) as report:
+            self.assertEqual([x["action"] for x in report["leases"]], ["taken-over-stale"])
+        self.assertEqual([o["key"] for o in self.events()[0]["inflight"]], ["p:b"])
+
+    def test_without_an_identifiable_session_no_lease_is_written(self):
+        self.me = dict(self.me, pid=None, pid_started=None)
+        with self.quiet(), self.hold() as report:
+            self.assertEqual([x["action"] for x in report["leases"]], ["checked-only"])
+            self.assertFalse(self.lease.exists(), "a lease nobody could own or release is never written")
+        other = subprocess.Popen(["sleep", "60"])
+        self.addCleanup(lambda: (other.kill(), other.wait()))
+        time.sleep(0.2)
+        self.write_holder({"pid": other.pid, "pid_started": started(other.pid)})
+        with self.quiet(), self.assertRaises(safety.LeaseRefused):
+            with self.hold():
+                self.fail("held")
+        self.write_holder({"pid": gone_pid(), "pid_started": "x"})
+        with self.quiet(), self.assertRaises(safety.LeaseRefused):
+            with self.hold():
+                self.fail("a stale lease needs a session to take it over")
+
+    def test_premiere_needs_the_application_lease_and_hold_only_verifies_it(self):
+        with self.quiet(), self.assertRaises(safety.LeaseRefused) as cm:
+            with self.hold("premiere-native"):
+                self.fail("no Premiere lease is held")
+        self.assertIn("not held by this session", str(cm.exception))
+        self.assertFalse(self.premiere.exists(), "hold never claims the application lease")
+        self.assertFalse(self.lease.exists(), "and took nothing else on the way")
+        with self.quiet():
+            S.claim_one(self.premiere, self.me, self.proj, "operator")
+            with self.hold("premiere-native") as report:
+                self.assertEqual([(x["lease"], x["action"]) for x in report["leases"]],
+                                 [("project", "claimed"), ("premiere", "verified-held")])
+            self.assertTrue(self.premiere.exists(), "the operator's Premiere lease is untouched")
+            self.assertFalse(self.lease.exists())
+
+    def test_a_backend_that_needs_no_lease_does_not_even_read_the_session(self):
+        with mock.patch.object(S, "environment", side_effect=AssertionError("must not be read")):
+            with self.hold("resolve-import") as report:
+                self.assertEqual(report["leases"], [])
+
+    def test_the_requirements_name_the_real_lease_files(self):
+        self.assertEqual([(r["name"], r["path"]) for r in safety.lease_requirements(self.ms["fablecut"], self.proj)],
+                         [("project", S.lease_path(self.proj))])
+        self.assertEqual([(r["name"], r["scope"]) for r in safety.lease_requirements(self.ms["premiere-native"], self.proj)],
+                         [("project", "project"), ("premiere", "application")])
+        self.assertEqual(safety.lease_requirements(self.ms["resolve-import"], self.proj), [])
+
+
+class Build(unittest.TestCase):
+    """The independent build holds the lease its backend's contract names, and records what it held."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="fe-safety-build-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.src, self.project, self.out = self.tmp / "src", self.tmp / "film", self.tmp / "out"
+        for d in (self.src, self.project, self.out):
+            d.mkdir()
+        (self.src / "source.mov").touch()
+        self.production = self.tmp / "production.json"
+        self.production.write_text(json.dumps({
+            "width": 640, "height": 360, "rate": {"numerator": 30, "denominator": 1},
+            "tracks": [{"id": "V1", "kind": "video"}, {"id": "V2", "kind": "video"}],
+            "media": [{"id": "camera", "file": "source.mov", "kind": "video", "sha256": sha256(b"").hexdigest()}],
+            "clips": [{"id": "first", "track": "V1", "media": "camera", "start_frame": 0, "duration_frames": 30}]}))
+        self.me_proc = subprocess.Popen(["sleep", "120"])
+        self.addCleanup(lambda: (self.me_proc.kill(), self.me_proc.wait()))
+        time.sleep(0.2)
+        self.me = {"pid": self.me_proc.pid, "pid_started": started(self.me_proc.pid), "harness": "claude-code",
+                   "config_dir": "c", "account": "a", "thread_id": None, "server_pid": None,
+                   "workstation": os.uname().nodename}
+
+    def build(self, *extra):
+        melt = self.tmp / "melt"
+        melt.touch()
+
+        def measured(cmd, backend, label, folder, outputs=(), gate=None, version=None):
+            if label == "stage":
+                Path(cmd[cmd.index("--out") + 1]).write_text(json.dumps(
+                    {"ok": True, "artifacts": [str(folder / "timeline.kdenlive")], "media": "original"}))
+            return {"exit_code": 0}, folder / f"{label}.receipt.json"
+        argv = ["build", "--production", str(self.production), "--sources", str(self.src), "--project", str(self.project),
+                "--artifacts", str(self.out), "--backend", "kdenlive-mlt", "--melt", str(melt), *extra]
+        with mock.patch.object(S, "environment", lambda override=None: self.me), \
+                mock.patch.object(ib, "measured", measured), mock.patch.object(ib, "find_melt", return_value=str(melt)), \
+                mock.patch.object(ib, "melt_versions", return_value=("26.08.3", "7.43.0")), \
+                mock.patch.object(ib, "intent_refusals", return_value=([], [])), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            rc = ib.main(argv)
+        results = sorted(self.out.glob("*/*.result.json"))
+        return rc, (json.loads(results[-1].read_text()) if results else None)
+
+    def test_the_result_records_the_contract_it_ran_under_and_what_it_held(self):
+        rc, rec = self.build()
+        self.assertEqual(rc, 0)
+        self.assertEqual([(x["lease"], x["action"]) for x in rec["safety"]["held"]["leases"]], [("project", "claimed")])
+        contract = rec["safety"]["contract"]
+        self.assertEqual((contract["lease"]["project"], contract["lease"]["application"]), (True, None))
+        self.assertEqual((contract["checkpoint"], contract["lease"]["recovery"]), ("project-file", "zombie-aware"))
+        self.assertIn("kdenlive_readback", contract["readback"])
+        self.assertEqual(set(contract["retention"]), {"project-file", "editable-sources", "receipts"})
+        self.assertIn(contract["status"], backends.TECHNICAL_STATUS)
+        self.assertFalse((self.project / ".film-editor" / "lease.json").exists(), "released after the build")
+
+    def test_another_live_session_blocks_the_build_before_anything_is_written(self):
+        other = subprocess.Popen(["sleep", "60"])
+        self.addCleanup(lambda: (other.kill(), other.wait()))
+        time.sleep(0.2)
+        lease = self.project / ".film-editor" / "lease.json"
+        lease.parent.mkdir(parents=True)
+        lease.write_text(json.dumps({"holder": {"pid": other.pid, "pid_started": started(other.pid), "harness": "codex",
+                                                "config_dir": "~/.codex", "workstation": os.uname().nodename},
+                                     "project": str(self.project), "generation": 1,
+                                     "claimed_at": "2026-12-01T10:00:00+01:00"}))
+        rc, rec = self.build()
+        self.assertEqual((rc, rec), (3, None))
+        self.assertEqual(list(self.out.iterdir()), [])
+        self.assertFalse((self.project / "editing" / "backend.json").exists(), "no backend choice was recorded either")
+
+
+class RealStateGuard(unittest.TestCase):
+    """#70: a test can never take a real lease. Under unittest the data home is a temp folder; and should anything
+    point at the real home anyway, the writers refuse instead of writing."""
+
+    def setUp(self):
+        self.fake = Path(tempfile.mkdtemp(prefix="fe-fake-real-"))
+        self.addCleanup(shutil.rmtree, self.fake, ignore_errors=True)
+        patch = mock.patch.object(splice_home, "real_homes", lambda: [self.fake / ".splice87", self.fake / ".film-editor"])
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.lease = self.fake / ".film-editor" / "premiere-lease.json"
+        self.env = {"harness": "claude-code", "config_dir": "c", "account": "a", "pid": os.getpid(),
+                    "pid_started": started(os.getpid()), "workstation": os.uname().nodename}
+
+    def test_the_data_home_of_this_process_is_not_the_real_one(self):
+        self.assertTrue(splice_home.under_test())
+        real = [Path(os.path.realpath(h)) for h in
+                (Path(os.path.expanduser("~/.splice87")), Path(os.path.expanduser("~/.film-editor")))]
+        for path in (S.PREMIERE_LEASE, S.OUTSTANDING, S.REGISTER, S.application_lease_path("premiere")):
+            for r in real:
+                self.assertNotIn(r, [Path(os.path.realpath(path)), *Path(os.path.realpath(path)).parents], str(path))
+
+    def test_a_path_inside_the_real_home_is_refused_under_test(self):
+        for p in (self.lease, self.fake / ".splice87" / "leases" / "x.json", self.fake / ".splice87"):
+            with self.assertRaises(RuntimeError) as cm:
+                splice_home.refuse_real_state(p)
+            self.assertIn("real data home", str(cm.exception))
+        splice_home.refuse_real_state(self.fake / "elsewhere" / "lease.json")
+        splice_home.refuse_real_state(self.fake / ".splice87-backup" / "x.json")
+
+    def test_every_lease_writer_refuses_it_and_nothing_is_created(self):
+        for call in (lambda: S.save(self.lease, {"x": 1}),
+                     lambda: S.claim_one(self.lease, self.env, self.fake, "test"),
+                     lambda: S.release_one(self.lease, self.env, self.fake),
+                     lambda: adobe_common.atomic_json(self.lease, {"x": 1}),
+                     lambda: S.locked(self.lease).__enter__()):
+            with self.assertRaises(RuntimeError):
+                call()
+        self.assertFalse((self.fake / ".film-editor").exists())
+
+    def test_a_symlink_into_the_real_home_does_not_hide_it(self):
+        real = self.fake / ".splice87"
+        real.mkdir()
+        link = self.fake / "innocent"
+        link.symlink_to(real)
+        with self.assertRaises(RuntimeError):
+            splice_home.refuse_real_state(link / "lease.json")
+
+    def test_a_deliberate_native_run_opts_out_and_so_does_anything_outside_a_test(self):
+        with mock.patch.dict(os.environ, {"SPLICE87_ALLOW_REAL_HOME": "1"}):
+            self.assertFalse(splice_home.under_test())
+            splice_home.refuse_real_state(self.lease)
+        with mock.patch.object(splice_home, "under_test", lambda: False):
+            splice_home.refuse_real_state(self.lease)
+
+    def test_an_explicit_real_home_variable_cannot_get_a_test_a_real_lease(self):
+        real = self.fake / ".splice87"
+        with mock.patch.dict(os.environ, {"FILM_EDITOR_HOME": str(real)}):
+            self.assertEqual(splice_home.data_home(), real)
+            with self.assertRaises(RuntimeError):
+                S.save(splice_home.data_home() / "premiere-lease.json", {"x": 1})
+
+    def test_every_test_module_that_takes_leases_runs_isolated(self):
+        """A static guard: a test file that claims, holds or writes leases must be a unittest module (so it gets the
+        isolated home) and may not opt out of isolation. The native scripts under tests/native are opt-in and
+        guarded by native_guard, and are never named test_*."""
+        touching = re.compile(r"claim_one|PREMIERE_LEASE|application_lease_path|safety\.hold|application_operation|"
+                              r"session\.py[\"',\s]+[^\n]*claim")
+        offending, seen = [], []
+        for path in sorted((SKILL / "tests").glob("test_*.py")):
+            text = path.read_text(encoding="utf-8")
+            if not touching.search(text) or path.name == Path(__file__).name:
+                continue
+            seen.append(path.name)
+            isolated = "import unittest" in text or "fe_testkit" in text
+            opted_out = "SPLICE87_ALLOW_REAL_HOME" in text or re.search(r"Path\.home\(\)[^\n]*(\.film-editor|\.splice87)", text)
+            if not isolated or (opted_out and path.name != "test_isolation.py"):    # that one tests the opt-out itself
+                offending.append(path.name)
+        self.assertTrue({"test_lease_recovery.py", "test_build_resume.py", "test_adobe_common.py"} <= set(seen), seen)
+        self.assertEqual(offending, [], "these tests could take a real lease")
+
+
+if __name__ == "__main__":
+    unittest.main()

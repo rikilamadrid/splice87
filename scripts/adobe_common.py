@@ -14,7 +14,7 @@ import subprocess
 import uuid
 from pathlib import Path
 
-from splice_home import data_home
+from splice_home import data_home, refuse_real_state
 
 APPS = {'after-effects': 'com.adobe.AfterEffects.application',
         'photoshop': 'com.adobe.Photoshop', 'media-encoder': 'com.adobe.ame.application.27'}
@@ -170,6 +170,7 @@ def native_status(out, app, script_sha256, required=()):
 
 def atomic_json(path, value):
     path = Path(path)
+    refuse_real_state(path)
     tmp = path.with_name(path.name + '.' + uuid.uuid4().hex + '.tmp')
     tmp.write_text(json.dumps(value, indent=2) + '\n')
     os.replace(tmp, path)
@@ -197,6 +198,7 @@ def application_operation(app, output_dir, reserve=512 * 1024**2, estimate=None)
         if scratch and Path(scratch).exists():
             storage_check(scratch, reserve, storage_plan.HEADROOM // 2 + int(estimate['scratch_bytes'] * storage_plan.MARGIN))
     root = data_home() / 'leases'
+    refuse_real_state(root)
     root.mkdir(parents=True, exist_ok=True)
     lease = root / (app + '.json')
     with (root / (app + '.operation.lock')).open('a') as lock:

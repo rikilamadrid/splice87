@@ -240,5 +240,50 @@
  "validation": {
   "overall": "native-tested",
   "not_production_proven_here": "Wave reports exercised the independent backends; no new Premiere run was made for this manifest. Statuses restate capability-matrix.md."
+ },
+ "safety": {
+  "lease": {
+   "project": true,
+   "application": "premiere",
+   "recovery": "zombie-aware",
+   "enforced_by": "native_build.py check_lease (session.py check --premiere) before the build and every N mutations; the operator claims both leases with session.py claim --premiere",
+   "note": "the machine-wide Premiere lease and the project lease, exactly as session.py already keeps them; recovery of a stale holder is session.py recover (zombie-aware, unconfirmed native operations listed)",
+   "status": "synthetic-tested",
+   "evidence": [
+    "tests/test_lease_recovery.py (real zombie process, isolated data home, no Adobe app)",
+    "tests/test_backend_safety.py"
+   ]
+  },
+  "checkpoint": {
+   "kind": "native-journal",
+   "mechanism": "append-only JSONL journal of every mutation (intent before, done after, fsynced) under .film-editor/builds; --resume reads Premiere's real state before sending anything; --update diffs by element id",
+   "resume": "native_build.py --resume",
+   "status": "fake-connector-tested",
+   "evidence": [
+    "tests/test_build_resume.py",
+    "tests/test_native_build.py"
+   ]
+  },
+  "readback": {
+   "mechanism": "observed sequence, clips and source identities read from Premiere after the build and compared with the intended production (premiere_native.verify, production_model.readback)",
+   "status": "fake-connector-tested",
+   "evidence": [
+    "tests/test_native_build.py"
+   ]
+  },
+  "retention": {
+   "keeps": [
+    "project-file",
+    "journal",
+    "editable-sources",
+    "receipts"
+   ],
+   "note": "declared here; no retention code reads it yet (see retention_keeps)",
+   "status": "researched",
+   "evidence": [
+    "scripts/backends/safety.py retention_keeps",
+    "references/cleanup.md"
+   ]
+  }
  }
 }

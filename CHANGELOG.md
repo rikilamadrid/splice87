@@ -18,16 +18,22 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 - `native_retention.py prune --include-sole-copies --yes`, the one command that gives up the only copy of removed sequences, is gated like `conclude`: verified project and Premiere leases, `--director-confirmed`, and the director's own words (`--director-note`) in Autopilot. Every applied prune passes the storage guard.
 - `native_build.save_and_verify` is the one verified-save proof, shared by checkpoints and retention. `native_finish.py` records the exported sequence's identity in its QA sidecar, which `retention.py validate` binds per format.
 - Independent builds conform every video clip's source range from the decoded stream (`scripts/source_conform.py`, extending the `source-window` evidence). Stream origins and a separate audio start are measured, variable and mixed-rate sources map slot by slot, a trim between pictures or a retimed range is refused with evidence, and an intentional cross-shot excerpt needs a recorded reason in `--conform-spec`. A clip whose source needs it is built from a checked constant-rate segment with exact pictures and audio samples. After `--render` the export is read back for the first and last intended picture of each clip and the audio offset, and a mismatch fails the build. `--conform off` is recorded, not silent. Status: `synthetic-tested` and `render-validated` on generated media with the real MLT 7.43 (a VFR fixture whose raw MLT export leaked the adjacent shot's picture now delivers exactly the intended pictures); no real footage, FableCut, native or listening evidence.
+- Carry one status vocabulary (`researched` to `production-proven`) in every capability record, backend selection record and build or render receipt. It is defined once in code and validated. Unknown values are refused. A record with no status loads at the lowest status and is never upgraded; a build is never stronger than what its run proved or than its backend's manifest.
+- Add a machine-readable licence and provenance registry (`LICENSES/registry.json`, `scripts/licences.py check`). The check fails when a backend dependency, bundled asset or font has no entry. Entries that could not be verified are marked `unverified`. Per-production build receipts now record each asset's source, licence and provenance.
+- Add a `safety` contract to every backend manifest: lease, checkpoint, readback and retention, each with its own status. FableCut and Kdenlive/MLT builds hold a project-only lease through the existing session leases, with zombie-aware recovery. Premiere keeps its application leases. `plan` reports the leases and the weakest safety status.
+- Guard against tests taking real leases: lease and index writes refuse the real home under test.
 
 ### Fixed
 
 - Source conform readback: a plain clip whose export picture resembles nothing in the source (a late, early or other-shot window, a black frame) now fails instead of reading as unverified; `unverified` is kept for look-alike neighbours and clips that declare a transform, blend or effect. `intent.py` no longer calls a render receipt successful when its conform readback left boundaries unverified.
 - Source conform reads packet picture times only when the earliest packet in presentation order is a keyframe; an open-GOP stream copy-cut (HEVC into MPEG-TS lists 122 packets for 120 decoded pictures) falls back to the decoder's pictures instead of taking its origin from dropped leading pictures.
 - The build receipt's render gate fails closed with its own outcome, `sweep_unavailable`, after two consecutive polls with no readable process list (for example a sandbox that refuses `ps`), instead of waiting out the whole timeout; the gate record carries the reason and `build_receipt.py run` exits 127.
+- The refusal for a backend change named a flag that does not exist; it now names `--change-backend`, and a blank reason is refused.
 
 ### Changed
 
 - `analyze_footage.py` exposes `picture_table` and `window_report` so the source window and the conform share one decoded-timestamp implementation; `source-window` output is unchanged.
+- The first explicit independent build records its backend choice in `editing/backend.json`, and a production with existing Premiere work counts as Premiere until a backend is recorded, so a production never moves to another backend silently.
 
 ## 1.24.0 — 2026-12-07
 
