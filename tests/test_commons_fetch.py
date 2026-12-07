@@ -57,6 +57,28 @@ class Licence(unittest.TestCase):
                            ("GFDL", "gfdl")):
             self.assertIsNone(cf.classify_licence(short, key)[0], short)
 
+    def test_a_licence_that_only_starts_like_pd_or_cc0_is_refused(self):
+        for short, key in (("pd but cc-by", "pd but cc-by"), ("PD but CC-BY", None), ("pd but cc-by", None), ("CC0 except the soundtrack", None),
+                           ("Public domain, with attribution", None), ("pdf", None), ("cc01", None)):
+            self.assertIsNone(cf.classify_licence(short, key)[0], f"{short!r} / {key!r}")
+        for short, key in (("PDM", None), ("pd-old-100", "pd-old-100"), ("CC0 1.0 Universal", None), ("cc-zero", None), ("Public domain", "pd")):
+            self.assertIsNotNone(cf.classify_licence(short, key)[0], f"{short!r} / {key!r}")
+        api = fake_api({"x.webm": page("x.webm", "PD but CC-BY", "pd but cc-by")})
+        with self.assertRaises(cf.Refused):
+            cf.file_info("x.webm", api)
+
+    def test_a_refused_fetch_leaves_no_empty_folder(self):
+        api = fake_api({"ok.webm": page("ok.webm")})
+        d = Path(tempfile.mkdtemp())
+        try:
+            def boom(url):
+                raise OSError("network down")
+            with self.assertRaises(OSError):
+                cf.fetch(["ok.webm"], d / "m", call=api, opener=boom)
+            self.assertEqual([p.name for p in (d / "m").iterdir()], [], "the fresh subfolder is removed when nothing was kept")
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
     def test_a_page_that_is_not_cc0_is_refused_before_anything_is_downloaded(self):
         api = fake_api({"ok.webm": page("ok.webm"), "bad.ogg": page("bad.ogg", "CC BY-SA 3.0", "cc-by-sa-3.0")})
         d = Path(tempfile.mkdtemp())
@@ -149,7 +171,7 @@ class Hardening(unittest.TestCase):
             with self.assertRaises(cf.Refused) as e:
                 self.fetch_one(d, page("x.webm", sha1=sha1(b"other")))
             self.assertIn("sha1", str(e.exception))
-            self.assertEqual(list((d / "m" / "f").iterdir()), [])
+            self.assertFalse((d / "m" / "f").exists(), "the refused file is removed and, nothing being kept, so is the fresh folder")
         finally:
             shutil.rmtree(d, ignore_errors=True)
 
@@ -188,7 +210,7 @@ class Hardening(unittest.TestCase):
             with self.assertRaises(cf.Refused) as e:
                 cf.fetch(["x.webm"], d / "m", max_mb=1, call=api, opener=lambda u: big, subfolder="f")
             self.assertIn("cap", str(e.exception))
-            self.assertEqual(list((d / "m" / "f").iterdir()), [], "no partial file is left behind")
+            self.assertFalse((d / "m" / "f").exists(), "no partial file is left behind, and no empty folder either")
         finally:
             shutil.rmtree(d, ignore_errors=True)
 
@@ -269,20 +291,20 @@ class Adopt(unittest.TestCase):
         d = Path(tempfile.mkdtemp())
         try:
             fx = self.fixture(d)
-            for lic, url, ok in (("CC BY-SA 4.0", "https://creativecommons.org/licenses/by-sa/4.0/", False), ("", None, False),
+            for n, (lic, url, ok) in enumerate((("CC BY-SA 4.0", "https://creativecommons.org/licenses/by-sa/4.0/", False), ("", None, False),
                                  ("original, generated here (CC0)", "https://creativecommons.org/publicdomain/zero/1.0/", True),
-                                 ("Public Domain", None, True)):
+                                 ("Public Domain", None, True))):
                 row = {"path": "video/a.mp4", "sha256": hashlib.sha256(b"clip").hexdigest(), "licence": lic, "bytes": 4}
                 if url:
                     row["licence_url"] = url
                 (fx / "PROVENANCE.json").write_text(json.dumps({"files": [row]}))
                 if ok:
-                    cf.adopt(fx, ["video/a.mp4"], d / "media")
+                    cf.adopt(fx, ["video/a.mp4"], d / f"media{n}")
                 else:
                     with self.assertRaises(cf.Refused, msg=lic) as e:
-                        cf.adopt(fx, ["video/a.mp4"], d / "media2")
+                        cf.adopt(fx, ["video/a.mp4"], d / f"refused{n}")
                     self.assertIn("not CC0 or public domain", str(e.exception))
-            self.assertFalse((d / "media2").exists())
+            self.assertFalse((d / f"refused{n}").exists())
         finally:
             shutil.rmtree(d, ignore_errors=True)
 
@@ -300,6 +322,51 @@ class Adopt(unittest.TestCase):
             self.assertFalse((d / "media").exists())
             with self.assertRaises(cf.Refused):
                 cf.adopt(fx, ["video/../../secret.txt"], d / "media")
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_adopt_never_follows_a_symlink_planted_at_the_target(self):
+        d = Path(tempfile.mkdtemp())
+        try:
+            fx = self.fixture(d)
+            outside = d / "outside.mp4"
+            outside.write_bytes(b"precious")
+            (d / "media" / "video").mkdir(parents=True)
+            (d / "media" / "video" / "a.mp4").symlink_to(outside)
+            with self.assertRaises(cf.Refused) as e:
+                cf.adopt(fx, ["video/a.mp4"], d / "media")
+            self.assertIn("symlink", str(e.exception))
+            self.assertEqual(outside.read_bytes(), b"precious", "the file the link points at is untouched")
+            self.assertTrue((d / "media" / "video" / "a.mp4").is_symlink())
+            (d / "media" / "video" / "a.mp4").unlink()
+            (d / "media" / "video" / "a.mp4").symlink_to(d / "nowhere.mp4")        # a dangling link is refused too
+            with self.assertRaises(cf.Refused):
+                cf.adopt(fx, ["video/a.mp4"], d / "media")
+            self.assertFalse((d / "nowhere.mp4").exists())
+            (d / "media" / "video" / "a.mp4").unlink()
+            (d / "media" / "video").rmdir()
+            (d / "media" / "video").symlink_to(d)                                  # a linked directory that leaves the destination
+            with self.assertRaises(cf.Refused):
+                cf.adopt(fx, ["video/a.mp4"], d / "media")
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_adopt_does_not_overwrite_an_existing_file_and_leaves_no_temp_file(self):
+        d = Path(tempfile.mkdtemp())
+        try:
+            fx = self.fixture(d)
+            (d / "media" / "video").mkdir(parents=True)
+            (d / "media" / "video" / "a.mp4").write_bytes(b"mine")
+            with self.assertRaises(cf.Refused) as e:
+                cf.adopt(fx, ["video/a.mp4"], d / "media")
+            self.assertIn("already exists", str(e.exception))
+            self.assertEqual((d / "media" / "video" / "a.mp4").read_bytes(), b"mine")
+            self.assertEqual(sorted(p.name for p in (d / "media" / "video").iterdir()), ["a.mp4"], "no .part file is left behind")
+            (d / "media" / "video" / "a.mp4").unlink()
+            rows = cf.adopt(fx, ["video/a.mp4"], d / "media")                      # a clean target still works
+            self.assertEqual((d / "media" / "video" / "a.mp4").read_bytes(), b"clip")
+            self.assertEqual(sorted(p.name for p in (d / "media" / "video").iterdir()), ["a.mp4"])
+            self.assertEqual(len(rows), 1)
         finally:
             shutil.rmtree(d, ignore_errors=True)
 

@@ -89,6 +89,14 @@ A plain picture in a window: `image`, `rect` (the window, fixed), `scale` (1 = t
 
 `x` and `y` move the **picture inside the window**, in the same px-at-1080p units as everywhere else (positive `y` moves the picture up); they never move the window, which stays at `rect` and clips. Before this was fixed (Unreleased) the window moved by `x`/`y` as well, so a drift travelled twice as far and its clip edge slid with it. A spec that animated `x`/`y` on an `image` layer and was tuned against the old picture now drifts half as far: double the keys to get the old travel back, and check the picture still covers the window (a drift larger than the overscan of `scale` shows the window's background at an edge). To move the window itself use a `rect` with keyed position, or a `photo` layer (`cardX`, `cardY`).
 
+## Scrim under type on footage (`study_compose.py`, video item `scrim`)
+
+EXPERIMENTAL (render-validated only). A black gradient between the footage and a kit overlay, so type stays readable on a bright shot without a plate. It is a property of a `video` item in a study_compose spec, not of a kit layer: `"scrim": {"side": "bottom", "strength": 0.5, "from": 0.3, "from_s": 0.5, "to_s": 7.3, "ramp_s": 0.5}`.
+
+- `side` (`bottom` default, `top`, `left`, `right`), `strength` (0 to 0.9, the darkest the gradient gets) and `from` (0 to 1, how far across the frame the gradient starts) shape it in space.
+- `from_s` and `to_s` (seconds inside the clip, default the whole clip) are the window in which it is there, and `ramp_s` (default 0.5 s) is the ease in at `from_s` and out at `to_s`. Give them the times the type is on screen, so the picture is not greyed before the title arrives or after it has left. Leaving them out keeps the whole-clip scrim with no ramps.
+- The window must sit inside the clip and be at least two ramps long, or the render is refused. The values used are written to the compose record.
+
 ## texture
 
 `kind`: `paper` (static, cached: `color`, `amount` 0..1, `seed`; fibres, fine noise and low-frequency mottling), `grain` (re-seeded every frame: `amount` strength, `size` px; mid-grey noise under `overlay`/`softLight`/`multiply`/`screen`, signed light and dark specks under `normal`), `vignette` (`amount`, `softness`, `color`), `image` (`image`, `mode` `tile` | `stretch`, `tileScale`). Pair with `blend`. All procedural, no assets.

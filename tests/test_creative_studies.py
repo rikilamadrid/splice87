@@ -277,6 +277,20 @@ class HandoffCalm(unittest.TestCase):
         self.assertFalse(any(L.get("id", "").startswith("window-rim") for L in self.spec["layers"]), "no magnifier rim unless asked for")
         self.assertFalse(w["rim"])
 
+    def test_a_label_fade_that_starts_before_the_labels_have_finished_revealing_is_warned_about(self):
+        def warnings_for(name, open_at, out_s):
+            out = WORK["tmp"] / name
+            c = WORK["tmp"] / f"{name}.json"
+            c.write_text(json.dumps({"map": ROUTE, "handoff": {"anchor": "Cuzco-U", "grow_s": 1.2, "feather_px": 0, "labels_out_s": out_s}, "open_at_s": open_at}))
+            mk.render_component("map_window", WORK["tmp"] / "calmstyle.json", c, out, size=(320, 180), do_preview=False, spec_only=True)
+            man = json.loads((out / "manifest.json").read_text())
+            return [w for w in man.get("warnings") or [] if w.startswith("handoff:")]
+        self.assertEqual(warnings_for("late", 14.0, 0.5), [], "labels long since revealed: nothing to warn about")
+        found = warnings_for("early", 3.0, 2.5)
+        self.assertTrue(found)
+        self.assertIn("before", found[0])
+        self.assertIn("finish revealing", found[0])
+
     def test_the_iris_follows_the_slide_so_it_stays_on_the_marker_for_the_whole_growth(self):
         w = self.manifest["window"]
         ax, ay = w["anchor"]["frame"][0] * 320, w["anchor"]["frame"][1] * 180

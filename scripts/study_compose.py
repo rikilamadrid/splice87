@@ -450,6 +450,7 @@ def render(spec_path, out, keep_stems=None, no_video=False):
             if role_stem:
                 shutil.copy(mix, out.with_suffix(".wav"))
             record["output"] = str(out.with_suffix(".wav"))
+            record["master"] = {"status": "unmastered", "note": "--no-video writes the unmastered role mix only: audio_master was not run, so no loudness or true-peak target was applied or checked"}
         else:
             inputs, cmd = {}, ["ffmpeg", "-nostdin", "-hide_banner", "-v", "error"]
             k = 0
@@ -594,8 +595,11 @@ def main(argv=None):
             else:
                 m = rec.get("master") or {}
                 res = m.get("result") or {}
-                print(f"{rec['output']}  {rec['frames']} frames  loudness {res.get('integrated_lufs')} LUFS  true peak {res.get('true_peak_dbtp')} dBTP"
-                      f"  master {m.get('status')}  -> {path}")
+                if m.get("status") == "unmastered":
+                    print(f"{rec['output']}  {rec['frames']} frames  UNMASTERED mix (--no-video: no loudness or true-peak pass)  -> {path}")
+                else:
+                    print(f"{rec['output']}  {rec['frames']} frames  loudness {res.get('integrated_lufs')} LUFS  true peak {res.get('true_peak_dbtp')} dBTP"
+                          f"  master {m.get('status')}  -> {path}")
                 for prob in m.get("problems") or []:
                     print("  MASTER: " + prob, file=sys.stderr)
             return 6 if (rec.get("master") or {}).get("exit_code") == 6 else 0

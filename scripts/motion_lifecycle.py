@@ -220,7 +220,8 @@ def apply_hold(layer, hold, f_from, f_to):
 
 
 TAIL_F = 4              # at least this many frames of opacity tail at the end of a masked or moving exit
-TAIL_SHARE = 0.6        # ... or this share of the exit, if that is more
+TAIL_SHARE = 0.5        # ... or this share of the exit, if that is more
+TAIL_CLEAR_SHARE = 0.3  # the tail reaches zero this share of the exit (at least 3 frames) before the exit's end
 
 
 def apply_exit(layer, life, f_end, fps=30):
@@ -233,11 +234,15 @@ def apply_exit(layer, life, f_end, fps=30):
     size = float(layer.get("size", 60))
     gone = [{"f": f_end - 1, "v": 1}, {"f": f_end, "v": 0}]
     # A masked or moving exit leaves its last pixels (letter crumbs: the dots and bars the eased travel has not yet cleared)
-    # behind a hard cut, for as many frames as the ease's slow end takes (about the last 60 % of a 15-frame outCubic exit,
-    # measured on a render). An opacity tail over the last max(TAIL_F, 60 % of the exit) frames takes them out softly.
-    # Exits of TAIL_F frames or fewer keep the one-frame cut.
+    # for as many frames as the ease's slow end takes. The text is therefore faded out BEFORE the exit ends, not at its last
+    # frame: an opacity tail of max(TAIL_F, 50 % of the exit) frames that reaches zero TAIL_CLEAR_SHARE (30 %, at least 3
+    # frames) of the exit before f_end, then holds at zero. (A tail that reached zero exactly at f_end still showed crumbs at
+    # a quarter to half opacity for about five frames on a full-resolution render.) Exits of TAIL_F frames or fewer keep the
+    # one-frame cut.
+    clear_f = max(3, int(round(exit_f * TAIL_CLEAR_SHARE)))
     tail_f = max(TAIL_F, int(round(exit_f * TAIL_SHARE)))
-    tail = [{"f": f_end - tail_f, "v": 1}, {"f": f_end, "v": 0, "ease": "linear"}] if exit_f > TAIL_F else gone
+    t_end = f_end - clear_f
+    tail = [{"f": max(f0, t_end - tail_f), "v": 1}, {"f": t_end, "v": 0, "ease": "linear"}, {"f": f_end, "v": 0}] if exit_f > TAIL_F + clear_f else gone
     if ex == "fade":
         _append(a, "fade", [{"f": f0, "v": 1}, {"f": f_end, "v": 0, "ease": ease}])
         return f0
@@ -292,12 +297,15 @@ def apply_rule_exit(layer, relation, f_end, exit_f, ease):
     """A drawn line retracts: pass-through pulls it away in its drawing direction, mirror un-draws it."""
     a = layer.setdefault("animate", {})
     f0 = f_end - max(2, exit_f)
+    # a retracting line ends as a round-capped dot of a few pixels for the slow end of its ease; it is faded out over two
+    # frames, TAIL_CLEAR_SHARE of the exit (at least 3 frames) before the line is fully retracted
+    gone_f = max(f0 + 1, f_end - max(3, int(round(max(2, exit_f) * TAIL_CLEAR_SHARE))))
     if relation == "pass-through":
         _append(a, "start", [{"f": f0, "v": 0}, {"f": f_end, "v": 1, "ease": ease}])
-        _append(a, "opacity", [{"f": f_end - 1, "v": 1}, {"f": f_end, "v": 0}])
+        _append(a, "opacity", [{"f": gone_f - 1, "v": 1}, {"f": gone_f, "v": 0}])
     elif relation == "mirror":
         _append(a, "draw", [{"f": f0, "v": 1}, {"f": f_end, "v": 0, "ease": ease}])
-        _append(a, "opacity", [{"f": f_end - 1, "v": 1}, {"f": f_end, "v": 0}])
+        _append(a, "opacity", [{"f": gone_f - 1, "v": 1}, {"f": gone_f, "v": 0}])
     elif relation == "hard":
         _append(a, "opacity", [{"f": f_end - 1, "v": 1}, {"f": f_end, "v": 0}])
     else:

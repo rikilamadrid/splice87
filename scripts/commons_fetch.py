@@ -71,13 +71,20 @@ class Refused(Exception):
     pass
 
 
+_CC0_FORMS = re.compile(r"^(cc0( 1\.0( universal)?)?|cc[- ]zero)$")
+_PD_FORMS = re.compile(r"^(public domain|pdm|pd-[a-z0-9-]+)$")
+_PD_KEY_FORMS = re.compile(r"^(pd|public domain|pdm|pd-[a-z0-9-]+)$")
+
+
 def classify_licence(short, license_key=None):
-    """-> ('cc0' | 'pd' | None, licence_url). Only these two are accepted; anything else returns None."""
-    s = (short or "").strip().lower()
+    """-> ('cc0' | 'pd' | None, licence_url). Only these two are accepted, and only in their known forms (whole-string
+    match on the short name or the licence key, so "PD but CC-BY" or "CC0 except images" is not CC0 or public domain);
+    anything else returns None."""
+    s = re.sub(r"\s+", " ", (short or "").strip().lower())
     key = (license_key or "").strip().lower()
-    if s.startswith("cc0") or s.startswith("cc-zero") or key in ("cc0", "cc-zero"):
+    if _CC0_FORMS.match(s) or key in ("cc0", "cc-zero"):
         return "cc0", CC0_URL
-    if s.startswith("public domain") or s.startswith("pd") or key.startswith("pd") or key == "public domain":
+    if _PD_FORMS.match(s) or _PD_KEY_FORMS.match(key):
         return "pd", PD_URL
     return None, None
 
@@ -273,6 +280,10 @@ def fetch(titles, dest, role="", width=2400, max_mb=120.0, provenance=None, dry_
     finally:
         if provenance and records:      # a later file failing never leaves earlier, kept files without their record
             write_provenance(provenance, records)
+        try:
+            folder.rmdir()              # a refused or failed fetch leaves no empty fetch folder (rmdir only removes an empty one)
+        except OSError:
+            pass
     return records
 
 
@@ -290,6 +301,24 @@ def row_licence_class(row):
     if kind:
         return kind
     return {CC0_URL: "cc0", PD_URL: "pd"}.get((row.get("licence_url") or "").strip())
+
+
+def _copy_new(src, target):
+    """Copy `src` to a path that does not exist (not even as a symlink): through a temp file created exclusively, then
+    renamed, so a link planted at the target is never followed and an existing file is never overwritten."""
+    target = Path(target)
+    if os.path.lexists(target):
+        raise Refused(f"{target} already exists (a file or a symlink); not overwriting")
+    tmp = target.with_name(target.name + ".part")
+    try:
+        with open(src, "rb") as r, open(tmp, "xb") as w:
+            shutil.copyfileobj(r, w)
+        if os.path.lexists(target):
+            raise Refused(f"{target} already exists (a file or a symlink); not overwriting")
+        os.rename(tmp, target)       # rename replaces nothing here: the target did not exist a moment ago
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def adopt(fixture_dir, rels, dest, provenance=None):
@@ -310,6 +339,8 @@ def adopt(fixture_dir, rels, dest, provenance=None):
             raise Refused(f"{rel}: not in the fixture set's PROVENANCE.json (or the file is missing)")
         if not _inside(src, fixture_dir) or not _inside(target.parent, dest):
             raise Refused(f"{rel}: resolves outside the fixture set or the destination; refusing")
+        if os.path.lexists(target):
+            raise Refused(f"{rel}: {target} already exists (a file or a symlink); adopt never overwrites or follows a link")
         if row_licence_class(row) is None:
             raise Refused(f"{rel}: the fixture records {row.get('licence')!r}, not CC0 or public domain; refusing")
         if hashlib.sha256(src.read_bytes()).hexdigest() != row["sha256"]:
@@ -321,7 +352,7 @@ def adopt(fixture_dir, rels, dest, provenance=None):
         target.parent.mkdir(parents=True, exist_ok=True)
         if not _inside(target.parent, dest):
             raise Refused(f"{rel}: resolves outside the destination; refusing")
-        shutil.copyfile(src, target)
+        _copy_new(src, target)
         records.append({**row, "path": str(Path(dest.name) / rel), "adopted_from": str(prov), "fetch_date": when})
     if provenance:
         write_provenance(provenance, records)

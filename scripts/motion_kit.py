@@ -3350,6 +3350,10 @@ def map_handoff(k, ct, inner, window_kind, t_open, e_in_name="enter"):
             fade.append({"f": f0, "v": 1.0})
             fade.append({"f": f1, "v": 0.0, "ease": "inOutCubic"})
             faded.append(L.get("id"))
+        revealing = sorted({L.get("id") for L in k.layers if L["type"] == "text" and life._arrived_frame(L) > f0})
+        if revealing:
+            k.warnings.append(f"handoff: labels_out_s {out_s:g} starts the labels' fade at {f0 / k.fps:.2f} s, before {', '.join(revealing)} "
+                              f"finish revealing; shorten labels_out_s or open the window later")
         for L in k.layers:                      # region names are drawn inside the highlight's geo layer: they get the same exit
             for al in L.get("areaLabels") or []:
                 al["out"], al["outDur"] = f0, f1 - f0

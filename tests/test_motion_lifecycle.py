@@ -93,10 +93,13 @@ class Keys(unittest.TestCase):
             L = text_layer(ex_text, **mk_kw)
             f0 = life.apply_exit(L, life.choose("rise", "calm"), 120)
             fade = L["animate"]["fade"]
-            n = max(4, round((120 - f0) * 0.6))
+            exit_f = 120 - f0
+            clear_f = max(3, round(exit_f * 0.3))
+            n = max(4, round(exit_f * 0.5))
             self.assertGreaterEqual(n, 4)
-            self.assertEqual([(k["f"], k["v"]) for k in fade[-2:]], [(120 - n, 1), (120, 0)], "letters the mask leaves behind fade over the slow end of the exit (60 %, at least 4 frames)")
-            self.assertEqual(life._gone_frame(L), 120)
+            self.assertEqual([(k["f"], k["v"]) for k in fade[-3:]], [(max(f0, 120 - clear_f - n), 1), (120 - clear_f, 0), (120, 0)],
+                             "letters the mask leaves behind are gone clear_f frames before the exit ends, then held at zero")
+            self.assertEqual(life._gone_frame(L), 120 - clear_f)
         short = text_layer(["Oulu"])
         life.apply_exit(short, {"exit": "drop", "exit_s": 3 / 30, "relation": "mirror", "order": "reverse", "ease": "outCubic"}, 120)
         self.assertEqual([(k["f"], k["v"]) for k in short["animate"]["fade"][-2:]], [(119, 1), (120, 0)], "an exit of four frames or fewer keeps the one-frame cut")
@@ -138,7 +141,8 @@ class Keys(unittest.TestCase):
         for rel, prop in (("pass-through", "start"), ("mirror", "draw")):
             L = {"type": "path", "animate": {"draw": [{"f": 0, "v": 0}, {"f": 20, "v": 1}]}}
             life.apply_rule_exit(L, rel, 100, 12, "outCubic")
-            self.assertEqual(L["animate"]["opacity"][-1], {"f": 100, "v": 0})
+            self.assertEqual(L["animate"]["opacity"][-2:], [{"f": 95, "v": 1}, {"f": 96, "v": 0}],
+                             "the line's round-capped end dot is faded out 4 frames (30 % of the exit, at least 3) before the line is fully retracted")
             self.assertIn(prop, L["animate"])
 
 

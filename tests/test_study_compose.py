@@ -134,6 +134,18 @@ class Render(unittest.TestCase):
         for o in m["outside"]:
             self.assertAlmostEqual(o["change_db"], 0.0, delta=0.05)
 
+    def test_no_video_output_is_marked_unmastered_in_the_record_and_on_stdout(self):
+        d = W["dir"]
+        s = spec(audio=[{"id": "bed", "role": "music", "src": str(d / "bed.wav"), "in_s": 0, "start_s": 0, "dur_s": 4.0}])
+        out = d / "out" / "nv.mp4"
+        rec, rec_path = sc.render(s, out, no_video=True)
+        self.assertEqual(rec["master"]["status"], "unmastered")
+        self.assertEqual(json.loads(Path(rec_path).read_text())["master"]["status"], "unmastered")
+        self.assertTrue(out.with_suffix(".wav").is_file())
+        r = subprocess.run([sys.executable, str(Path(sc.__file__)), "render", str(s), "--out", str(d / "out" / "nv2.mp4"), "--no-video"], capture_output=True, text=True)
+        self.assertIn("UNMASTERED", r.stdout, r.stderr)
+        self.assertNotIn("LUFS", r.stdout)
+
     def test_the_master_is_audio_masters_on_the_encoded_file_and_its_record_is_kept(self):
         mm = self.rec["master"]
         self.assertEqual(mm["schema"], "splice87.audio-master/1")
