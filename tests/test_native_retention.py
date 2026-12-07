@@ -1276,7 +1276,7 @@ class CopiesLifetime(Fake):
     def test_sole_copies_are_released_only_by_an_explicit_decision_and_the_latest_run_never(self):
         first, second = self.two_runs()
         first, second = self.age(first, 40), self.age(second, 40)
-        rc, out, err = self.cli("prune", "--include-sole-copies", "--yes")
+        rc, out, err = self.cli("prune", "--include-sole-copies", "--yes", "--director-confirmed")
         self.assertEqual(rc, 0, err)
         rows = {Path(r["run"]).name: r for r in out["runs"]}
         self.assertEqual(rows[Path(first).parent.name]["prune"], True)
@@ -1292,7 +1292,7 @@ class CopiesLifetime(Fake):
             for part in Path(backup).parent.iterdir():
                 os.utime(part, (old, old))                                       # a restore or copy of the folder renews or ages these
             os.utime(Path(backup).parent, (old, old))
-        rc, out, err = self.cli("prune", "--include-sole-copies", "--yes")
+        rc, out, err = self.cli("prune", "--include-sole-copies", "--yes", "--director-confirmed")
         self.assertTrue(all("recovery window" in r["kept_because"] for r in out["runs"]), out)
         self.assertTrue(Path(first).exists() and Path(second).exists())
 
@@ -1304,12 +1304,42 @@ class CopiesLifetime(Fake):
         victim = Path(second).parent.name
         doc["run"] = victim                                                      # points at the newest copy's run
         manifest.write_text(json.dumps(doc))
-        rc, out, err = self.cli("prune", "--include-sole-copies", "--yes")
+        rc, out, err = self.cli("prune", "--include-sole-copies", "--yes", "--director-confirmed")
         self.assertEqual(rc, 0, err)
         row = next(r for r in out["runs"] if r["run"] == Path(first).parent.name)
         self.assertFalse(row["prune"])
         self.assertIn("not its own folder", row["kept_because"])
         self.assertTrue(Path(first).exists() and Path(second).exists())          # neither folder was touched
+
+    def test_releasing_sole_copies_needs_the_director_and_in_autopilot_their_words(self):
+        first, second = self.two_runs()
+        first, second = self.age(first, 40), self.age(second, 40)
+        rc, out, err = self.cli("prune", "--include-sole-copies", "--yes")
+        self.assertEqual(rc, 1, err)
+        self.assertIn("--director-confirmed", err)
+        self.assertTrue(Path(first).exists() and Path(second).exists())
+        (self.project / "editing").mkdir(exist_ok=True)
+        (self.project / "editing" / "brief.json").write_text(json.dumps({"mode": "autopilot"}))
+        rc, out, err = self.cli("prune", "--include-sole-copies", "--yes", "--director-confirmed")
+        self.assertEqual(rc, 1, err)
+        self.assertIn("--director-note", err)
+        self.assertTrue(Path(first).exists() and Path(second).exists())
+        rc, out, err = self.cli("prune", "--include-sole-copies", "--yes", "--director-confirmed",
+                                "--director-note", "Release the old Alpha copies.")
+        self.assertEqual(rc, 0, err)
+        self.assertFalse(Path(first).parent.exists())
+        journal = (self.project / ".film-editor" / "retention" / "native.jsonl").read_text()
+        self.assertIn("Release the old Alpha copies.", journal)
+
+    def test_releasing_sole_copies_outside_the_fake_boundary_needs_real_leases(self):
+        first, second = self.two_runs()
+        first, second = self.age(first, 40), self.age(second, 40)
+        env = {k: v for k, v in self.env.items() if k != "SPLICE87_APP_BOUNDARY"}
+        p = subprocess.run([sys.executable, str(SCRIPT), "prune", "--project", str(self.project), "--include-sole-copies",
+                            "--yes", "--director-confirmed", "--assume-lease"], capture_output=True, text=True, env=env,
+                           timeout=60)
+        self.assertEqual(p.returncode, 7, p.stderr)
+        self.assertTrue(Path(first).exists())
 
     def test_a_window_shorter_than_a_week_is_refused(self):
         self.seed(["Alpha v01"])

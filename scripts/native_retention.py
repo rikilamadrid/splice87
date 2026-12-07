@@ -1048,16 +1048,32 @@ def copy_time(run_id, at):
     return max(stamps) if stamps else None
 
 
-def prune_backups(project, older_than=RECOVERY_WINDOW_DAYS, yes=False, include_sole_copies=False):
+def prune_backups(project, older_than=RECOVERY_WINDOW_DAYS, yes=False, include_sole_copies=False,
+                  director_confirmed=False, note=None, lease=None):
     """The only way a pre-retention copy is ever deleted (cleanup.py never touches `.film-editor/retention/`). A copy is
     prunable when its recovery window has closed (older than `older_than` days, at least 7, by its run id and manifest
     time) and it is not the newest copy of any sequence it removed (identified by sequence ID AND name; newer copies lack
     those sequences, so the newest holder is the only way back; a concluded run also holds the sequences it recorded as
     held by its copy) nor the copy of the latest journaled run. A manifest that names a different run than its own folder
     is skipped and reported, never acted on. `include_sole_copies` releases the newest holders too, once the window has
-    closed: the director's explicit decision that those sequences are not coming back. A dry run unless `yes`. Journaled."""
+    closed: the director's explicit decision that those sequences are not coming back. Applying that release is gated like
+    `conclude`: explicit `director_confirmed`, the director's own words in Autopilot (`note`) and this session's leases.
+    Every applied prune passes the storage guard first. A dry run unless `yes`. Journaled."""
     if older_than < 7:
         raise BuildError("the recovery window is at least 7 days", 1)
+    if yes and include_sole_copies:
+        if not director_confirmed:
+            raise BuildError("--include-sole-copies with --yes gives up the only copy of removed sequences: "
+                             "--director-confirmed is required", 1)
+        if brief_mode(project) == "autopilot" and not (note or "").strip():
+            raise BuildError("this production is in Autopilot: --director-note must quote the director's own decision to "
+                             "release the sole copies, which is recorded in the journal", 1)
+        if lease:
+            lease()
+        elif os.environ.get("SPLICE87_APP_BOUNDARY") != "fake":
+            raise BuildError("releasing sole pre-retention copies requires verified project and Premiere leases", 7)
+    if yes:
+        storage_guard(project)
     root = Path(project).resolve()
     j = nb.Journal(retention_dir(root) / JOURNAL)
     last = j.last("run")
@@ -1106,7 +1122,9 @@ def prune_backups(project, older_than=RECOVERY_WINDOW_DAYS, yes=False, include_s
                     and folder.is_dir() and not folder.is_symlink():
                 shutil.rmtree(folder)
                 j.append(ev="prune", run=r["run"], removes=r["removes"], older_than=older_than,
-                         sole_copies_released=include_sole_copies)
+                         sole_copies_released=include_sole_copies,
+                         director_confirmed=bool(director_confirmed) if include_sole_copies else None,
+                         director_note=(note or "").strip() or None)
     for r in rows:
         r.pop("folder", None)
     return dict(applied=bool(yes), older_than=older_than, runs=rows)
@@ -1175,7 +1193,8 @@ def main(argv=None):
     ap.add_argument("--by", help="conclude: who inspected the project against the copy")
     ap.add_argument("--director-confirmed", action="store_true",
                     help="conclude: the director agreed, after the inspection, to leave the project as it is")
-    ap.add_argument("--director-note", help="conclude: the director's own words (required in Autopilot, journaled)")
+    ap.add_argument("--director-note", help="conclude, prune --include-sole-copies --yes: the director's own words "
+                                            "(required in Autopilot, journaled)")
     ap.add_argument("--older-than", type=int, default=RECOVERY_WINDOW_DAYS, metavar="DAYS",
                     help="prune: the recovery window in days (default 30, at least 7)")
     ap.add_argument("--include-sole-copies", action="store_true", help="prune: also release the newest copy of a removed sequence")
@@ -1207,7 +1226,14 @@ def main(argv=None):
             print(json.dumps(conclude(a.project, a.by, a.director_confirmed, a.director_note, a.run, lease), indent=1))
             return 0
         if a.cmd == "prune":
-            print(json.dumps(prune_backups(a.project, a.older_than, a.yes, a.include_sole_copies), indent=1))
+            lease = None
+            if a.yes and a.include_sole_copies:
+                if a.assume_lease and os.environ.get("SPLICE87_APP_BOUNDARY") != "fake":
+                    raise BuildError("assumed retention leases require the isolated fake-connector test boundary", 7)
+                generation = a.generation if a.generation is not None else nb.read_generation(a.project)
+                lease = nb.assumed_lease(a.assume_lease) if a.assume_lease else (lambda: nb.check_lease(a.project, generation))
+            print(json.dumps(prune_backups(a.project, a.older_than, a.yes, a.include_sole_copies,
+                                           a.director_confirmed, a.director_note, lease), indent=1))
             return 0
         if a.cmd == "recover":
             rep = recovery_report(a.project, a.run)
