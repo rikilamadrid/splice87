@@ -718,15 +718,17 @@ def find_melt():
 
 
 def can_list_processes():
-    """The measured render step needs `ps`; a sandbox that refuses it leaves the render gate waiting for its timeout."""
+    """The measured render step sweeps the process list through the render gate (build_receipt.conflicting_processes);
+    where that sweep cannot be read (a sandbox that refuses `ps`) the gate fails closed and nothing renders."""
+    import build_receipt
     try:
-        return subprocess.run(["ps", "-p", str(os.getpid())], capture_output=True, timeout=10).returncode == 0
-    except (OSError, subprocess.TimeoutExpired):
+        return build_receipt.conflicting_processes(build_receipt.DEFAULT_GATE_PROCESSES) is not None
+    except (OSError, subprocess.SubprocessError):
         return False
 
 
 @unittest.skipUnless(HAVE_FFMPEG and find_melt() and can_list_processes(),
-                     "ffmpeg, a Kdenlive/MLT melt and a usable `ps` are required")
+                     "ffmpeg, a Kdenlive/MLT melt and a readable render-gate process sweep are required")
 class MltRoute(unittest.TestCase):
     """The real MLT render on the synthetic variable-rate source: the raw route leaks the neighbouring shot's picture and
     the verification catches it; the conformed route delivers exactly the intended pictures."""

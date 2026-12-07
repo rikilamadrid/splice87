@@ -23,7 +23,9 @@ Measured by the tool:
   host                  free memory percent (memory_pressure) at start and end
   disk                  per --watch folder bytes before/after/growth, volume free bytes;  outputs  size of each --output
   journal               per --journal file, records appended during the run by "ev" (journal-derived, kept apart)
-  gate                  {requested, outcome passed|timeout|interrupted|not_requested, wait_s, ...}; timeout exits 75
+  gate                  {requested, outcome passed|timeout|interrupted|sweep_unavailable|not_requested, wait_s, ...};
+                        timeout exits 75; sweep_unavailable (no readable process list on two polls: nothing is launched)
+                        exits 127 at once with its reason
   process_group         {id, survivors, limits}; detached sessions and pre-existing servers need separate evidence
   interrupted           {signal} when build_receipt was interrupted (forwarded to the job group), else null
 Reported by explicit input (never inferred) under "benchmark", with "benchmark_sources" saying cli or events:
@@ -185,22 +187,31 @@ def default_gate_sampler(names):
     return lambda: {"free_pct": host_free_pct(), "processes": conflicting_processes(names)}
 
 
+SWEEP_UNAVAILABLE_POLLS = 2        # consecutive polls without a readable process list before the gate gives up
+
+
 def wait_gate(min_free_pct, timeout_s, poll_s, names, sampler=None, sleep=time.sleep, clock=time.monotonic,
               interrupted=lambda: False):
     """Wait until free memory >= min_free_pct and no conflicting render process runs. Returns the gate record;
-    outcome is passed, timeout or interrupted. Unreadable free memory never counts as a pass."""
+    outcome is passed, timeout, interrupted or sweep_unavailable. Unreadable free memory or an unreadable process list
+    never counts as a pass: after SWEEP_UNAVAILABLE_POLLS consecutive polls with no process list (`ps` refused or
+    empty, as in a sandbox) the gate fails closed at once instead of waiting out the whole timeout for a sweep
+    that is not going to come back."""
     sampler = sampler or default_gate_sampler(names)
-    t0, last, polls = clock(), {}, 0
+    t0, last, polls, blind = clock(), {}, 0, 0
     while True:
         last = sampler()
         polls += 1
         free, procs = last.get("free_pct"), last.get("processes")
+        blind = blind + 1 if procs is None else 0
         if interrupted():
             outcome = "interrupted"
         elif free is not None and free >= min_free_pct and isinstance(procs, (list, tuple)) and not procs:
             outcome = "passed"
         elif clock() - t0 >= timeout_s:
             outcome = "timeout"
+        elif blind >= SWEEP_UNAVAILABLE_POLLS:
+            outcome = "sweep_unavailable"
         else:
             sleep(poll_s)
             continue
@@ -210,6 +221,8 @@ def wait_gate(min_free_pct, timeout_s, poll_s, names, sampler=None, sleep=time.s
                       f"free memory {free}% < {min_free_pct}%" if free < min_free_pct else None)
             if procs is None:
                 reason = (reason + "; " if reason else "") + "process sweep unavailable"
+                if outcome == "sweep_unavailable":
+                    reason += f" on {blind} consecutive polls (no conflict check is possible, so nothing is launched)"
             elif procs:
                 reason = (reason + "; " if reason else "") + "conflicting process running"
         return {"requested": True, "outcome": outcome, "wait_s": round(clock() - t0, 3), "polls": polls,

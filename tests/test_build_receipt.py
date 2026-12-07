@@ -13,6 +13,7 @@ import tempfile
 import textwrap
 import time
 import unittest
+import unittest.mock
 from pathlib import Path
 
 SKILL = Path(__file__).resolve().parents[1]
@@ -231,16 +232,65 @@ class Gate(unittest.TestCase):
         self.assertIn("process sweep unavailable", g["reason"])
         self.assertIsNone(g["conflicts"])
 
-    def test_cli_gate_timeout_exits_75_and_writes_receipt(self):
+    def test_an_unavailable_process_sweep_fails_fast_instead_of_waiting_out_the_timeout(self):
+        naps = []
+        now = [0.0]
+        g = br.wait_gate(50, 600, 5, ["melt"], lambda: {"free_pct": 90, "processes": None},
+                         sleep=lambda s: (naps.append(s), now.__setitem__(0, now[0] + s)), clock=lambda: now[0])
+        self.assertEqual(g["outcome"], "sweep_unavailable")
+        self.assertEqual(g["polls"], br.SWEEP_UNAVAILABLE_POLLS)
+        self.assertEqual(naps, [5])                   # one nap between two polls, not 600 s of them
+        self.assertLess(g["wait_s"], 600)
+        self.assertIn("process sweep unavailable", g["reason"])
+        self.assertIn("nothing is launched", g["reason"])
+        self.assertIsNone(g["conflicts"])
+        # a sweep that comes back after one failed poll is not a failure of the gate
+        seq = iter([{"free_pct": 90, "processes": None}, {"free_pct": 90, "processes": []}])
+        again = br.wait_gate(50, 600, 5, ["melt"], lambda: next(seq), sleep=lambda s: None)
+        self.assertEqual((again["outcome"], again["polls"]), ("passed", 2))
+        # and a non-consecutive failure does not accumulate
+        seq = iter([{"free_pct": 90, "processes": None}, {"free_pct": 90, "processes": ["1 melt"]},
+                    {"free_pct": 90, "processes": None}, {"free_pct": 90, "processes": []}])
+        self.assertEqual(br.wait_gate(50, 600, 5, ["melt"], lambda: next(seq), sleep=lambda s: None)["outcome"], "passed")
+
+    def test_run_launches_nothing_when_the_sweep_is_unavailable_and_says_why(self):
+        marker = Path(tempfile.gettempdir(), f"br-sweep-{os.getpid()}.marker")
+        marker.unlink(missing_ok=True)
+        r = br.run([sys.executable, "-c", f"open({str(marker)!r}, 'w').close()"], "synthetic",
+                   gate=dict(self.CFG, timeout_s=600), gate_sampler=lambda: {"free_pct": 90, "processes": None},
+                   sleep=lambda s: None, **NOSAMPLE)
+        self.assertFalse(r["ran"])
+        self.assertEqual(r["gate"]["outcome"], "sweep_unavailable")
+        self.assertIn("gate sweep_unavailable: process sweep unavailable", r["error"])
+        self.assertFalse(marker.exists())
+
+    def cli_gate(self, sweep, *extra):
+        """The gate CLI in-process with the process sweep stubbed, so the outcome does not depend on `ps` being readable
+        in the environment running the tests."""
+        import contextlib
+        import io
         with tempfile.TemporaryDirectory() as d:
             out = Path(d, "g.json")
-            p = subprocess.run([sys.executable, SCRIPT, "run", "--backend", "a", "--out", str(out), "--gate",
-                                "--gate-timeout", "0.2", "--gate-poll", "0.05", "--gate-free-pct", "101", "--"] + QUICK,
-                               capture_output=True, text=True)
-            self.assertEqual(p.returncode, 75)
-            rec = json.loads(out.read_text())
-            self.assertEqual(rec["gate"]["outcome"], "timeout")
-            self.assertFalse(rec["ran"])
+            argv = ["run", "--backend", "a", "--out", str(out), "--gate", "--gate-poll", "0.05", *extra, "--"] + QUICK
+            with unittest.mock.patch.object(br, "conflicting_processes", return_value=sweep), \
+                    contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+                code = br.main(argv)
+            return code, json.loads(out.read_text())
+
+    def test_cli_gate_timeout_exits_75_and_writes_receipt(self):
+        code, rec = self.cli_gate([], "--gate-timeout", "0.2", "--gate-free-pct", "101")
+        self.assertEqual(code, 75)
+        self.assertEqual(rec["gate"]["outcome"], "timeout")
+        self.assertFalse(rec["ran"])
+
+    def test_cli_gate_with_no_process_sweep_exits_127_at_once_with_its_own_outcome(self):
+        started = time.monotonic()
+        code, rec = self.cli_gate(None, "--gate-timeout", "600", "--gate-free-pct", "0")
+        self.assertEqual(code, 127)
+        self.assertLess(time.monotonic() - started, 30)
+        self.assertEqual(rec["gate"]["outcome"], "sweep_unavailable")
+        self.assertIn("process sweep unavailable", rec["gate"]["reason"])
+        self.assertFalse(rec["ran"])
 
 
 class Benchmark(unittest.TestCase):

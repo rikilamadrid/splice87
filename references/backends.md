@@ -238,7 +238,9 @@ Commands:
   resolution, and AAC audio running about 18 ms beyond the picture. Status `synthetic-tested` and `render-validated` on
   synthetic files only (`tests/test_source_conform.py`). Stand-alone: `source_conform.py range|analyze|verify`.
 - **Each step is a measured process.** Staging and rendering each run under `build_receipt.run`, and the render waits on
-  the shared gate. The result, `ARTIFACTS/<name>-<time>/<name>.result.json`, records negotiation, staging readback,
+  the shared gate (free memory and no competing render process). If the process list cannot be read on two consecutive
+  polls (a sandbox that refuses `ps`), the gate fails closed at once with outcome `sweep_unavailable` and the reason in
+  the receipt instead of waiting out its 600 s timeout, and the render does not start. The result, `ARTIFACTS/<name>-<time>/<name>.result.json`, records negotiation, staging readback,
   receipts and an ffprobe check of size and duration. Its pointer is `PROJ/.film-editor/independent/<name>.json`.
 - **The final audio master (`--master`, Kdenlive/MLT only, `scripts/audio_master.py`).** `--short-term-max LUFS`
   enforces an optional maximum over the measured three-second windows. The master reduces static gain to respect

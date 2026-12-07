@@ -23,6 +23,7 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 
 - Source conform readback: a plain clip whose export picture resembles nothing in the source (a late, early or other-shot window, a black frame) now fails instead of reading as unverified; `unverified` is kept for look-alike neighbours and clips that declare a transform, blend or effect. `intent.py` no longer calls a render receipt successful when its conform readback left boundaries unverified.
 - Source conform reads packet picture times only when the earliest packet in presentation order is a keyframe; an open-GOP stream copy-cut (HEVC into MPEG-TS lists 122 packets for 120 decoded pictures) falls back to the decoder's pictures instead of taking its origin from dropped leading pictures.
+- The build receipt's render gate fails closed with its own outcome, `sweep_unavailable`, after two consecutive polls with no readable process list (for example a sandbox that refuses `ps`), instead of waiting out the whole timeout; the gate record carries the reason and `build_receipt.py run` exits 127.
 
 ### Changed
 
