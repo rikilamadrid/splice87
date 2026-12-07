@@ -270,7 +270,10 @@ class HandoffCalm(unittest.TestCase):
             self.assertEqual(fade[-1]["v"], 0.0, f"{L['id']} is fully faded when the hole opens")
             self.assertEqual(fade[-2]["v"], 1.0)
             self.assertGreater(fade[-1]["f"] - fade[-2]["f"], 8, "a fade of at least a quarter second, not a cut")
-        self.assertEqual(sorted(w["labels_faded"]), sorted(L["id"] for L in texts))
+        areas = [(L["id"], al) for L in self.spec["layers"] for al in L.get("areaLabels") or []]
+        for _, al in areas:
+            self.assertEqual(al["out"] + al["outDur"], f_open, "a region name (drawn inside the geo layer) leaves on the same frame")
+        self.assertEqual(sorted(w["labels_faded"]), sorted([L["id"] for L in texts] + [f"{i}:{al['text']}" for i, al in areas]))
         self.assertFalse(any(L.get("id", "").startswith("window-rim") for L in self.spec["layers"]), "no magnifier rim unless asked for")
         self.assertFalse(w["rim"])
 
@@ -291,6 +294,18 @@ class HandoffCalm(unittest.TestCase):
             self.assertGreater(n, 30)
             self.assertAlmostEqual(cx, ax - self.DRIFT[0] * frac / 6, delta=1.6, msg=f"hole centre x at {t:.2f}s")
             self.assertAlmostEqual(cy, ay + self.DRIFT[1] * frac / 6, delta=1.6, msg=f"hole centre y at {t:.2f}s")
+
+    def test_a_highlighted_region_name_leaves_with_the_other_labels(self):
+        st = WORK["tmp"] / "calmstyle.json"
+        c = WORK["tmp"] / "calm-hl.json"
+        c.write_text(json.dumps({"map": {**ROUTE, "highlight": ["Andoria"]}, "handoff": {"anchor": "Cuzco-U"}, "open_at_s": 7.0}))
+        out = WORK["tmp"] / "calm-hl"
+        mk.render_component("map_window", st, c, out, size=(320, 180), do_preview=False, spec_only=True)
+        sp = json.loads((out / "spec.json").read_text())
+        names = [al for L in sp["layers"] for al in L.get("areaLabels") or []]
+        self.assertTrue(names, "the fixture draws a region name")
+        for al in names:
+            self.assertEqual((al["out"], al["outDur"]), (195, 15), "fully gone on frame 210 = 7.0 s, the frame the hole opens")
 
     def manifest_matte_hole(self):
         return json.loads((self.out / "window.spec.json").read_text())["layers"][0]["animate"]

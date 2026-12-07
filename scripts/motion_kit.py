@@ -3347,6 +3347,10 @@ def map_handoff(k, ct, inner, window_kind, t_open, e_in_name="enter"):
             fade.append({"f": f0, "v": 1.0})
             fade.append({"f": f1, "v": 0.0, "ease": "inOutCubic"})
             faded.append(L.get("id"))
+        for L in k.layers:                      # region names are drawn inside the highlight's geo layer: they get the same exit
+            for al in L.get("areaLabels") or []:
+                al["out"], al["outDur"] = f0, f1 - f0
+                faded.append(f"{L.get('id')}:{al.get('text')}")
     # a slow slide of the whole map; the hole's centre moves with it so the iris stays on the marker
     drift = h.get("drift_px") or [0, 0]
     if not (isinstance(drift, (list, tuple)) and len(drift) == 2 and all(isinstance(v, (int, float)) and abs(v) <= 80 for v in drift)):
