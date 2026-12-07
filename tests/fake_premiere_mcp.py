@@ -195,6 +195,14 @@ def connected():
     return panel == "connected"
 
 
+def new_seq_id():
+    """A sequence ID from a monotonic counter, never reused after delete_sequence (a real connector's IDs must not be
+    either: a deleted sequence's ID naming a new one would let a stale plan act on the wrong sequence)."""
+    used = [int(q["id"][4:]) for q in state["sequences"] if str(q.get("id", "")).startswith("seq-") and q["id"][4:].isdigit()]
+    state["seq_next"] = max(state.get("seq_next", 0), *used, 0) + 1
+    return f"seq-{state['seq_next']}"
+
+
 def new_id():
     state["next"] += 1
     return f"c{state['next']}"
@@ -328,9 +336,9 @@ def tool(name, args):
     if name == "create_sequence":
         fps = args.get("fps", 30)
         fps = {23.976: 24000 / 1001, 23.98: 24000 / 1001, 29.97: 30000 / 1001, 59.94: 60000 / 1001}.get(fps, fps)
-        state["sequences"].append({"id": f"seq-{len(state['sequences']) + 1}", "name": args["name"],
+        state["sequences"].append({"id": new_seq_id(), "name": args["name"],
                                    "fps": fps, "videoTracks": 3, "audioTracks": 4, "clips": []})
-        state["items"][args["name"]] = {"nodeId": f"s{len(state['sequences'])}", "name": args["name"], "type": "sequence"}
+        state["items"][args["name"]] = {"nodeId": "s" + state["sequences"][-1]["id"][4:], "name": args["name"], "type": "sequence"}
         return text(seq_summary(state["sequences"][-1]), {"changes": ["sequence"]})
     if name == "clone_sequence":
         src = next((q for q in state["sequences"] if args["sequence"] in (q.get("id"), q["name"])), None)
@@ -340,9 +348,9 @@ def tool(name, args):
         copied = [dict(deepcopy(c), clipId=ids[c["clipId"]],
                        linkedIds=[ids[i] for i in c.get("linkedIds", []) if i in ids])
                   for c in src["clips"]]
-        copy = dict(src, id=f"seq-{len(state['sequences']) + 1}", name=args["newName"], clips=copied)
+        copy = dict(src, id=new_seq_id(), name=args["newName"], clips=copied)
         state["sequences"].append(copy)
-        state["items"][args["newName"]] = {"nodeId": f"s{len(state['sequences'])}", "name": args["newName"], "type": "sequence"}
+        state["items"][args["newName"]] = {"nodeId": "s" + copy["id"][4:], "name": args["newName"], "type": "sequence"}
         return text(seq_summary(copy), {"changes": ["sequence"]})
     if name == "delete_sequence":
         target = next((q for q in state["sequences"] if args.get("sequence") in (q.get("id"), q["name"])), None)

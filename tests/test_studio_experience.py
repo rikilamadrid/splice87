@@ -352,6 +352,30 @@ class StatusResume(Base):
         self.assertIn("3 held of 3 candidate(s)", out)
         self.assertIn("retention.py restore", out)
 
+    def test_status_blocks_loudly_when_the_last_run_failed_after_removals(self):
+        self.run_splice("start", "a", "trip")
+        rec = self.proj / ".film-editor" / "retention"
+        rec.mkdir(parents=True, exist_ok=True)
+        (rec / "native-last.json").write_text(json.dumps(dict(
+            at="2026-12-05T10:00:00", mode="apply", trigger="build", outcome="failed", planned_removals=2, removed=2, kept=4,
+            ambiguous=[], blockers=[], exit=6, readback_ok=False, backup="/x/backups/r1/Sandbox.prproj",
+            error="readback mismatch after the removals: kept sequence 'A v04' is missing")))
+        d = json.loads(self.run_splice("status", "--json"))
+        self.assertIn("failed after removing 2", d["retention"]["native"]["blocked"])
+        blocked = [line for line in self.run_splice("status").splitlines() if line.startswith("BLOCKED: native sequence retention")]
+        self.assertEqual(len(blocked), 1)
+        self.assertIn("native_retention.py recover", blocked[0])
+        self.assertIn("readback mismatch", blocked[0])
+
+    def test_a_failure_that_removed_nothing_is_not_a_blocked_line(self):
+        self.run_splice("start", "a", "trip")
+        rec = self.proj / ".film-editor" / "retention"
+        rec.mkdir(parents=True, exist_ok=True)
+        (rec / "native-last.json").write_text(json.dumps(dict(
+            at="2026-12-05T10:00:00", mode="apply", outcome="failed", planned_removals=2, removed=0, kept=4, ambiguous=[],
+            blockers=[], exit=5, error="the panel is gone")))
+        self.assertNotIn("BLOCKED: native sequence retention", self.run_splice("status"))
+
     def complete_autopilot_brief(self):
         self.run_splice("start", "--mode", "autopilot", "a", "trip")
         self.run_splice("skip", "sources")

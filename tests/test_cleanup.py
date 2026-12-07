@@ -203,6 +203,10 @@ class RetentionCopies(unittest.TestCase):
             self.assertEqual(ctx.main_projects, ["Film.prproj"])
             self.assertEqual(ctx.backups, ["Adobe Premiere Pro Auto-Save/Film-2026-01-01.prproj"])
             self.assertEqual(ctx.newest_backup, ctx.backups[0])
+            # the shared classification (what native_retention's one-main-project blocker uses) is the Context's own
+            files = C.scan_files(root)[0]
+            projects, mains, autosaves, copies_found = C.project_classes(files)
+            self.assertEqual((mains, autosaves, copies_found), (ctx.main_projects, ctx.backups, set(rels)))
             # the media only a removed sequence used stays referenced by the copy: cleanup cannot release it either
             self.assertNotEqual(classes["graphics/only_in_removed_v01.mov"]["class"], C.REDUNDANT)
             plan, _ = C.make_plan(root, "approve-version", version="v05", pol=S.load_policy())

@@ -686,6 +686,41 @@ class Audit(Fake):
         self.assertTrue(all(r["trigger"] == "manual" and r["t"] for r in audit))
         self.assertIn("storage pause", audit[-1]["error"])
 
+    def test_a_folder_the_scan_refuses_to_read_is_a_refused_run_with_an_audit_record(self):
+        self.seed([f"Alpha v0{n}" for n in range(1, 6)])
+        self.versions({"Alpha": {"validated": [1, 2, 3, 4, 5]}})
+        locked = self.project / "locked-folder"
+        locked.mkdir()
+        locked.chmod(0)
+        try:
+            rc, rep, err = self.cli("plan")
+            self.assertEqual((rc, rep["remove"]), (2, []), err)
+            self.assertIn("cannot read a folder of the production", rep["error"])
+            self.assertEqual(self.calls("delete_sequence"), [])
+            rc, rep, err = self.cli("apply")
+            self.assertEqual(rc, 2, err)
+        finally:
+            locked.chmod(0o700)
+        base = self.project / ".film-editor" / "retention"
+        audit = [json.loads(line) for line in (base / "native.jsonl").read_text().splitlines() if '"audit"' in line]
+        self.assertEqual([r["outcome"] for r in audit], ["refused", "refused"])
+        self.assertEqual(json.loads((base / "native-last.json").read_text())["outcome"], "refused")
+        self.assertEqual(len(self.remaining()), 5)
+
+    def test_a_checkpoint_that_is_refused_is_reported_without_failing_the_caller(self):
+        self.seed([f"Alpha v0{n}" for n in range(1, 6)])
+        self.versions({"Alpha": {"validated": [1, 2, 3, 4, 5]}})
+        locked = self.project / "locked-folder"
+        locked.mkdir()
+        locked.chmod(0)
+        try:
+            with mock.patch.dict(os.environ, self.env), prc.open_client(str(self.project), 20) as client:
+                client.status(wait=15)
+                out = NR.at_checkpoint(client, self.project, "Sandbox.prproj", "report", lease=None)
+        finally:
+            locked.chmod(0o700)
+        self.assertEqual((out["outcome"], out["exit"]), ("refused", 0))
+
 
 class FilesAtTheCheckpoint(Fake):
     """The same trigger moves superseded FILES through the one existing reversible store, only after a clean native step."""
@@ -914,6 +949,30 @@ class ActiveSequenceUnknown(Fake):
             self.assertIsNone(NR.snapshot(silent, "x.prproj", "/p")[1])
 
 
+def age_copy(case, backup, days):
+    """Make a pre-retention copy `days` old the way it is dated in reality: by its run id (and the manifest's `at`), never by
+    file times. The folder, its manifest, the journal and the last-run summary all follow the new run id; returns the
+    new copy path."""
+    backup = Path(backup)
+    old_run = backup.parent.name
+    stamp = time.strftime("%Y%m%dT%H%M%S", time.localtime(time.time() - days * 86400))
+    new_run = stamp + old_run[15:]
+    folder = backup.parent.parent / new_run
+    backup.parent.rename(folder)
+    retention = case.project / ".film-editor" / "retention"
+    manifest = folder / "manifest.json"
+    doc = json.loads(manifest.read_text().replace(old_run, new_run))
+    doc["at"] = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(time.time() - days * 86400))
+    manifest.write_text(json.dumps(doc))
+    for f in (retention / "native.jsonl", retention / "native-last.json"):
+        if f.exists():
+            f.write_text(f.read_text().replace(old_run, new_run))
+    old = time.time() - days * 86400
+    for part in folder.iterdir():
+        os.utime(part, (old, old))
+    return folder / backup.name
+
+
 class InterruptedRunIsNotAPermanentRefusal(Fake):
     """One interrupted apply must not block every later run (review item 3), and a refusal that is real has an exit."""
 
@@ -946,7 +1005,10 @@ class InterruptedRunIsNotAPermanentRefusal(Fake):
         self.assertEqual((len(self.calls("save_project")), self.deleted()), (saves, []))            # nothing was saved or removed
         rc, out, err = self.cli("conclude")                                      # --by is the operator's word, required
         self.assertEqual(rc, 1, err)
-        rc, out, err = self.cli("conclude", "--by", "operator")
+        rc, out, err = self.cli("conclude", "--by", "operator")                  # and so is the director's confirmation
+        self.assertEqual(rc, 1, err)
+        self.assertIn("--director-confirmed", err)
+        rc, out, err = self.cli("conclude", "--by", "operator", "--director-confirmed")
         self.assertEqual(rc, 0, err)
         self.assertEqual(out["closed_intents"], ["rm:s0"])
         rc, rep, err = self.cli("apply")
@@ -966,6 +1028,70 @@ class InterruptedRunIsNotAPermanentRefusal(Fake):
         rc, rep, err = self.cli("apply")
         self.assertEqual(rc, 6, err)
         self.assertIn("outside its journaled deletions", rep["error"])
+
+
+class Conclude(Fake):
+    """`conclude` is gated like a deletion and records what the copy now holds alone (round-2 review item 2)."""
+    autopilot = FilesAtTheCheckpoint.autopilot
+    interrupted_run = InterruptedRunIsNotAPermanentRefusal.interrupted
+
+    def journal(self):
+        return [json.loads(line) for line in (self.project / ".film-editor" / "retention" / "native.jsonl").read_text().splitlines()]
+
+    def test_a_lost_lease_refuses_before_anything_is_recorded(self):
+        self.interrupted_run()
+        before = len(self.journal())
+        lost = self.tmp / "lease-lost"
+        lost.write_text("lost")
+        rc, out, err = self.cli("conclude", "--by", "operator", "--director-confirmed", lease_file=lost)
+        self.assertEqual(rc, 7, err)
+        self.assertEqual(len(self.journal()), before)
+
+    def test_without_a_lease_outside_the_fake_boundary_it_refuses(self):
+        self.interrupted_run()
+        with mock.patch.dict(os.environ, {"SPLICE87_APP_BOUNDARY": ""}):
+            with self.assertRaises(NR.BuildError) as raised:
+                NR.conclude(self.project, "operator", director_confirmed=True)
+        self.assertEqual(raised.exception.code, 7)
+
+    def test_autopilot_cannot_conclude_on_its_own_word(self):
+        self.interrupted_run()
+        self.autopilot()
+        rc, out, err = self.cli("conclude", "--by", "operator", "--director-confirmed")
+        self.assertEqual(rc, 1, err)
+        self.assertIn("--director-note", err)
+        rc, out, err = self.cli("conclude", "--by", "operator", "--director-confirmed", "--director-note",
+                                "Director: leave v05 as edited, the old versions can stay in the copy")
+        self.assertEqual(rc, 0, err)
+        record = [r for r in self.journal() if r.get("concluded_by")][-1]
+        self.assertEqual((record["director_confirmed"], record["concluded_by"]), (True, "operator"))
+        self.assertIn("leave v05 as edited", record["director_note"])
+
+    def test_what_the_saved_project_no_longer_has_is_recorded_as_held_by_the_copy_and_prune_keeps_that_copy(self):
+        self.interrupted_run()
+        # the saved project lost Alpha v04 (an inventory sequence of the run, not one the run tried to remove) since the run
+        self.seed(["Alpha v01", "Alpha v02", "Alpha v03", "Alpha v05", "Alpha v06"])
+        rc, out, err = self.cli("conclude", "--by", "operator", "--director-confirmed")
+        self.assertEqual(rc, 0, err)
+        held = {h["name"] for h in out["held_by_copy"]}
+        self.assertIn("Alpha v04", held)                                          # missing at conclusion
+        self.assertIn("Alpha v01", held)                                          # the removal that was interrupted
+        self.assertNotIn("Alpha v05", held)
+        concluding = [r for r in self.journal() if r.get("concluded_by")][-1]
+        self.assertEqual({h["name"] for h in concluding["held_by_copy"]}, held)
+        first = out["backup"]
+        # a later run supersedes the copy for every sequence it removed, but Alpha v04 is in no manifest of a later run
+        rc, rep, err = self.cli("apply")
+        self.assertEqual(rc, 0, err)
+        second = rep["backup"]
+        self.assertNotEqual(first, second)
+        first = age_copy(self, first, 40)
+        rc, pruned, err = self.cli("prune", "--yes")
+        rows = {r["run"]: r for r in pruned["runs"]}
+        self.assertFalse(rows[Path(first).parent.name]["prune"], rows)
+        self.assertIn("Alpha v04", rows[Path(first).parent.name]["kept_because"])
+        self.assertTrue(Path(first).exists())
+
 
 
 class BuildExitCodeStaysTheBuilds(Fake):
@@ -1057,25 +1183,78 @@ class MoreThanOneProject(Fake):
         rc, rep, err = self.cli("plan")
         self.assertEqual((rc, rep["remove"]), (0, []), err)
         self.assertTrue(any("2 main Premiere projects" in b for b in rep["blockers"]))
+        self.assertTrue(any("Other cut.prproj" in b and "Sandbox.prproj" in b for b in rep["blockers"]), rep["blockers"])
         rc, rep, err = self.cli("apply")
         self.assertEqual(rc, 2, err)
         self.assertEqual(self.calls("delete_sequence"), [])
 
 
+class OneClassificationOfProjects(Fake):
+    """The >1 main project blocker is cleanup's own classification, not a second filename rule (round-2 review item 5)."""
+
+    def test_the_same_files_are_main_projects_for_cleanup_and_for_the_blocker(self):
+        self.seed([f"Alpha v0{n}" for n in range(1, 6)])
+        self.versions({"Alpha": {"validated": [1, 2, 3, 4, 5]}})
+        for rel in ("Other cut.prproj", "Audio/Mix.prproj", "Backups/Sandbox-backup.prproj", "Adobe Premiere Pro Auto-Save/Sandbox-auto.prproj"):
+            (self.project / rel).parent.mkdir(parents=True, exist_ok=True)
+            (self.project / rel).write_bytes(b"x")
+        files = C.scan_files(self.project)[0]
+        expected = C.project_classes(files)[1]
+        self.assertEqual(sorted(NR.main_projects(self.project)), sorted(expected))
+        rc, rep, err = self.cli("plan")
+        self.assertEqual(rep["remove"], [])
+        named = " ".join(rep["blockers"])
+        for rel in expected:
+            self.assertIn(Path(rel).name, named, (rel, named))
+        self.assertNotIn("Sandbox-auto.prproj", named)                      # an auto-save is not a main project
+        self.assertNotIn("Sandbox-backup.prproj", named)
+
+
+class MonotonicSequenceIds(Fake):
+    """Sequence IDs are never reused after delete_sequence (round-2 review item 4): retention's stale-plan protection
+    depends on it. The fake connector guarantees it; step 15 of the native acceptance plan asks the same of the real one."""
+    autopilot = FilesAtTheCheckpoint.autopilot
+    build = AtTheBuildCheckpoint.build
+
+    def setUp(self):
+        super().setUp()
+        self.seed([f"Test v0{n}" for n in range(1, 5)])
+        self.versions({"Test": {"validated": [1, 2, 3, 4, 5]}})
+
+    def ids(self):
+        return [q["id"] for q in json.loads(self.state.read_text())["sequences"]]
+
+    def test_autopilot_build_then_retention_then_a_second_build_never_reuses_an_id(self):
+        self.autopilot()
+        seen = set(self.ids())
+        rc, report, out = self.build(name="Test v05")
+        self.assertEqual((rc, report["retention"]["mode"], report["retention"]["removed"]), (0, "apply", 3), out)
+        built = next(q["id"] for q in json.loads(self.state.read_text())["sequences"] if q["name"] == "Test v05")
+        self.assertNotIn(built, seen)
+        seen |= {built}
+        self.fake_call("delete_sequence", sequence=built)                    # the highest id is deleted: the case a max()+1 counter reuses
+        self.versions({"Test": {"validated": [1, 2, 3, 4, 5, 6]}})
+        rc, report, out = self.build(name="Test v06")
+        self.assertEqual(rc, 0, out)
+        again = next(q["id"] for q in json.loads(self.state.read_text())["sequences"] if q["name"] == "Test v06")
+        self.assertNotIn(again, seen)
+        self.assertEqual(len(self.ids()), len(set(self.ids())))
+
+
 class CopiesLifetime(Fake):
     """The pre-retention copies are deleted only by `prune`, after their recovery window, keeping the newest copy of every
-    removed sequence (review item 5; cleanup's own protection is in test_cleanup.py)."""
+    removed sequence (review item 5; cleanup's own protection is in test_cleanup.py). Round 2: prune deletes the whole run
+    folder, dates a copy by its run id and manifest (never file times), identifies sequences by ID and name, and skips a
+    manifest that names another run."""
 
     def age(self, backup, days):
-        old = time.time() - days * 86400
-        for p in Path(backup).parent.iterdir():
-            os.utime(p, (old, old))
+        return str(age_copy(self, backup, days))
 
     def two_runs(self):
         self.seed([f"Alpha v0{n}" for n in range(1, 6)])
         self.versions({"Alpha": {"validated": [1, 2, 3, 4, 5]}})
         first = self.cli("apply")[1]["backup"]
-        self.seed(["Alpha v04", "Alpha v05", "Alpha v06", "Alpha v07", "Alpha v08"])
+        self.seed(["Alpha v04", "Alpha v05", "Alpha v06", "Alpha v07", "Alpha v08"])      # ids s0.. are reused by other names
         self.versions({"Alpha": {"validated": [4, 5, 6, 7, 8]}})
         second = self.cli("apply")[1]["backup"]
         self.assertNotEqual(first, second)
@@ -1087,24 +1266,50 @@ class CopiesLifetime(Fake):
         rows = {r["run"]: r for r in out["runs"]}
         self.assertEqual((rc, out["applied"], [r["prune"] for r in rows.values()]), (0, False, [False, False]))
         self.assertTrue(all("recovery window" in r["kept_because"] for r in rows.values()))
-        self.age(first, 40)
-        self.age(second, 40)
+        first, second = self.age(first, 40), self.age(second, 40)
+        # both copies removed sequences with the same ids (s0, s1, s2) but other names: matching by id alone would call the
+        # first copy superseded and delete the only copy of Alpha v01-v03
         rc, out, err = self.cli("prune", "--yes")                               # window closed, but each is the newest holder
         self.assertEqual([r["prune"] for r in out["runs"]], [False, False])
         self.assertTrue(Path(first).exists() and Path(second).exists())
 
     def test_sole_copies_are_released_only_by_an_explicit_decision_and_the_latest_run_never(self):
         first, second = self.two_runs()
-        self.age(first, 40)
-        self.age(second, 40)
+        first, second = self.age(first, 40), self.age(second, 40)
         rc, out, err = self.cli("prune", "--include-sole-copies", "--yes")
         self.assertEqual(rc, 0, err)
         rows = {Path(r["run"]).name: r for r in out["runs"]}
         self.assertEqual(rows[Path(first).parent.name]["prune"], True)
         self.assertIn("latest journaled run", rows[Path(second).parent.name]["kept_because"])
-        self.assertFalse(Path(first).exists())
+        self.assertFalse(Path(first).parent.exists())                            # the whole run folder, not only the copy
         self.assertTrue(Path(second).exists())
         self.assertIn('"ev": "prune"', (self.project / ".film-editor" / "retention" / "native.jsonl").read_text())
+
+    def test_file_times_are_not_the_age_of_a_copy(self):
+        first, second = self.two_runs()
+        old = time.time() - 400 * 86400
+        for backup in (first, second):
+            for part in Path(backup).parent.iterdir():
+                os.utime(part, (old, old))                                       # a restore or copy of the folder renews or ages these
+            os.utime(Path(backup).parent, (old, old))
+        rc, out, err = self.cli("prune", "--include-sole-copies", "--yes")
+        self.assertTrue(all("recovery window" in r["kept_because"] for r in out["runs"]), out)
+        self.assertTrue(Path(first).exists() and Path(second).exists())
+
+    def test_a_manifest_that_names_another_run_is_skipped_and_nothing_is_deleted(self):
+        first, second = self.two_runs()
+        first, second = self.age(first, 40), self.age(second, 40)
+        manifest = Path(first).parent / "manifest.json"
+        doc = json.loads(manifest.read_text())
+        victim = Path(second).parent.name
+        doc["run"] = victim                                                      # points at the newest copy's run
+        manifest.write_text(json.dumps(doc))
+        rc, out, err = self.cli("prune", "--include-sole-copies", "--yes")
+        self.assertEqual(rc, 0, err)
+        row = next(r for r in out["runs"] if r["run"] == Path(first).parent.name)
+        self.assertFalse(row["prune"])
+        self.assertIn("not its own folder", row["kept_because"])
+        self.assertTrue(Path(first).exists() and Path(second).exists())          # neither folder was touched
 
     def test_a_window_shorter_than_a_week_is_refused(self):
         self.seed(["Alpha v01"])

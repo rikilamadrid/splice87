@@ -1070,8 +1070,16 @@ def native_retention_of(root):
         last = native_retention.last_run(root)
     except Exception:                                   # noqa: BLE001  status must never fail on retention
         return None
-    return {k: last.get(k) for k in ("at", "mode", "trigger", "planned_removals", "removed", "kept", "ambiguous", "blockers",
-                                     "backup", "exit", "error", "next", "files")} if last else None
+    if not last:
+        return None
+    out = {k: last.get(k) for k in ("at", "mode", "trigger", "planned_removals", "removed", "kept", "ambiguous", "blockers",
+                                    "backup", "exit", "error", "next", "files", "outcome")}
+    # a run that failed after it removed something, or whose readback did not prove the kept sequences: loud, with the way back
+    if last.get("outcome") == "failed" and (last.get("removed") or last.get("readback_ok") is False):
+        out["blocked"] = (f"native sequence retention failed after removing {last.get('removed') or 0} sequence(s) "
+                          f"(exit {last.get('exit')}): {last.get('error')}. Restore: python3 scripts/native_retention.py recover "
+                          f"--project {root}" + (f" (verified copy: {last['backup']})" if last.get("backup") else ""))
+    return out
 
 
 def retention_of(root):
@@ -1279,6 +1287,8 @@ def cmd_status(a):
             print(f"  files at that checkpoint: {files.get('held', 0)} held of {files.get('candidates', 0)} candidate(s)"
                   + (f"; {files['refused']}" if files.get("refused") else "") + (f"; {files['skipped']}" if files.get("skipped") else "")
                   + ("; restore with retention.py restore" if files.get("held") else ""))
+    if nat and nat.get("blocked"):
+        print(f"BLOCKED: {nat['blocked']}")
     for b in d["blockers"]:
         print(f"BLOCKED: {b}")
     print(f"Next: {d['next']}")

@@ -309,6 +309,16 @@ def in_retention(rel):
     return fold(rel).startswith(fold(RETENTION_DIR) + "/")
 
 
+def project_classes(files):
+    """(all projects, main projects, auto-saves and backups, retention copies) among the production-relative paths FILES:
+    the one classification Context uses, shared with native_retention so that "which .prproj is a main project" has one
+    answer. Auto-saves and backups are cleanup's own (is_autosave); native retention's copies are neither."""
+    projects = sorted(r for r in files if r.lower().endswith(".prproj"))
+    copies = {r for r in projects if in_retention(r)}
+    return (projects, [r for r in projects if not is_autosave(r) and r not in copies],
+            [r for r in projects if is_autosave(r) and r not in copies], copies)
+
+
 def is_autosave(rel):
     parts = [x.casefold() for x in Path(rel).parts[:-1]]
     name = Path(rel).name.casefold()
@@ -726,10 +736,7 @@ class Context:
         self.real_root = os.path.realpath(root)
         self.permanent = {x.casefold() for x in S.config(root).get("permanent_dirs") or []}
         # Premiere projects of this production: main projects and auto-saves/backups
-        self.projects = sorted(r for r in self.files if r.lower().endswith(".prproj"))
-        self.retention_copies = {r for r in self.projects if in_retention(r)}
-        self.main_projects = [r for r in self.projects if not is_autosave(r) and r not in self.retention_copies]
-        self.backups = [r for r in self.projects if is_autosave(r) and r not in self.retention_copies]
+        self.projects, self.main_projects, self.backups, self.retention_copies = project_classes(self.files)
         newest = max(self.backups, key=lambda r: self.files[r]["mtime_ns"], default=None)
         self.candidate_projects = set()
         if "project-backup" in self.cats:
