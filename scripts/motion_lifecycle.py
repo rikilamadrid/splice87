@@ -219,6 +219,9 @@ def apply_hold(layer, hold, f_from, f_to):
         raise LifecycleError(f"unknown hold {hold!r} ({', '.join(HOLDS)})")
 
 
+TAIL_F = 4              # frames of opacity tail at the end of a masked or moving exit
+
+
 def apply_exit(layer, life, f_end, fps=30):
     """Write a text layer's exit so it is completely gone at frame f_end. Returns the exit's first frame."""
     a = layer.setdefault("animate", {})
@@ -228,6 +231,9 @@ def apply_exit(layer, life, f_end, fps=30):
     ease = life.get("ease") or "outCubic"
     size = float(layer.get("size", 60))
     gone = [{"f": f_end - 1, "v": 1}, {"f": f_end, "v": 0}]
+    # A masked or moving exit leaves its last pixels (letter crumbs) behind a hard cut; an opacity tail over the last
+    # TAIL_F frames takes them out softly. Exits too short for a tail keep the one-frame cut.
+    tail = [{"f": f_end - TAIL_F, "v": 1}, {"f": f_end, "v": 0, "ease": "linear"}] if exit_f > TAIL_F else gone
     if ex == "fade":
         _append(a, "fade", [{"f": f0, "v": 1}, {"f": f_end, "v": 0, "ease": ease}])
         return f0
@@ -248,7 +254,7 @@ def apply_exit(layer, life, f_end, fps=30):
         a["exitY"] = [{"f": f0, "v": 0}, {"f": f0 + move_f, "v": round(travel, 2), "ease": ease}]
         if not masked or ex == "scatter":
             a["exitOpacity"] = [{"f": f0, "v": 1}, {"f": f0 + move_f, "v": 0, "ease": "linear" if ex == "scatter" else ease}]
-        _append(a, "fade", gone)
+        _append(a, "fade", tail)
         return f0
     if ex == "tracking-out":
         tr = _value_at(a.get("tracking"), f0, float(layer.get("tracking", 0) or 0))
@@ -263,7 +269,7 @@ def apply_exit(layer, life, f_end, fps=30):
         return f_end - span
     if ex == "sweep-out":
         _append(a, "reveal", [{"f": f0, "v": 1}, {"f": f_end, "v": 0, "ease": "inOutCubic"}])
-        _append(a, "fade", gone)
+        _append(a, "fade", tail)
         return f0
     raise LifecycleError(f"unknown exit {ex!r} ({', '.join(EXITS)})")
 

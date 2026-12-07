@@ -173,8 +173,8 @@ class Render(unittest.TestCase):
 
 @needs_ffmpeg
 class Scrim(unittest.TestCase):
-    def luma(self, path, x, y):
-        raw = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", str(path), "-frames:v", "1", "-vf", f"format=gray,crop=1:1:{x}:{y}",
+    def luma(self, path, x, y, t=0.0):
+        raw = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-ss", str(t), "-i", str(path), "-frames:v", "1", "-vf", f"format=gray,crop=1:1:{x}:{y}",
                               "-f", "rawvideo", "-"], capture_output=True, check=True).stdout
         return raw[0]
 
@@ -189,6 +189,23 @@ class Scrim(unittest.TestCase):
         self.assertGreater(top, 225, "above the start of the gradient the picture is untouched")
         self.assertLess(bottom, 140, "at the bottom edge a 0.6 scrim takes roughly 60 % of the light")
         self.assertGreater(mid, bottom)
+
+    def test_a_scrim_with_from_s_and_to_s_is_only_there_while_the_type_is(self):
+        d = W["dir"]
+        ff("-f", "lavfi", "-i", "color=c=white:s=320x180:r=30:d=4", "-c:v", "libx264", "-pix_fmt", "yuv420p", d / "white4.mp4")
+        s = spec(duration_s=4.0, video=[{"id": "w", "src": str(d / "white4.mp4"), "in_s": 0, "start_s": 0, "dur_s": 4.0,
+                                         "scrim": {"side": "bottom", "strength": 0.6, "from": 0.4, "from_s": 1.0, "to_s": 3.0, "ramp_s": 0.5}}])
+        out = d / "scrim" / "timed.mp4"
+        sc.render(s, out)
+        before, during, after = (self.luma(out, 160, 175, t) for t in (0.4, 2.0, 3.6))
+        self.assertGreater(before, 225, "no scrim before the type arrives")
+        self.assertLess(during, 140, "full scrim while it is up")
+        self.assertGreater(after, 225, "and none after it has left")
+        self.assertGreater(self.luma(out, 160, 175, 1.25), during + 20, "it eases in over ramp_s, not a pop")
+        for bad in ({"from_s": 3.0, "to_s": 1.0}, {"from_s": 0, "to_s": 9.0}, {"from_s": 1.0, "to_s": 1.6, "ramp_s": 0.5}):
+            with self.assertRaises(sc.Refused):
+                sc.plan(sc.load_spec(spec(video=[{"id": "w", "src": str(d / "white4.mp4"), "in_s": 0, "start_s": 0, "dur_s": 4.0,
+                                                  "scrim": {"side": "bottom", "strength": 0.6, **bad}}])))
 
     def test_a_scrim_with_an_unknown_side_or_too_strong_is_refused(self):
         d = W["dir"]

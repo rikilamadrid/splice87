@@ -15,7 +15,9 @@ SPEC (seconds; paths relative to the spec file):
   {"name": "s1", "size": [1920, 1080], "fps": 30, "duration_s": 12.0,
    "video":    [{"id": "ice", "src": "ice.webm", "in_s": 2.0, "start_s": 4.2, "dur_s": 7.0, "fit": "cover",
                  "focus": [0.5, 0.5], "zoom": [1.06, 1.0], "zoom_ease": "out", "fade_in_s": 0, "fade_out_s": 0.5,
-                 "scrim": {"side": "bottom", "strength": 0.55, "from": 0.45}}],     scrim: a black gradient under type
+                 "scrim": {"side": "bottom", "strength": 0.55, "from": 0.45,
+                           "from_s": 0.4, "to_s": 7.0, "ramp_s": 0.5}}],  scrim: a black gradient under type; from_s/to_s (seconds in the
+                                                                         clip) keep it to the time the type is up
    "overlays": [{"id": "map", "src": "map.mov", "start_s": 0, "in_s": 0, "dur_s": 6.2}],        alpha movies on top
    "audio":    [{"id": "amb", "role": "ambience", "src": "ice.webm", "in_s": 2.0, "start_s": 4.2, "dur_s": 7.0,
                  "gain_db": -6, "fade_in_s": 0.3, "fade_out_s": 0.6},
@@ -150,7 +152,10 @@ def plan(spec):
         if sc is not None:
             if not isinstance(sc, dict) or sc.get("side", "bottom") not in SCRIM_SIDES or not (0 < float(sc.get("strength", 0.5)) <= 0.9) \
                     or not (0 <= float(sc.get("from", 0.45)) < 1):
-                raise Refused(f"video {item['id']}: scrim is {{side: {'|'.join(SCRIM_SIDES)}, strength: 0-0.9, from: 0-1}}")
+                raise Refused(f"video {item['id']}: scrim is {{side: {'|'.join(SCRIM_SIDES)}, strength: 0-0.9, from: 0-1, from_s?, to_s?, ramp_s?}}")
+            a_s, b_s, ramp = float(sc.get("from_s", 0)), float(sc.get("to_s", item["dur_s"])), float(sc.get("ramp_s", 0.5))
+            if not (0 <= a_s < b_s <= item["dur_s"] + 1e-6) or ramp <= 0 or ramp * 2 > b_s - a_s + 1e-6:
+                raise Refused(f"video {item['id']}: scrim from_s/to_s must sit inside the clip (0-{item['dur_s']:g} s) and be at least two ramps long (ramp_s {ramp:g})")
         if item["in_s"] < -1e-6 or item["in_s"] + item["dur_s"] > pr["duration"] + 0.034:
             raise Refused(f"video {item['id']}: source range {item['in_s']:g}-{item['in_s'] + item['dur_s']:g} s is outside {Path(src).name} "
                           f"({pr['duration']:.2f} s)")
@@ -284,7 +289,11 @@ def video_graph(p, inputs):
             axis, flip = SCRIM_SIDES[sc.get("side", "bottom")]
             u = {"Y": "Y/H", "X": "X/W"}[axis]
             u = f"(1-{u})" if flip else u
-            parts.append(f"color=c=white:s=64x64:r={fps:g}:d={d:.4f},format=gray,geq=lum='255*{st:.3f}*pow(max(0,({u}-{a0:.3f})/{1 - a0:.3f}),1.6)',"
+            a_s, b_s, ramp = float(sc.get("from_s", 0)), float(sc.get("to_s", d)), float(sc.get("ramp_s", 0.5))
+            # the scrim is only there while the type is: it eases in over ramp_s from from_s and out over ramp_s to to_s
+            # (a whole-clip scrim, the default, has no ramps)
+            env = "1" if ("from_s" not in sc and "to_s" not in sc) else f"min(1,max(0,(T-{a_s:.3f})/{ramp:.3f}))*min(1,max(0,({b_s:.3f}-T)/{ramp:.3f}))"
+            parts.append(f"color=c=white:s=64x64:r={fps:g}:d={d:.4f},format=gray,geq=lum='255*{st:.3f}*({env})*pow(max(0,({u}-{a0:.3f})/{1 - a0:.3f}),1.6)',"
                          f"scale={W}:{H}:flags=bicubic,format=gray[sm{n}]")
             parts.append(f"color=c=black:s={W}x{H}:r={fps:g}:d={d:.4f},format=yuva420p[sb{n}]")
             parts.append(f"[sb{n}][sm{n}]alphamerge[sa{n}]")

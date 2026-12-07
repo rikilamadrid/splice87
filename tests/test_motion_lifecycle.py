@@ -82,10 +82,22 @@ class Keys(unittest.TestCase):
         self.assertEqual(L["exitOrder"], "reverse")
         self.assertGreater(a["exitY"][-1]["v"], 100)          # sinks below a 100 px baseline, hidden by the mask
         self.assertNotIn("exitOpacity", a)                     # the mask hides it; no fade needed
-        self.assertEqual(a["fade"][-1], {"f": 120, "v": 0})
+        self.assertEqual(a["fade"][-1]["f"], 120)
+        self.assertEqual(a["fade"][-1]["v"], 0)
         last_unit_end = a["exitY"][-1]["f"] + L["exitStagger"] * 1
         self.assertLessEqual(last_unit_end, 120)
         self.assertLess(f0, 120)
+
+    def test_a_masked_exit_ends_in_a_four_frame_opacity_tail_not_a_hard_cut(self):
+        for ex_text, mk_kw in ((["Across the", "Pyrenees"], {"mask": True}), (["Oulu"], {})):
+            L = text_layer(ex_text, **mk_kw)
+            life.apply_exit(L, life.choose("rise", "calm"), 120)
+            fade = L["animate"]["fade"]
+            self.assertEqual([(k["f"], k["v"]) for k in fade[-2:]], [(116, 1), (120, 0)], "letters that the mask leaves behind fade over the last 4 frames")
+            self.assertEqual(life._gone_frame(L), 120)
+        short = text_layer(["Oulu"])
+        life.apply_exit(short, {"exit": "drop", "exit_s": 3 / 30, "relation": "mirror", "order": "reverse", "ease": "outCubic"}, 120)
+        self.assertEqual([(k["f"], k["v"]) for k in short["animate"]["fade"][-2:]], [(119, 1), (120, 0)], "an exit of four frames or fewer keeps the one-frame cut")
 
     def test_unwrite_deletes_characters(self):
         L = text_layer(["Lisbon"])
