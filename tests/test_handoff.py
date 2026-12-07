@@ -154,6 +154,41 @@ class Approvals(Base):
         write(self.root / "exports" / "delivery.json", '{"changed": true}')
         self.assertIsNone(H.approval_valid(self.ctx(), "final")[0])
 
+    def test_the_final_approval_covers_every_file_the_package_names(self):
+        """After `approve final` a rewritten credits file, title or platform export makes the approval stale."""
+        master = self.root / "exports" / "a v01.mp4"
+        write(master, "one")
+        v = {"n": 1, "master": "exports/a v01.mp4", "sha256": H.sha_file(master), "size": master.stat().st_size,
+             "mtime_ns": master.stat().st_mtime_ns}
+        H.update_state(self.root, lambda d: d.update(versions=[v]))
+        for rel_path in ("exports/publication/credits.md", "exports/publication/title.txt", "exports/a YT.mp4",
+                         "exports/thumbnails/A.jpg", "exports/qa/a v01.qa.json", "editing/review-record.json",
+                         "timeline.kdenlive"):
+            write(self.root / rel_path, "original " + rel_path)
+        write(self.root / "exports" / "thumbnails" / "A.jpg.json", "{}")
+        write(self.root / "exports" / "delivery.json", json.dumps({
+            "master": "exports/a v01.mp4", "exports": [{"platform": "youtube", "file": "exports/a YT.mp4",
+                                                        "qa": "exports/qa/a v01.qa.json"}],
+            "youtube_thumbnail": {"file": "exports/thumbnails/A.jpg", "options": ["exports/thumbnails/A.jpg"]},
+            "metadata": {"title": "exports/publication/title.txt", "credits": "exports/publication/credits.md"},
+            "editable_project": "timeline.kdenlive", "creative_review": {"record": "editing/review-record.json"}}))
+        H.record_approval(self.root, "final", "Director", "synthetic: this is the film")
+        H.record_approval(self.root, "platform-versions", "Director", "synthetic: the versions are right")
+        names = H.package_files(self.root)
+        for rel_path in ("exports/publication/credits.md", "exports/thumbnails/A.jpg.json", "exports/a YT.mp4",
+                         "exports/qa/a v01.qa.json", "editing/review-record.json", "timeline.kdenlive"):
+            self.assertIn(rel_path, names)
+        for rel_path in ("exports/publication/credits.md", "exports/publication/title.txt", "exports/a YT.mp4",
+                         "exports/thumbnails/A.jpg.json", "editing/review-record.json"):
+            f = self.root / rel_path
+            keep = f.read_bytes()
+            self.assertIsNotNone(H.approval_valid(self.ctx(), "final")[0], rel_path)
+            f.write_bytes(keep + b" rewritten")
+            self.assertIsNone(H.approval_valid(self.ctx(), "final")[0], rel_path)
+            self.assertIsNone(H.approval_valid(self.ctx(), "platform-versions")[0], rel_path)
+            f.write_bytes(keep)
+            self.assertIsNotNone(H.approval_valid(self.ctx(), "final")[0], rel_path)
+
 
 class Modes(unittest.TestCase):
     def test_modes_change_the_approval_points_only(self):
@@ -242,8 +277,10 @@ class RetentionSurface(Base):
 
 
 class DeliveryEditableProject(unittest.TestCase):
-    """delivery.py accepts an editable .kdenlive or .prproj as the project the director can reopen (additive: the
-    premiere_project check is unchanged for Premiere productions)."""
+    """delivery.py accepts an editable .kdenlive in place of the .prproj only for a production whose recorded backend is
+    kdenlive-mlt, as a regular MLT file that a recorded build staged. A Premiere production always needs its .prproj."""
+
+    MLT = '<?xml version="1.0"?><mlt><producer id="p"/></mlt>'
 
     def setUp(self):
         t = Path(tempfile.mkdtemp(prefix="fe-handoff-del-")).resolve()
@@ -252,6 +289,18 @@ class DeliveryEditableProject(unittest.TestCase):
         self.root.mkdir()
         self.pkg_path = make_delivery_package(self.root, platforms=("youtube",))
         self.pkg = json.loads(self.pkg_path.read_text())
+
+    def backend(self, name):
+        write(self.root / "editing" / "backend.json", json.dumps({"backend": name}))
+
+    def staged(self, rel_path="timeline.kdenlive", text=None):
+        """A .kdenlive at rel_path and a build result that names it as its staged project."""
+        f = self.root / rel_path
+        write(f, self.MLT if text is None else text)
+        result = self.root / "build.result.json"
+        write(result, json.dumps({"stage": {"artifacts": [str(f)]}}))
+        write(self.root / ".film-editor" / "independent" / "b.json", json.dumps({"result": str(result)}))
+        return f
 
     def check(self, **change):
         pkg = dict(self.pkg)
@@ -263,18 +312,43 @@ class DeliveryEditableProject(unittest.TestCase):
         self.pkg_path.write_text(json.dumps(pkg))
         return D.check(self.root)
 
+    def problems(self, r):
+        return " | ".join(r["problems"]) if isinstance(r, dict) and "problems" in r else str(r)
+
     def test_the_original_premiere_package_still_passes(self):
         self.assertTrue(self.check()["ok"])
 
-    def test_an_editable_kdenlive_project_stands_for_the_premiere_project(self):
-        (self.root / "timeline.kdenlive").write_text("<mlt/>")
+    def test_a_kdenlive_production_may_deliver_its_staged_project(self):
+        self.backend("kdenlive-mlt")
+        self.staged()
         r = self.check(premiere_project=None, editable_project="timeline.kdenlive")
         self.assertTrue(r["ok"], r)
 
-    def test_an_editable_project_must_exist_and_be_a_project_file(self):
-        (self.root / "notes.txt").write_text("x")
-        self.assertFalse(self.check(premiere_project=None, editable_project="notes.txt")["ok"])
-        self.assertFalse(self.check(premiere_project=None, editable_project="missing.kdenlive")["ok"])
+    def test_a_premiere_production_still_needs_its_prproj(self):
+        """The weakened rule let a stub .kdenlive (or a folder named x.kdenlive) stand for the .prproj of a Premiere film."""
+        self.staged()
+        for choice in ("premiere", None):
+            if choice:
+                self.backend(choice)
+            r = self.check(premiere_project=None, editable_project="timeline.kdenlive")
+            self.assertFalse(r["ok"], choice)
+            self.assertIn("needs premiere_project", self.problems(r))
+        self.assertTrue(self.check()["ok"])                          # with its .prproj it passes again
+
+    def test_the_editable_project_must_be_the_real_staged_mlt_file(self):
+        self.backend("kdenlive-mlt")
+        self.staged()
+        write(self.root / "notes.txt", "x")
+        for name, why in (("notes.txt", "not a .kdenlive"), ("missing.kdenlive", "missing")):
+            r = self.check(premiere_project=None, editable_project=name)
+            self.assertFalse(r["ok"], name)
+        (self.root / "dir.kdenlive").mkdir()
+        self.assertIn("not a regular file", self.problems(self.check(premiere_project=None, editable_project="dir.kdenlive")))
+        write(self.root / "stub.kdenlive", self.MLT)                  # a real MLT file no build staged
+        self.assertIn("not the project of any recorded independent build",
+                      self.problems(self.check(premiere_project=None, editable_project="stub.kdenlive")))
+        self.staged("html.kdenlive", "<html/>")
+        self.assertIn("not an MLT project", self.problems(self.check(premiere_project=None, editable_project="html.kdenlive")))
         self.assertFalse(self.check(premiere_project=None)["ok"])
 
 
