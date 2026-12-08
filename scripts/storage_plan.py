@@ -23,6 +23,7 @@ import hashlib
 import json
 import os
 import shutil
+import stat
 import sys
 import tempfile
 import time
@@ -909,12 +910,12 @@ def purge(production, plan_id, archive_root=None, yes=False, device_of=_device, 
         project_references = set()
         try:
             for prod in (root, *cleanup.other_productions(root, storage.load_policy(), also_scan)):
-                projects = list(cleanup.project_files(prod, include_linked_projects=True))
+                projects = list(cleanup.project_files(prod, include_unverified_projects=True))
                 for project in projects:
                     if cleanup.independent_project_artifact(project.relative_to(prod)):
                         raise Refused(cleanup.unknown_independent_dependencies(prod.name))
-                    if project.is_symlink():
-                        raise Refused(f'symlinked Premiere project {project}: its references are unknown')
+                    if not stat.S_ISREG(project.lstat().st_mode):
+                        raise Refused(f'Premiere project {project} is not a regular file: its references are unknown')
                     references, parsed, error = cleanup.project_refs(project)
                     if not parsed:
                         raise Refused(f'cannot read the Premiere project {project} ({error}): its references are unknown')

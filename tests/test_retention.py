@@ -538,8 +538,27 @@ class Purge(Base):
         archive = self.archive_copy(plan)
         target = self.tmp / "linked-project.prproj"
         (self.root / "linked.prproj").symlink_to(target)
-        with self.assertRaisesRegex(SP.Refused, "symlinked Premiere project"):
+        with self.assertRaisesRegex(SP.Refused, "Premiere project .* is not a regular file"):
             self.purge(plan, archive)
+        self.assertEqual(len(self.manifest()), len(plan["hold"]))
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "FIFO requires POSIX")
+    def test_purge_does_not_send_a_special_file_to_the_project_parser(self):
+        from unittest.mock import patch
+
+        plan = self.hold_all()
+        archive = self.archive_copy(plan)
+        special = self.root / "special.prproj"
+        os.mkfifo(special)
+        parse = R.C.project_refs
+
+        def verify_regular(path):
+            self.assertNotEqual(path, special)
+            return parse(path)
+
+        with patch.object(R.C, "project_refs", verify_regular):
+            with self.assertRaisesRegex(SP.Refused, "Premiere project .* is not a regular file"):
+                self.purge(plan, archive)
         self.assertEqual(len(self.manifest()), len(plan["hold"]))
 
     def test_purge_requires_a_main_project_in_the_production(self):
