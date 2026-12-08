@@ -259,7 +259,15 @@ class Review(unittest.TestCase):
         d = W["dir"]
         s = spec(duration_s=0.5, video=[{"id": "o", "src": str(d / "offset.mkv"), "in_s": 1.2, "start_s": 0, "dur_s": 0.5}])
         p = sc.plan(sc.load_spec(s))
-        self.assertAlmostEqual(p["video"][0]["pts0"], 0.5, delta=0.02)
+        # The expected offset is the fixture's own: its video start minus the container start (what the ffmpeg CLI trims
+        # by). It is about 0.5 s, but encoder priming of the AAC track moves the container start by a few ms on some
+        # ffmpeg builds (0.523 on Ubuntu's), so the oracle is read from the file, not assumed.
+        probe = json.loads(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=start_time:stream=codec_type,start_time",
+                                           "-of", "json", str(d / "offset.mkv")], capture_output=True, check=True, text=True).stdout)
+        v0 = float(next(st["start_time"] for st in probe["streams"] if st["codec_type"] == "video"))
+        expected = v0 - float(probe["format"].get("start_time") or 0.0)
+        self.assertAlmostEqual(expected, 0.5, delta=0.05, msg="the fixture is offset by about half a second")
+        self.assertAlmostEqual(p["video"][0]["pts0"], expected, delta=0.002)
         out = d / "offset" / "o.mp4"
         sc.render(s, out)
         px = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", str(out), "-frames:v", "1", "-vf", "scale=1:1,format=rgb24", "-f", "rawvideo", "-"],
