@@ -209,7 +209,7 @@
   "commit": "8814b84",
   "licence": "MIT",
   "notice": "Adapted from Lemo-Opuscar by Lemomo (LemoLab), MIT (commit 8814b84, before v2.0.0); see LICENSES/THIRD-PARTY.md",
-  "changed": "condensed; aligned with SPLICE 87 factual-integrity rules (fact_check.py, catalogue truth); backlit table and loupe shader not yet rendered"
+  "changed": "condensed; aligned with SPLICE87 factual-integrity rules (fact_check.py, catalogue truth); backlit table and loupe shader not yet rendered"
  },
  "resources": "light (kit renderer); loupe and transmission shading planned for the optional web backend",
  "validation": "compose and kit specs tested; the loupe and backlight are not rendered yet",

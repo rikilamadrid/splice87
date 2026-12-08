@@ -117,7 +117,7 @@
     "evidence": [
      "wave03-fablecut report: 5 follow shots as keyframed x from supplied tracks, subject inside the crop in 100% of frames"
     ],
-    "note": "FableCut does not read tracks itself; SPLICE 87 supplies them (its own Reframe was not used)"
+    "note": "FableCut does not read tracks itself; SPLICE87 supplies them (its own Reframe was not used)"
    },
    {
     "op": "title",

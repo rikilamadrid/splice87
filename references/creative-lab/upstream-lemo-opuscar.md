@@ -1,6 +1,6 @@
 # Upstream provenance: Lemo-Opuscar
 
-SPLICE 87 studies [Lemo-Opuscar](https://github.com/lemomo-ai/lemo-opuscar) by Lemomo (LemoLab), a library of film styles for coding agents. This page records what was inspected, what its licences allow, and the rule SPLICE 87 follows when it learns from or reuses it. It was checked on 2026-12-05 against the repository's `LICENSE`, `REUSE.toml` and `LICENSES/`, and against its history.
+SPLICE87 studies [Lemo-Opuscar](https://github.com/lemomo-ai/lemo-opuscar) by Lemomo (LemoLab), a library of film styles for coding agents. This page records what was inspected, what its licences allow, and the rule SPLICE87 follows when it learns from or reuses it. It was checked on 2026-12-05 against the repository's `LICENSE`, `REUSE.toml` and `LICENSES/`, and against its history.
 
 ## Licences by version
 
@@ -11,19 +11,19 @@ SPLICE 87 studies [Lemo-Opuscar](https://github.com/lemomo-ai/lemo-opuscar) by L
 
 Upstream states that earlier versions keep the licence they were published under, and that licences already given are irrevocable.
 
-No version licenses the following, and SPLICE 87 copies none of it:
+No version licenses the following, and SPLICE87 copies none of it:
 - third-party fonts, music, sound recordings and sample libraries, models, textures, data, maps, footage and photographs (each demo's `CREDITS`);
 - the six narration tracks made with online TTS services;
 - the "Clawd" character, which belongs to Anthropic;
 - any third-party interface, name, logo or trademark, or any third-party work re-created in the films.
 
-## Rules SPLICE 87 follows
+## Rules SPLICE87 follows
 
-1. **No CC BY-NC text in this repository.** SPLICE 87 is MIT and must stay usable commercially. Text from the current tree's Markdown guides, `STYLE.md` and `DEMO.md` files and image prompts is never copied or paraphrased closely. Styles that exist only after v2.0.0 (for example Map Explainer, Double Exposure, Vintage Collage, Dark Documentary) are described here in original words from general craft knowledge.
+1. **No CC BY-NC text in this repository.** SPLICE87 is MIT and must stay usable commercially. Text from the current tree's Markdown guides, `STYLE.md` and `DEMO.md` files and image prompts is never copied or paraphrased closely. Styles that exist only after v2.0.0 (for example Map Explainer, Double Exposure, Vintage Collage, Dark Documentary) are described here in original words from general craft knowledge.
 2. **MIT material may be reused with its notice.** That covers code from any version, and docs from versions up to `8814b84`. Every reused or adapted file is listed in `LICENSES/THIRD-PARTY.md` with its upstream path, commit, copyright line and the MIT text, and carries a header comment naming its source.
-3. **Ideas and techniques are learned, not copied.** Examples are a deterministic page contract, a shared event list for picture and sound, a reading-time check over on-screen text, and style frames before a full render. SPLICE 87 implements its own versions on its own stack: the Swift renderer, the motion kit, `sound_plan.py` and the optional web backend.
+3. **Ideas and techniques are learned, not copied.** Examples are a deterministic page contract, a shared event list for picture and sound, a reading-time check over on-screen text, and style frames before a full render. SPLICE87 implements its own versions on its own stack: the Swift renderer, the motion kit, `sound_plan.py` and the optional web backend.
 4. **Nothing upstream is executed.** Setup, fetch and install scripts and demo builds are not run. Code is read, and anything adopted is reviewed and pinned.
-5. **Credit.** Where SPLICE 87 material derives from upstream MIT material, the credit line is "Adapted from Lemo-Opuscar by Lemomo (LemoLab), MIT", with a link to the repository and the commit.
+5. **Credit.** Where SPLICE87 material derives from upstream MIT material, the credit line is "Adapted from Lemo-Opuscar by Lemomo (LemoLab), MIT", with a link to the repository and the commit.
 
 ## What was studied (wave 2)
 

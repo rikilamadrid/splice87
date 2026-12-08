@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Assessment, remaster plans, FFmpeg previews and Premiere build packages for a published film (SPLICE 87 skill).
+"""Assessment, remaster plans, FFmpeg previews and Premiere build packages for a published film (SPLICE87 skill).
 
 Standard library + ffmpeg/ffprobe. Reuses analyze_footage.py (probe, per-frame metrics, motion, audio),
 reference_fingerprint.py (cut detection, black segments) and edit_build.py (FCP XML for Premiere).
@@ -744,7 +744,7 @@ def validate(plan):
     if mode not in MODES:
         return [f"unknown mode {mode!r}"]
     if plan.get("kind") != "film-editor/remaster-plan":
-        probs.append("not a SPLICE 87 remaster plan")
+        probs.append("not a SPLICE87 remaster plan")
     src = plan.get("source")
     if not isinstance(src, str) or re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:", src) or not Path(src).is_file():
         probs.append("source must be an existing local file (no URLs or protocols)")

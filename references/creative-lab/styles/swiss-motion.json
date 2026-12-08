@@ -220,7 +220,7 @@
   "commit": "8814b84",
   "licence": "MIT",
   "notice": "Adapted from Lemo-Opuscar by Lemomo (LemoLab), MIT (commit 8814b84, before v2.0.0); see LICENSES/THIRD-PARTY.md",
-  "changed": "condensed to principles; applied to personal films with real photographs and footage; system fonts; mapped onto SPLICE 87 kit, map treatments and sound palettes"
+  "changed": "condensed to principles; applied to personal films with real photographs and footage; system fonts; mapped onto SPLICE87 kit, map treatments and sound palettes"
  },
  "resources": "light (kit renderer)",
  "validation": "compose and kit specs tested (tests/test_creative_styles.py); no production use",

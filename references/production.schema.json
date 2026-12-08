@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/rikilamadrid/splice87/references/production.schema.json",
-  "title": "SPLICE 87 production (application independent)",
+  "title": "SPLICE87 production (application independent)",
   "description": "The neutral edit list the benchmark generators consume, with an optional version. scripts/production_model.py is the validator and holds the cross-reference rules (tracks, media, clip ids, lifecycle fit) a schema cannot say. A document without `version` is a legacy edit list, read as version 1.",
   "type": "object",
   "required": ["width", "height", "tracks"],

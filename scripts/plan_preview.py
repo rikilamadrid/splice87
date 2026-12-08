@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""FFmpeg render of a resolved edit_build plan, for when Premiere is unavailable (SPLICE 87 skill).
+"""FFmpeg render of a resolved edit_build plan, for when Premiere is unavailable (SPLICE87 skill).
 
 Standard library + ffmpeg/ffprobe. Reads OUT/<name>.plan.json (written by edit_build.py) and writes an H.264/AAC MP4.
 It is a labelled SKETCH of the plan, never the edit and never a Premiere export: the label is burned in by default,

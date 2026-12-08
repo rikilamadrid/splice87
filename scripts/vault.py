@@ -1065,7 +1065,7 @@ def relink(project, old_root, new_root, output, vault_root=None):
 
 
 def lifecycle_gate(path, allowed, action):
-    """SPLICE 87 production lifecycle: archival, cleanup and relocation only for productions in an allowed state,
+    """SPLICE87 production lifecycle: archival, cleanup and relocation only for productions in an allowed state,
     never for protected ones (lifecycle.gate). Paths outside every production pass."""
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import lifecycle as L

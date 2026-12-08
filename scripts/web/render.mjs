@@ -1,4 +1,4 @@
-// SPLICE 87 optional procedural web backend: the Node half. Called by scripts/web_render.py, not by people.
+// SPLICE87 optional procedural web backend: the Node half. Called by scripts/web_render.py, not by people.
 //
 //   node render.mjs <probe|info|stills|frames|texts> '<json options>'
 //
@@ -17,7 +17,7 @@
 // list of timed events [{t, kind | type, id?, ...}]; window.TEXTS(t) lists the text on screen at t as
 // [{id, text, x0, y0, x1, y1, pass?}] in CSS pixels of the viewport.
 //
-// Original SPLICE 87 code (MIT). The contract follows the same public idea as the lemo-opuscar page contract; no
+// Original SPLICE87 code (MIT). The contract follows the same public idea as the lemo-opuscar page contract; no
 // code was copied from it.
 import fs from 'fs';
 import os from 'os';

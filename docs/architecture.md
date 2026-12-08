@@ -1,13 +1,13 @@
 # Architecture
 
-SPLICE 87 has four layers. Each one is replaceable without touching the others.
+SPLICE87 has four layers. Each one is replaceable without touching the others.
 
 ```mermaid
 flowchart TB
   subgraph agent[AI agent: Claude Code, Codex, …]
     model[Language model]
   end
-  subgraph skill[SPLICE 87 skill: this repository]
+  subgraph skill[SPLICE87 skill: this repository]
     direction LR
     entry[SKILL.md<br/>principles · routing · rules]
     refs[references/<br/>craft · workflow · Premiere · QA]
@@ -50,7 +50,7 @@ flowchart TB
 
 `references/premiere.md` is the operating manual for the connector: verified recipes, track layout, versioning, checkpoints and the failures each rule came from. `references/capability-matrix.md` records which techniques were demonstrated, which are verified and which are unverified. The agent checks it before promising anything.
 
-The connector is an MCP server ([prmcp](https://github.com/zahediamrei/prmcp)) that talks to a CEP panel inside Premiere over a local WebSocket (port 8095). SPLICE 87 doesn't include or modify it; it only configures how a project reaches it:
+The connector is an MCP server ([prmcp](https://github.com/zahediamrei/prmcp)) that talks to a CEP panel inside Premiere over a local WebSocket (port 8095). SPLICE87 doesn't include or modify it; it only configures how a project reaches it:
 
 - `assets/harness/mcp.json` and `codex-config.toml` are templates. `session.py link` fills them with this machine's paths from `~/.splice87/connector.json`.
 - `assets/harness/claude-settings.json` is the deny list for the ten tools the skill must never call.

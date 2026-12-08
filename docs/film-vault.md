@@ -7,7 +7,7 @@ separate, token-confirmed reclamation step described below.
 
 ## Requirements and installation
 
-Install or update SPLICE 87 using the [quick start](../README.md#quick-start). Vault scripts use Python 3.11+
+Install or update SPLICE87 using the [quick start](../README.md#quick-start). Vault scripts use Python 3.11+
 and the standard library. Volume identity requires `diskutil` on macOS or `findmnt` with a reported UUID on Linux.
 Takeout technical inspection, thumbnails and optional browser previews need `ffprobe` / `ffmpeg`. Premiere and its
 connector are needed only when reopening and editing a restored production.

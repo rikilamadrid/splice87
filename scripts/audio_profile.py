@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Cached, timestamped audio profiles of sources and music (SPLICE 87 skill). Standard library + ffmpeg.
+"""Cached, timestamped audio profiles of sources and music (SPLICE87 skill). Standard library + ffmpeg.
 
 One JSON per file under <project>/.film-editor/audio-profiles/, keyed by absolute path, size and mtime:
 unchanged material is never re-analysed (--force re-measures). Built on audio_qa.measure/detect (per-window

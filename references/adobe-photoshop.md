@@ -8,7 +8,7 @@ Premiere title in Premiere when that is all the story requires.
 
 ## Commands
 
-Run from the SPLICE 87 checkout. Choose a new output directory under an existing production root:
+Run from the SPLICE87 checkout. Choose a new output directory under an existing production root:
 
 ```sh
 python3 scripts/adobe_ps.py build --project /path/to/production --out /path/to/production/graphics/cover_v01 --version v01

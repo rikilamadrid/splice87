@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""SPLICE 87 production storage roots: where productions live, and whether each place is usable right now.
+"""SPLICE87 production storage roots: where productions live, and whether each place is usable right now.
 
 Standard library only. Read-only except `perf`, which writes and removes a bounded hidden test folder inside the root
 it is asked to measure (never run implicitly). See references/storage.md, "Production storage roots".

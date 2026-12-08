@@ -1,6 +1,6 @@
 # Studio Evolution and Creative Lab: ownership and interfaces
 
-Two engineering harnesses work on SPLICE 87 at once. This page says who owns what, so neither builds a second copy
+Two engineering harnesses work on SPLICE87 at once. This page says who owns what, so neither builds a second copy
 of the other's registry or review.
 
 | Studio Evolution owns | Creative Lab owns |

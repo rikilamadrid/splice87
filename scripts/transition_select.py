@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""SPLICE 87 transition selection: which join serves this cut, and why not something more elaborate.
+"""SPLICE87 transition selection: which join serves this cut, and why not something more elaborate.
 
 Standard library (+ ffmpeg for `features`). The vocabulary is references/editorial-vocabulary.md and the ED cards in
 references/techniques/editing.md; this script decides between them from evidence about the two shots.

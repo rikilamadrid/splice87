@@ -2,7 +2,7 @@
 
 A third way to make a graphic, next to the motion kit (Swift renderer) and Adobe: a small HTML page that draws any
 moment t, rendered frame by frame in the Google Chrome already on this Mac. It never replaces the other two, and no
-other SPLICE 87 feature needs it.
+other SPLICE87 feature needs it.
 
 ## Install (optional)
 
@@ -53,7 +53,7 @@ kit writes (a `graphics_layers` entry with role gfx), so the movie goes into Pre
 graphics. It refuses a used output folder (bump `_vNN`), passes the storage gate and claims its space in the shared
 resource ledger while it renders, then runs `readcheck` and records any problem as a warning.
 
-`readcheck` uses `motion_lifecycle.reading_time` (1.0 s + 0.3 s a word), the one reading-time rule in SPLICE 87,
+`readcheck` uses `motion_lifecycle.reading_time` (1.0 s + 0.3 s a word), the one reading-time rule in SPLICE87,
 on the first stretch each text is fully in frame, and reports text that never fits the frame or leaves the title-safe
 area (5 % a side). `pass: true` marks text not meant to be read (it is listed, not timed).
 
@@ -67,7 +67,7 @@ area (5 % a side). `pass: true` marks text not meant to be read (it is listed, n
 
 ## Provenance
 
-All code here is original SPLICE 87 code (MIT). The page contract follows the public idea of the lemo-opuscar render
+All code here is original SPLICE87 code (MIT). The page contract follows the public idea of the lemo-opuscar render
 tools (MIT code, SecondFirst Pty Ltd t/a LemoLab, inspected at commit 439b98a); no code, documentation text, prompts,
 fonts, music, voices or other assets were copied, so no third-party notice is needed. `playwright-core` (Apache-2.0)
 is installed on demand and not redistributed; Chrome is the user's own installation.

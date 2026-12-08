@@ -84,7 +84,7 @@ try {
  var W=source.width.as('px'),H=source.height.as('px');
  if(W!==C.dims[0]||H!==C.dims[1])throw Error('Photograph size differs from its header');
  stage='create document';
- doc=app.documents.add(W,H,source.resolution,'SPLICE 87 — Subject',NewDocumentMode.RGB,DocumentFill.TRANSPARENT);
+ doc=app.documents.add(W,H,source.resolution,'SPLICE87 — Subject',NewDocumentMode.RGB,DocumentFill.TRANSPARENT);
  app.activeDocument=source;source.activeLayer.duplicate(doc,ElementPlacement.PLACEATBEGINNING);
  source.close(SaveOptions.DONOTSAVECHANGES);source=null;app.activeDocument=doc;
  var photo=doc.activeLayer;photo.name='01 / Photograph (subject on layer mask)';

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Click track for confirming a music map by ear (SPLICE 87 skill). Standard library + ffmpeg.
+"""Click track for confirming a music map by ear (SPLICE87 skill). Standard library + ffmpeg.
 
 Mixes clicks over a song at the positions music_analysis.py assumed, so the director can hear in a
 minute whether bar 1 and the phrases are right: a high click on each bar start, a double click on

@@ -2,7 +2,7 @@
   "name": "splice87-web-render",
   "private": true,
   "version": "0.0.0",
-  "description": "Optional procedural web backend for SPLICE 87: drives the locally installed Google Chrome (never downloads a browser).",
+  "description": "Optional procedural web backend for SPLICE87: drives the locally installed Google Chrome (never downloads a browser).",
   "license": "MIT",
   "type": "module",
   "dependencies": {

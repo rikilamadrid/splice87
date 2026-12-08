@@ -1,4 +1,4 @@
-// photos_kit: read-only PhotoKit access for SPLICE 87, the ONE Photos helper (swift_tools.py compiles and caches it;
+// photos_kit: read-only PhotoKit access for SPLICE87, the ONE Photos helper (swift_tools.py compiles and caches it;
 // photos_lib.py wraps it for photos_verify.py, photos_import.py and media_catalog.py).
 //
 //   photos_kit status                                   authorization as JSON; never prompts

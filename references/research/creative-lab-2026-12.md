@@ -32,7 +32,7 @@ player, by a person, could verify the creator-specific claims; until then none a
 - **Easing discipline:** expo/quart out for arrivals, cubic in for exits, springs only for settles (inferred).
   The kit already carries per-family eases; the lifecycle adds tone-specific exit eases.
 - **Maps: one camera moves everything** (anchor transform), reveal order base → highlight → markers → route → labels,
-  geography carries the story and routes are never invented (digest outline and existing SPLICE 87 research).
+  geography carries the story and routes are never invented (digest outline and existing SPLICE87 research).
 - **Transitions have source conditions.** A whip needs a real pan or tilt in the same direction on both sides, fast
   movement, natural motion blur and similar brightness (observed, Fstoppers); a speed ramp needs continuous motion and
   no speech; a match cut needs a real match. Implemented: `scripts/transition_select.py`.

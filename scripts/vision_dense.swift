@@ -1,4 +1,4 @@
-// Dense, timed person and face detections inside a source window, for the SPLICE 87 skill.
+// Dense, timed person and face detections inside a source window, for the SPLICE87 skill.
 // On-device Apple Vision; macOS only; no network, no model download.
 //
 //   swiftc -O vision_dense.swift -o vision_dense      (frame_track.py --detect compiles and caches it)

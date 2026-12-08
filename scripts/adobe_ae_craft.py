@@ -25,7 +25,7 @@ SAFELIGHT_LIT = '#E0654A'
 DEFAULT_SIZE = {'width': 1280, 'height': 720, 'duration': 4, 'fps': 24}
 DEFAULT_TEXT = {
     'lower_third_reveal': ('MARIA ROSSI', 'Gondolier, Cannaregio', 'CHAPTER 01'),
-    'type_stagger': ('CUT FROM A DIFFERENT FRAME', 'SPLICE 87 / MOTION STUDY', ''),
+    'type_stagger': ('CUT FROM A DIFFERENT FRAME', 'SPLICE87 / MOTION STUDY', ''),
     'parallax_depth': ('THE SAME CANAL', 'Venice, then and now', ''),
 }
 
@@ -254,7 +254,7 @@ function ridge(name,z,base,a1,p1,ph1,a2,p2,ph2,color){
 ridge('Ridge far',Z.far,H*.07,H*.035,W*.9,.4,H*.012,W*.31,1.1,'#5C7F7C');
 ridge('Ridge mid',Z.mid,H*.17,H*.05,W*1.1,2.0,H*.016,W*.37,.2,'#2F5456');
 ridge('Ridge near',Z.near,H*.29,H*.045,W*.8,4.1,H*.02,W*.27,2.6,'#16282A');
-// Foreground bracket (the SPLICE 87 mark): close to the lens, bleeding off the left edge.
+// Foreground bracket (the SPLICE87 mark): close to the lens, bleeding off the left edge.
 var bw=W*.17,bh=H*.72,bt=W*.03;
 var fg=polyLayer(comp,'Foreground bracket',[[-bw/2,-bh/2],[bw/2,-bh/2],[bw/2,-bh/2+bt],[-bw/2+bt,-bh/2+bt],[-bw/2+bt,bh/2-bt],[bw/2,bh/2-bt],[bw/2,bh/2],[-bw/2,bh/2]],ACCENT);
 place(fg,-W*.5+bw*.38,H*.2,Z.fg);

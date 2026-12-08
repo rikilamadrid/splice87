@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""SPLICE 87 optional procedural web backend: HTML pages rendered frame by frame into editable graphics.
+"""SPLICE87 optional procedural web backend: HTML pages rendered frame by frame into editable graphics.
 
-It complements the Swift renderer (motion_kit.py) and Adobe; it never replaces them, and nothing else in SPLICE 87
+It complements the Swift renderer (motion_kit.py) and Adobe; it never replaces them, and nothing else in SPLICE87
 needs it. Needs node, playwright-core (`npm ci --prefix scripts/web`, pinned in scripts/web/package.json) and a
 browser already on this Mac (Google Chrome, or a Playwright Chromium cache). Nothing downloads a browser.
 
@@ -24,7 +24,7 @@ with role gfx, so it imports into Premiere / After Effects like kit graphics). I
 _vNN), passes the storage gate and claims its space in the shared resource ledger for the length of the render.
 
 readcheck samples TEXTS(t) and applies motion_lifecycle.reading_time (1.0 s + 0.3 s a word, the one reading-time rule
-across SPLICE 87) to the first continuous stretch each text is fully inside the frame. It also reports text that leaves
+across SPLICE87) to the first continuous stretch each text is fully inside the frame. It also reports text that leaves
 the frame (never fully visible) and text outside the title-safe area (--safe, 5 % a side by default). Boxes marked
 pass: true are listed, not timed. Exit 0 pass, 1 problems, 2 not checked (no TEXTS or no text at all).
 """
@@ -50,7 +50,7 @@ RUNNER = WEB / "render.mjs"
 BACKEND_VERSION = "1"
 INSTALL_HINT = ("optional procedural web backend not available. It needs node (>= 20), playwright-core "
                 "(npm ci --prefix scripts/web) and Google Chrome or an existing Playwright Chromium; nothing downloads a "
-                "browser. Every other SPLICE 87 feature works without it.")
+                "browser. Every other SPLICE87 feature works without it.")
 EXIT_UNAVAILABLE = 3
 
 

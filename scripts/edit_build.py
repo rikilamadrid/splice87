@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Editorial intent -> resolved edit plan -> Premiere FCP7 XML (SPLICE 87 skill). Standard library + ffmpeg/ffprobe.
+"""Editorial intent -> resolved edit plan -> Premiere FCP7 XML (SPLICE87 skill). Standard library + ffmpeg/ffprobe.
 
 Local and deterministic. The intent says what each shot is for; this script resolves in/out points, framing,
 gains, music and cards into a plan, validates every source range against the media, and writes:

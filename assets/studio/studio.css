@@ -1,4 +1,4 @@
-/* SPLICE 87 Studio. Built on brand/tokens.css (dark first; light on the toggle). */
+/* SPLICE87 Studio. Built on brand/tokens.css (dark first; light on the toggle). */
 *, *::before, *::after { box-sizing: border-box; }
 html { scroll-behavior: smooth; scroll-padding-top: 72px; }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } * { transition: none !important; animation: none !important; } }

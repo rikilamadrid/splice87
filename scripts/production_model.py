@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Application-independent production representation (SPLICE 87). Standard library only; never runs an app.
+"""Application-independent production representation (SPLICE87). Standard library only; never runs an app.
 
 A production is the editor-neutral description of a film: tracks, clips (in/out, photo moves, reframing), titles
 with an entrance/hold/exit lifecycle, shapes, maps, transitions, masks/mattes, audio (music, fades, ducks, SFX),
@@ -753,7 +753,7 @@ def describe(doc):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="SPLICE 87 production model (see references/backends.md)")
+    ap = argparse.ArgumentParser(description="SPLICE87 production model (see references/backends.md)")
     sub = ap.add_subparsers(dest="verb", required=True)
     for name in ("validate", "describe", "wrap"):
         p = sub.add_parser(name)

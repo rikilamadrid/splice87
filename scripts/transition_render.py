@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""SPLICE 87 transition rendering: the chosen join, rendered independently, only when its source conditions hold.
+"""SPLICE87 transition rendering: the chosen join, rendered independently, only when its source conditions hold.
 
 Standard library + ffmpeg. transition_select.py decides which join serves a cut; this script renders that join as a
 short clip for the edit to place between the two cuts, and writes the sound cues that belong to it.

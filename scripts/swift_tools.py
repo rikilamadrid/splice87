@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compile a Swift helper from scripts/ once per source version and cache the binary (SPLICE 87). macOS only.
+"""Compile a Swift helper from scripts/ once per source version and cache the binary (SPLICE87). macOS only.
 
   swift_tools.py NAME        compile scripts/NAME.swift if needed and print the cached binary's path
 

@@ -1,6 +1,6 @@
 # Shared audiovisual timeline
 
-One list of timed events that every picture and sound tool in SPLICE 87 can write into and read from, so a graphic
+One list of timed events that every picture and sound tool in SPLICE87 can write into and read from, so a graphic
 hit, a cut, a beat and a designed sound are planned against the same clock. Module: `scripts/av_timeline.py`
 (standard library; ffmpeg only for `verify`).
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Subject-aware reframing and whole-shot visibility analysis (SPLICE 87 skill). Standard library.
+"""Subject-aware reframing and whole-shot visibility analysis (SPLICE87 skill). Standard library.
 
 For every shot of a plan whose crop is one-dimensional (a portrait source filling a landscape frame: vertical
 position; a landscape source filling a portrait frame: horizontal position; a landscape band in a stack:

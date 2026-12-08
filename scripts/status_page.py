@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local, self-refreshing HTML dashboard of a production (SPLICE 87). Never published.
+"""Local, self-refreshing HTML dashboard of a production (SPLICE87). Never published.
 
   status_page.py PROJECT_ROOT [--title TEXT] [--config PRODUCTION.json] [--catalog FILE]
                  [--triage-dir DIR] [--out FILE] [--loop SECONDS]

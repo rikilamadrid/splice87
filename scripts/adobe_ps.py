@@ -10,7 +10,7 @@ import sys
 
 VERSION = "0.1"
 DEFAULT = {"width": 1280, "height": 720, "title": "CUT FROM A\nDIFFERENT FRAME.",
-           "subtitle": "SPLICE 87 / EDITORIAL STUDY", "background": "162C35", "ink": "F1E8D8",
+           "subtitle": "SPLICE87 / EDITORIAL STUDY", "background": "162C35", "ink": "F1E8D8",
            "accent": "ED6B42", "font": "Helvetica-Bold"}
 
 
@@ -63,7 +63,7 @@ try {
   stage = "set temporary preferences";
   app.preferences.rulerUnits = Units.PIXELS; app.displayDialogs = DialogModes.NO;
   stage = "create RGB document";
-  doc = app.documents.add(c.width, c.height, 72, "SPLICE 87 — Editorial Cover", NewDocumentMode.RGB, DocumentFill.TRANSPARENT);
+  doc = app.documents.add(c.width, c.height, 72, "SPLICE87 — Editorial Cover", NewDocumentMode.RGB, DocumentFill.TRANSPARENT);
   var w=c.width, h=c.height, margin=w*0.07;
   stage = "draw layers";
   rectangle("01 / Paper field", 0, 0, w, h, c.background);

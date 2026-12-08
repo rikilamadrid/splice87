@@ -1,4 +1,4 @@
-// Native motion-graphics renderer for the SPLICE 87 skill. macOS frameworks only, nothing to install.
+// Native motion-graphics renderer for the SPLICE87 skill. macOS frameworks only, nothing to install.
 //
 // Renders a JSON spec (the editable source of the graphic) to a PNG sequence with alpha and/or a
 // ProRes 4444 movie with alpha, ready to import into Premiere as a replaceable asset.

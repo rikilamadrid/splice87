@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""SPLICE 87 session guard: environment identity, leases, handoff, project adapters.
+"""SPLICE87 session guard: environment identity, leases, handoff, project adapters.
 
 Standard library only. Behaves the same from Claude Code and Codex, under any
 account. It never switches accounts or credentials and never kills a process.

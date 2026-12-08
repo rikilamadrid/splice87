@@ -4,7 +4,7 @@
  "name": "DaVinci Resolve (manual import target only)",
  "kind": "exporter",
  "role": "import",
- "summary": "Resolve is a place to hand a finished timeline, not a backend SPLICE 87 drives. Free-edition scripting has been unavailable since Resolve 21.1, so there is no automated path; import by hand.",
+ "summary": "Resolve is a place to hand a finished timeline, not a backend SPLICE87 drives. Free-edition scripting has been unavailable since Resolve 21.1, so there is no automated path; import by hand.",
  "evidence_basis": [
   "maintainer decision recorded for this PR: free-edition scripting unavailable since 21.1",
   "wave01-creative-architecture.md (FCP7 XML is importable elsewhere: claimed, not read at source)"
@@ -31,7 +31,7 @@
     "editability": "native",
     "validation": "researched",
     "evidence": [
-     "claimed: FCP7 XML from edit_build.py imports as a timeline; never opened in Resolve by SPLICE 87"
+     "claimed: FCP7 XML from edit_build.py imports as a timeline; never opened in Resolve by SPLICE87"
     ],
     "note": "manual import by the editor"
    },
@@ -120,7 +120,7 @@
   "note": "manual only"
  },
  "licence_notes": [
-  "Resolve is Blackmagic Design software; SPLICE 87 bundles nothing and never drives it."
+  "Resolve is Blackmagic Design software; SPLICE87 bundles nothing and never drives it."
  ],
  "validation": {
   "overall": "researched",
@@ -132,7 +132,7 @@
    "application": null,
    "recovery": null,
    "enforced_by": null,
-   "note": "a manual import target: SPLICE 87 writes nothing to Resolve and never drives it, so there is nothing to lease",
+   "note": "a manual import target: SPLICE87 writes nothing to Resolve and never drives it, so there is nothing to lease",
    "status": "researched",
    "evidence": [
     "references/backends/resolve-import.json"
@@ -148,7 +148,7 @@
    ]
   },
   "readback": {
-   "mechanism": "manual: a person inspects the imported timeline; nothing is read back by SPLICE 87",
+   "mechanism": "manual: a person inspects the imported timeline; nothing is read back by SPLICE87",
    "status": "researched",
    "evidence": [
     "references/backends/resolve-import.json"

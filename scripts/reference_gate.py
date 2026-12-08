@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reference conformance gate (SPLICE 87 skill). Standard library only; reads JSON, never media.
+"""Reference conformance gate (SPLICE87 skill). Standard library only; reads JSON, never media.
 
 Compares the measurements of a finished or rough export with the measurements of a reference film,
 metric by metric, so an editor can see where a cut departs from the pace it set out to learn from.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""SPLICE 87 Studio Experience: one router from "I want to make a film" to the existing studio scripts.
+"""SPLICE87 Studio Experience: one router from "I want to make a film" to the existing studio scripts.
 
 Standard library only. It orchestrates nothing itself: status, phases, leases, storage and lifecycle come from
 session.py, lifecycle.py, storage.py, storage_plan.py, production_roots.py, app_lifecycle.py, install_currency.py,
@@ -211,7 +211,7 @@ def mark_seen(what):
 
 def welcome():
     if first_run():
-        print("Welcome to SPLICE 87. This looks like the first time here: `splice.py doctor` checks what this "
+        print("Welcome to SPLICE87. This looks like the first time here: `splice.py doctor` checks what this "
               "machine can do, and `splice.py start` begins a film.\n")
 
 
@@ -232,7 +232,7 @@ VERBS = {
     "checkpoint": ("save or recover a private session checkpoint", "Resume a harness checkpoint", None),
     "doctor": ("check this machine: apps, tools, storage", "Check my setup", None),
     "inspire": ("a short menu of looks for this film, with reasons", "Propose a look for this film", None),
-    "update": ("is this install current, and how to update it", "Is SPLICE 87 up to date?", None),
+    "update": ("is this install current, and how to update it", "Is SPLICE87 up to date?", None),
     "help": ("these commands", "What can you do?", None),
     "import": ("bring photos and videos in", "Bring in my photos and videos from <folder or Photos album>",
                [py("photos_import.py", "inspect") + " (Apple Photos), then import and verify",
@@ -266,7 +266,7 @@ def cmd_help(a):
     if host == "unknown":
         print("unknown host: use plain language (\"start a new film\", \"where are we?\", \"resume\").")
     elif not forms:
-        print(f"no SPLICE 87 skill from this checkout is linked for {host}: use plain language "
+        print(f"no SPLICE87 skill from this checkout is linked for {host}: use plain language "
               "(./install.sh links the skill and its short alias)")
     else:
         print("commands: " + "  or  ".join(forms) + "   - and plain language always works")
@@ -303,7 +303,7 @@ MEANING = {
     "ffmpeg": "without ffmpeg I cannot analyse footage, measure sound or verify exports",
     "ffprobe": "without ffprobe I cannot read your media's technical details",
     "swiftc": "without Swift the built-in motion graphics, on-screen text reading and Apple Vision analysis are off",
-    "python": "SPLICE 87's scripts need Python 3.11 or newer",
+    "python": "SPLICE87's scripts need Python 3.11 or newer",
     "web_render": "the optional web graphics backend is off; every other feature works without it",
     "storage": "no production storage is configured yet; productions stay in the folder you open me in",
 }
@@ -488,7 +488,7 @@ def cmd_doctor(a):
     else:
         welcome()
         sk = rep["skill"]
-        print(f"SPLICE 87 {sk['version'] or '?'} - install: {sk['lines'][0]}")
+        print(f"SPLICE87 {sk['version'] or '?'} - install: {sk['lines'][0]}")
         print(f"host: {rep['host']['name']} ({rep['host']['basis']})")
         t = rep["tools"]
         print("tools: " + ", ".join(f"{k} {'ok' if v['ok'] else 'missing'}" for k, v in t.items())
@@ -522,7 +522,7 @@ def cmd_doctor(a):
         for b in rep["blockers"]:
             print(f"BLOCKED: {b}")
         if not rep["missing"] and not rep["blockers"]:
-            print("Everything SPLICE 87 can use is here.")
+            print("Everything SPLICE87 can use is here.")
     return 0
 
 
@@ -552,9 +552,9 @@ def load_brief(root):
     except (OSError, ValueError) as e:
         raise BriefUnreadable(f"{p} is not readable JSON ({e})")
     if not isinstance(doc, dict) or doc.get("kind") != KIND or not isinstance(doc.get("schema"), int):
-        raise BriefUnreadable(f"{p} is not a SPLICE 87 brief")
+        raise BriefUnreadable(f"{p} is not a SPLICE87 brief")
     if doc["schema"] > SCHEMA:
-        raise BriefUnreadable(f"{p} uses brief schema {doc['schema']}, newer than this skill ({SCHEMA}): update SPLICE 87")
+        raise BriefUnreadable(f"{p} uses brief schema {doc['schema']}, newer than this skill ({SCHEMA}): update SPLICE87")
     answers = doc.get("answers")
     if (not isinstance(answers, dict) or doc.get("mode") not in MODES or not all(
             isinstance(a, dict) and isinstance(a.get("value"), str) and isinstance(a.get("source"), str)
@@ -829,7 +829,7 @@ def root_of(a):
     repository scanned as material."""
     root = Path(a.project or os.getcwd()).resolve()
     if root == SKILL.resolve() or root.is_relative_to(SKILL.resolve()) or (root / "scripts" / "splice.py").exists():
-        raise SystemExit(f"{root} is a SPLICE 87 skill checkout, not a production: pass the director's production "
+        raise SystemExit(f"{root} is a SPLICE87 skill checkout, not a production: pass the director's production "
                          "folder with --project")
     return root
 
@@ -1476,7 +1476,7 @@ def main(argv=None):
         import session
         return session.main(args)
     argv = args
-    ap = argparse.ArgumentParser(description="SPLICE 87 commands (see references/studio-experience.md)")
+    ap = argparse.ArgumentParser(description="SPLICE87 commands (see references/studio-experience.md)")
     sub = ap.add_subparsers(dest="verb")
     import session_checkpoint
     session_checkpoint.add_parser(sub.add_parser("checkpoint"))

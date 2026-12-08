@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""SPLICE 87 creative pulse: an on-demand, bounded refresh of the creative references. No daemon, no schedule.
+"""SPLICE87 creative pulse: an on-demand, bounded refresh of the creative references. No daemon, no schedule.
 
 Standard library only. See references/creative-pulse.md.
 

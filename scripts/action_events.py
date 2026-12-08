@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Audio-event-driven footage discovery (SPLICE 87 skill). Standard library; ffmpeg for audio and motion.
+"""Audio-event-driven footage discovery (SPLICE87 skill). Standard library; ffmpeg for audio and motion.
 
 Many of the best moments (a goal, a basket, a punchline) happen late in a recording, where a poster frame or a
 contact sheet never looks. This script finds them from sound:

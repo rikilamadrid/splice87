@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""SPLICE 87 install currency: is the installed skill the latest approved release, and what differs?
+"""SPLICE87 install currency: is the installed skill the latest approved release, and what differs?
 
 Standard library only (plus `git` and, when present, `gh`). Read-only: it never pulls, fetches, installs or
 updates anything. `session.py startup` and `session.py status` call it; see references/environments.md.

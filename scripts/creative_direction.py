@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""SPLICE 87 creative-direction gate: a short, filled-in answer to "what is this film doing, and what is it not?".
+"""SPLICE87 creative-direction gate: a short, filled-in answer to "what is this film doing, and what is it not?".
 
 Standard library only. The file is ROOT/editing/creative-direction.md (template:
 assets/templates/creative-direction.md); the technique cards live in references/techniques/.

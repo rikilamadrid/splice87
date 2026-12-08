@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Persistent editorial boundaries for a catalogue (SPLICE 87).
+"""Persistent editorial boundaries for a catalogue (SPLICE87).
 
 Reads a production config (subject, recording window, event exclusions, subject roles, role weights;
 example: assets/templates/production-config.example.json, kept private in the project) and applies it

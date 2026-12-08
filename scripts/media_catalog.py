@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Persistent media catalogue with pluggable, read-only media sources (SPLICE 87). The incremental layer:
+"""Persistent media catalogue with pluggable, read-only media sources (SPLICE87). The incremental layer:
 stable ids and change detection make every later step (triage, fetch, probe, transcription, deep review) redo
 only what is new or changed.
 

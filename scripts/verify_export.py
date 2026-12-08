@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Independent delivery QA of a rendered file (SPLICE 87 skill). Standard library + ffmpeg/ffprobe.
+"""Independent delivery QA of a rendered file (SPLICE87 skill). Standard library + ffmpeg/ffprobe.
 
 Checks what can be measured from the file itself, independently of Premiere's own report.
 Hard FAILs exit 1. WARN needs a human look. INFO is context. Nothing leaves this machine; the QA

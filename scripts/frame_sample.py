@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Single-pass analysis-frame sampling (SPLICE 87 skill). Standard library + ffmpeg.
+"""Single-pass analysis-frame sampling (SPLICE87 skill). Standard library + ffmpeg.
 
 Writes small JPEGs on a regular time grid for detectors, attribute questions and contact sheets, with ONE
 decode pass per clip (fps filter with start_time and round=near) instead of one seek per frame; on macOS it

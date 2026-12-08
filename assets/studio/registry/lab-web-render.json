@@ -18,7 +18,7 @@
   },
   "editable_source": "the page (index.html) and its query string",
   "provenance": {
-    "code": "original SPLICE 87 code (MIT): scripts/web_render.py, scripts/web/render.mjs, scripts/av_timeline.py, assets/web/kinetic-swiss, assets/web/crt-overlay",
+    "code": "original SPLICE87 code (MIT): scripts/web_render.py, scripts/web/render.mjs, scripts/av_timeline.py, assets/web/kinetic-swiss, assets/web/crt-overlay",
     "inspiration": "the page contract (READY, render(t), DUR, EV, TEXTS) follows the public idea of lemo-opuscar's core/render (MIT code, SecondFirst Pty Ltd t/a LemoLab), inspected at commit 439b98a; no code, text, prompts, fonts, music or other assets were copied",
     "dependencies": "playwright-core (Apache-2.0), installed on demand and not committed; Google Chrome is the user's own installation",
     "assets": "none: system fonts (Helvetica Neue, Menlo) and generated pixels only"

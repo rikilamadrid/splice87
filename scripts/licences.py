@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Licence and provenance registry check (SPLICE 87). Standard library only; runs and launches nothing.
+"""Licence and provenance registry check (SPLICE87). Standard library only; runs and launches nothing.
 
   licences.py check [--json]                       exit 0 when every backend, backend dependency and shipped asset is
                                                    covered by LICENSES/registry.json, 1 with the problems listed
@@ -336,7 +336,7 @@ def provenance_warnings(block):
 
 # ------------------------------------------------------------------ command line
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="SPLICE 87 licence and provenance registry (LICENSES/registry.json)")
+    ap = argparse.ArgumentParser(description="SPLICE87 licence and provenance registry (LICENSES/registry.json)")
     sub = ap.add_subparsers(dest="verb", required=True)
     c = sub.add_parser("check")
     c.add_argument("--json", action="store_true")

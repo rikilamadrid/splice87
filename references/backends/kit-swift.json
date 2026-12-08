@@ -1,7 +1,7 @@
 {
  "schema": "splice87.backend/1",
  "id": "kit-swift",
- "name": "SPLICE 87 motion kit (Swift/CoreText renderer)",
+ "name": "SPLICE87 motion kit (Swift/CoreText renderer)",
  "kind": "creative-engine",
  "role": "engine",
  "summary": "motion_kit.py plus motion_render.swift render titles, lower thirds, maps and photo compositions to PNG or ProRes 4444 alpha with cues.json.",
@@ -172,7 +172,7 @@
   "note": "Swift/CoreText only; the Python side and tests run elsewhere but renders skip on Linux"
  },
  "licence_notes": [
-  "Original SPLICE 87 code (MIT). Natural Earth is public domain (geodata.py records SHA-256 and attribution). If using OpenStreetMap data, record ODbL 1.0 and follow the OSM Foundation film and video attribution guidance. See LICENSES/registry.json."
+  "Original SPLICE87 code (MIT). Natural Earth is public domain (geodata.py records SHA-256 and attribution). If using OpenStreetMap data, record ODbL 1.0 and follow the OSM Foundation film and video attribution guidance. See LICENSES/registry.json."
  ],
  "validation": {
   "overall": "render-validated"

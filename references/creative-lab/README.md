@@ -1,6 +1,6 @@
 # Creative Lab
 
-The Creative Lab gives SPLICE 87 creative judgement that runs by default: how graphics arrive and leave, which join
+The Creative Lab gives SPLICE87 creative judgement that runs by default: how graphics arrive and leave, which join
 serves a cut, which sounds are earned and exactly where they sit, and which technique fits a moment. Read this page
 when choosing techniques for a film; do not load the recipe index whole.
 

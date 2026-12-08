@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""SPLICE 87 Studio: a local, interactive catalogue of what the skill really does. Standard library only.
+"""SPLICE87 Studio: a local, interactive catalogue of what the skill really does. Standard library only.
 
   studio.py build [--out DIR] [--quick] [--no-render] [--families a,b] [--catalog DIR]
   studio.py open [--out DIR]
@@ -1061,7 +1061,7 @@ def render_motion(component, family, seed, content_tpl, cache, log, imgs=None):
     tmp = Path(tempfile.mkdtemp(prefix="render-", dir=tmp_root))
     try:
         img = images_dir(imgs, cache)
-        (tmp / "style.json").write_text(json.dumps(mk.make_style(family, seed, "SPLICE 87 Studio")))
+        (tmp / "style.json").write_text(json.dumps(mk.make_style(family, seed, "SPLICE87 Studio")))
         (tmp / "content.json").write_text(json.dumps(fill(content_tpl, img)))
         out = tmp / f"{component}_{family}_v01"
         mk.render_component(component, tmp / "style.json", tmp / "content.json", out, size=RENDER_SIZE, fps=FPS, sfx=True,
@@ -1218,7 +1218,7 @@ def build_site(out, quick=False, no_render=False, families=None, catalog_dirs=No
     if out.exists() and any(out.iterdir()) and not (out / MARKER).is_file():
         raise StudioError(f"{sanitize(out)} exists and is not a Studio folder; choose an empty or new --out")
     out.mkdir(parents=True, exist_ok=True)
-    (out / MARKER).write_text("SPLICE 87 Studio output; safe to delete and rebuild\n")
+    (out / MARKER).write_text("SPLICE87 Studio output; safe to delete and rebuild\n")
     shutil.rmtree(out / "media", ignore_errors=True)
     cache = cache_root()
     cache.mkdir(parents=True, exist_ok=True)
@@ -1503,12 +1503,12 @@ def render_page(c, build_s=None):
            ("techniques", "Techniques"), ("plan", "Plan a film"), ("recipes", "Recipes"), ("roadmap", "Roadmap")]
     parts.append('<!doctype html><html lang="en" data-theme="dark"><head><meta charset="utf-8">'
                  '<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer">'
-                 '<title>SPLICE 87 Studio</title><link rel="icon" href="brand/symbol-small.svg" type="image/svg+xml">'
+                 '<title>SPLICE87 Studio</title><link rel="icon" href="brand/symbol-small.svg" type="image/svg+xml">'
                  '<link rel="stylesheet" href="brand/tokens.css"><link rel="stylesheet" href="studio.css"></head><body>'
                  '<a class="skip" href="#main">Skip to content</a>'
-                 '<header class="top"><a class="brand" href="#main" aria-label="SPLICE 87 Studio, top">'
-                 '<img class="wm wm-light" src="brand/wordmark.svg" alt="SPLICE 87" width="150" height="38">'
-                 '<img class="wm wm-dark" src="brand/wordmark-dark.svg" alt="SPLICE 87" width="150" height="38">'
+                 '<header class="top"><a class="brand" href="#main" aria-label="SPLICE87 Studio, top">'
+                 '<img class="wm wm-light" src="brand/wordmark.svg" alt="SPLICE87" width="150" height="38">'
+                 '<img class="wm wm-dark" src="brand/wordmark-dark.svg" alt="SPLICE87" width="150" height="38">'
                  '<span class="studio">Studio</span></a><nav aria-label="Sections"><ul>'
                  + "".join(f'<li><a href="#{i}">{t}</a></li>' for i, t in nav) +
                  '</ul></nav><button type="button" id="theme" class="theme" aria-pressed="false">Light</button></header>'
@@ -1782,7 +1782,7 @@ def render_page(c, build_s=None):
              + "</div></section>")
     parts.append("".join(p))
     parts.append('</main><footer class="foot"><img src="brand/symbol.svg" alt="" width="40" height="40">'
-                 '<p>SPLICE 87 Studio · a local, static page: no server, no network. Designed sounds are generated, not recordings. '
+                 '<p>SPLICE87 Studio · a local, static page: no server, no network. Designed sounds are generated, not recordings. '
                  'Maps made with Natural Earth (public domain). Registry: <a href="registry.json">registry.json</a>.</p></footer>'
                  '<script src="studio.js"></script></body></html>')
     return "".join(parts)

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Shot-by-shot rendered-content QA (SPLICE 87 skill). Standard library + ffmpeg.
+"""Shot-by-shot rendered-content QA (SPLICE87 skill). Standard library + ffmpeg.
 
 Does each shot of an export show the source the plan says it should, framed the way the plan says?
 For sample times inside every shot it builds the EXPECTED picture locally (the source frame at the matching

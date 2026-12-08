@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""SPLICE 87 production lifecycle: Active -> Editing -> Review -> Approved -> Local cleanup -> Archived.
+"""SPLICE87 production lifecycle: Active -> Editing -> Review -> Approved -> Local cleanup -> Archived.
 
 Standard library only. Harness-neutral. A production's state lives in <production>/.film-editor/lifecycle.json
 (schema-validated); a machine index in FILM_EDITOR_HOME/productions.json keeps the state of productions whose

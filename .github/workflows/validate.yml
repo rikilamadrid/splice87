@@ -141,7 +141,7 @@ jobs:
         run: python3 splice87/tests/test_cleanup.py
       - name: Reference conformance gate (synthetic fingerprints and generated colour-bar clips)
         run: python3 splice87/tests/test_reference_gate.py
-      - name: SPLICE 87 Studio generator (no render on Linux)
+      - name: SPLICE87 Studio generator (no render on Linux)
         run: python3 splice87/tests/test_studio.py
       - name: Project Independence (production model, backend manifests, discovery and planning; fake PATH, no app)
         run: |

@@ -326,7 +326,7 @@
   "note": "melt runs headless; the .kdenlive file is XML. Generated ids must follow Kdenlive's loader rules (bin producer ids, kdenlive_id as property)."
  },
  "licence_notes": [
-  "Kdenlive is GPL, stated per file (REUSE: GPL-2.0-only, GPL-3.0-only, GPL-3.0-or-later) and MLT is LGPL-2.1-or-later with some GPL modules (the upstream licence files and headers, read 2026-12-07; LICENSES/registry.json). SPLICE 87 bundles nothing and links nothing: the user installs Kdenlive, SPLICE 87 writes project files and runs the bundled melt as a separate program; the dmg checksum and Developer ID signature were verified. Whether the melt inside a given Kdenlive build adds GPL modules was not checked."
+  "Kdenlive is GPL, stated per file (REUSE: GPL-2.0-only, GPL-3.0-only, GPL-3.0-or-later) and MLT is LGPL-2.1-or-later with some GPL modules (the upstream licence files and headers, read 2026-12-07; LICENSES/registry.json). SPLICE87 bundles nothing and links nothing: the user installs Kdenlive, SPLICE87 writes project files and runs the bundled melt as a separate program; the dmg checksum and Developer ID signature were verified. Whether the melt inside a given Kdenlive build adds GPL modules was not checked."
  ],
  "validation": {
   "overall": "render-validated",

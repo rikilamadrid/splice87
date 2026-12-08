@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""SPLICE 87 creative recipes: find the few techniques a moment needs, without loading the whole library.
+"""SPLICE87 creative recipes: find the few techniques a moment needs, without loading the whole library.
 
 Standard library only. The index is references/creative-lab/recipes.json; each recipe points at its implementations
 (kit components, Studio registry capabilities, technique cards, scripts), which keep their own documentation.

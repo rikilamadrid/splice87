@@ -236,7 +236,7 @@
   "commit": "8814b84",
   "licence": "MIT",
   "notice": "Adapted from Lemo-Opuscar by Lemomo (LemoLab), MIT (commit 8814b84, before v2.0.0); see LICENSES/THIRD-PARTY.md",
-  "changed": "condensed; argument-by-collision bound to SPLICE 87 factual integrity; family material keeps its colour by default; kit approximation without diagonal bands or the two-tone print grade"
+  "changed": "condensed; argument-by-collision bound to SPLICE87 factual integrity; family material keeps its colour by default; kit approximation without diagonal bands or the two-tone print grade"
  },
  "resources": "light (kit renderer); two-tone grade via ffmpeg is possible today, diagonal band layout planned",
  "validation": "compose and kit specs tested; style frames reviewed; diagonal bands and the print grade are not rendered by the kit yet",

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""SPLICE 87 production migration: move a production to another storage root safely, copy-first and verified.
+"""SPLICE87 production migration: move a production to another storage root safely, copy-first and verified.
 
 Standard library only. The source is never modified, moved or removed by this tool. See references/storage.md,
 "Moving a production to another root".

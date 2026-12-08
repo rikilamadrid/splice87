@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Adobe application lifecycle for SPLICE 87: discover, launch, wait for real readiness, connect the Premiere
+"""Adobe application lifecycle for SPLICE87: discover, launch, wait for real readiness, connect the Premiere
 Connector, create or open the production's own project, verify identity, and quit only what this session owns.
 
 Standard library only. Reuses premiere_client.py (connector, deny list) and session.py (leases). It never sends

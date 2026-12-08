@@ -1,6 +1,6 @@
 # Workflows
 
-How SPLICE 87 approaches a production, with requests that work well. The examples are synthetic. The workflow itself was used to make a real travel film: a 5-minute YouTube film and a 90-second Reel from about 90 phone clips, landscape and portrait, 24 and 30 fps, some HLG.
+How SPLICE87 approaches a production, with requests that work well. The examples are synthetic. The workflow itself was used to make a real travel film: a 5-minute YouTube film and a 90-second Reel from about 90 phone clips, landscape and portrait, 24 and 30 fps, some HLG.
 
 ## The shape of every production
 

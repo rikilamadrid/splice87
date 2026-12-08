@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Shared Apple Photos plumbing for SPLICE 87: the PhotoKit helper, its private index, matching and export.
+"""Shared Apple Photos plumbing for SPLICE87: the PhotoKit helper, its private index, matching and export.
 
 One subsystem, three users:
   photos_verify.py   status / index / match / verify (byte-identity evidence, never a copy)

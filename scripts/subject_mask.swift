@@ -1,4 +1,4 @@
-// Subject matte and cut-out of one still image, for SPLICE 87 (scripts/subject_mask.py drives it).
+// Subject matte and cut-out of one still image, for SPLICE87 (scripts/subject_mask.py drives it).
 // On-device Apple Vision only: no network, no model download, nothing beyond what ships with macOS.
 //
 //   swiftc -O subject_mask.swift -o subject_mask      (subject_mask.py compiles and caches it via swift_tools.py)

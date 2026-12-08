@@ -4,7 +4,7 @@
   "app": "photoshop",
   "status": "verified",
   "title": "Editorial photo cover (reusable layout system)",
-  "summary": "**Achieves:** a cover or thumbnail with a clear hierarchy: a photograph on a layer mask, a tone wash that is a clipped soft-light layer (not baked in), the SPLICE 87 bracket, a tracked label, a two-level headline with an accent word and a credit line. One system for 16:9, 4:5 portrait and square. **Use when:** a film, chapter or post needs one strong still. **Customise:** photograph, focus point, title (last word is the accent), label, credit, colours, wash strength, fonts, size.",
+  "summary": "**Achieves:** a cover or thumbnail with a clear hierarchy: a photograph on a layer mask, a tone wash that is a clipped soft-light layer (not baked in), the SPLICE87 bracket, a tracked label, a two-level headline with an accent word and a credit line. One system for 16:9, 4:5 portrait and square. **Use when:** a film, chapter or post needs one strong still. **Customise:** photograph, focus point, title (last word is the accent), label, credit, colours, wash strength, fonts, size.",
   "requires": [
     "Photoshop 2027",
     "macOS Automation permission",

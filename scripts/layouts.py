@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Multi-clip composition layouts for edit_build stacks (SPLICE 87 skill). Standard library.
+"""Multi-clip composition layouts for edit_build stacks (SPLICE87 skill). Standard library.
 
 Helpers that return edit_build items, so compositions are chosen for a story reason and built consistently:
 

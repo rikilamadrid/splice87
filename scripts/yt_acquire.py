@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Source recovery and authorised acquisition for published videos (SPLICE 87 skill).
+"""Source recovery and authorised acquisition for published videos (SPLICE87 skill).
 
 Standard library + ffmpeg/ffprobe; yt-dlp only for `fetch` (optional, user-installed). Source priority, best first:
   1 original camera footage   2 original editing project or master export   3 creator archive download

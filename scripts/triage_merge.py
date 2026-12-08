@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Import poster-triage notes into the catalogue and compute a fetch priority (SPLICE 87).
+"""Import poster-triage notes into the catalogue and compute a fetch priority (SPLICE87).
 
   triage_merge.py CATALOG NOTES_DIR [--config PRODUCTION.json | --subject-key KEY]
                   [--fetch-list OUT.txt] [--threshold 4.0]

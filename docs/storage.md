@@ -11,7 +11,7 @@ Short films were using far more internal disk than their length suggests. This p
 | Source | 1.8 GB | Original media (kept) |
 | Current exports | 1.1 GB | The deliverables (kept) |
 
-Adobe's own caches were small here (about 1.7 GB), so the cache was not the main cost. The large items are the intermediates SPLICE 87 renders itself, plus kept versions. Adobe's published guidance is to put media cache and scratch on a fast drive separate from the system disk, to edit with proxies and to keep the system volume from filling. That guidance was not re-read for this change; check it against the current Adobe help pages before relying on it.
+Adobe's own caches were small here (about 1.7 GB), so the cache was not the main cost. The large items are the intermediates SPLICE87 renders itself, plus kept versions. Adobe's published guidance is to put media cache and scratch on a fast drive separate from the system disk, to edit with proxies and to keep the system volume from filling. That guidance was not re-read for this change; check it against the current Adobe help pages before relying on it.
 
 ## What changed
 
@@ -53,7 +53,7 @@ Checked by searching the scripts, not assumed:
 
 ## Measured: a cheaper codec is not a free saving
 
-A 4 s sample of an opaque-looking full-frame plate (ProRes 4444, 12-bit 4:4:4 with alpha) was re-encoded as ProRes 422 HQ: 173 MB became 116 MB (33 % smaller), but the result differs from the original by only 36.9 dB PSNR, and 4:2:2 subsampling softens coloured type edges. That is not a no-loss change, so SPLICE 87 keeps 4444 for graphics and does not switch codec automatically. Real savings have to come from rendering fewer and shorter intermediates, reusing renders by content address, and holding superseded versions.
+A 4 s sample of an opaque-looking full-frame plate (ProRes 4444, 12-bit 4:4:4 with alpha) was re-encoded as ProRes 422 HQ: 173 MB became 116 MB (33 % smaller), but the result differs from the original by only 36.9 dB PSNR, and 4:2:2 subsampling softens coloured type edges. That is not a no-loss change, so SPLICE87 keeps 4444 for graphics and does not switch codec automatically. Real savings have to come from rendering fewer and shorter intermediates, reusing renders by content address, and holding superseded versions.
 
 ## Measured: lightweight Adobe jobs on a 43 GiB-free system volume
 

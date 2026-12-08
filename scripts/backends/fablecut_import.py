@@ -1,6 +1,6 @@
 """Read a saved FableCut project back into the canonical production, for the fields this mapping can verify.
 
-The staged plan (the exact native document SPLICE 87 wrote) is compared with the project FableCut saved. Each
+The staged plan (the exact native document SPLICE87 wrote) is compared with the project FableCut saved. Each
 difference must be one of the mapped editable fields below, on an element that exists in the canonical production,
 and land on the production's frame grid. Anything else (an added or removed clip, a changed effect, keyframe,
 transition, media file, or an off-grid time) refuses the whole import with the list of what could not be mapped;

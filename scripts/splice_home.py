@@ -1,4 +1,4 @@
-"""Where SPLICE 87 keeps the director's personal data (profiles, preferences, keys, journals, contributions).
+"""Where SPLICE87 keeps the director's personal data (profiles, preferences, keys, journals, contributions).
 
 Resolution, in order:
   1. FILM_EDITOR_HOME  (the original variable; a stable contract, and what every test sets)

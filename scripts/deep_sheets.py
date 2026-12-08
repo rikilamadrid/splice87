@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Adaptive temporal sampling and timestamped contact sheets for deep clip review (SPLICE 87).
+"""Adaptive temporal sampling and timestamped contact sheets for deep clip review (SPLICE87).
 
   deep_sheets.py CATALOG [OUTDIR] [--ids-file F] [--analysis DIR] [--cell 240] [--cols 6] [--max-frames 24] [--force]
 

@@ -4,12 +4,12 @@ Build a private library of your old films from Google Takeout, browse it locally
 for a faithful restoration, creative remaster or director's cut. The primary workflow needs no Google sign-in,
 yt-dlp or API key. Optional URL discovery and authorised source acquisition remain available.
 
-You talk to SPLICE 87 in plain language. The commands below are the reproducible tools the agent runs for you.
+You talk to SPLICE87 in plain language. The commands below are the reproducible tools the agent runs for you.
 
 ## Google Takeout: private local import
 
 Download all ZIP parts from your Takeout export into `<project>/Takeout/`. Use a dedicated production folder outside
-the SPLICE 87 repository. Install SPLICE 87 with the README quick start; Python 3.11+, ffmpeg and ffprobe are
+the SPLICE87 repository. Install SPLICE87 with the README quick start; Python 3.11+, ffmpeg and ffprobe are
 the media dependencies. Commands below run from the installed skill directory; paths may contain spaces when quoted.
 
 ```sh

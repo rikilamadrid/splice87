@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Lightweight local music analysis for cutting (SPLICE 87 skill). Standard library + ffmpeg.
+"""Lightweight local music analysis for cutting (SPLICE87 skill). Standard library + ffmpeg.
 
 Estimates tempo and a beat grid from an onset envelope, groups beats into bars and phrases
 (assumes 4/4 and 8-bar phrases unless told otherwise), and maps loudness sections so edits can

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Shared helpers for the YouTube archive and remastering tools (SPLICE 87 skill). Standard library only.
+"""Shared helpers for the YouTube archive and remastering tools (SPLICE87 skill). Standard library only.
 
 Not a command: yt_archive.py, yt_acquire.py and remaster.py import it. It holds the pieces that must
 behave identically in all three:
@@ -388,7 +388,7 @@ def load_archive(folder):
         return {"schema": SCHEMA, "kind": "film-editor/youtube-archive", "name": folder.name, "created": now(),
                 "updated": None, "rights": None, "sources": [], "videos": {}}
     if data.get("kind") != "film-editor/youtube-archive":
-        raise SystemExit(f"{folder / 'archive.json'} is not a SPLICE 87 YouTube archive manifest")
+        raise SystemExit(f"{folder / 'archive.json'} is not a SPLICE87 YouTube archive manifest")
     return data
 
 

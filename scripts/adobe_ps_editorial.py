@@ -2,7 +2,7 @@
 """Editorial photo cover for Photoshop: one reusable layout system for covers, thumbnails and photo collages.
 
 A typed spec and one photograph go in. A layered, editable PSD comes out: photograph on a layer mask, a clipped
-tone-wash layer (blend mode, not baked in), the SPLICE 87 bracket, a tracked label, a two-level headline with
+tone-wash layer (blend mode, not baked in), the SPLICE87 bracket, a tracked label, a two-level headline with
 an accent word, and a credit line. The source image is copied into the package and hashed; nothing is fetched.
 Building a package never launches Adobe.
 """
@@ -84,7 +84,7 @@ try {
  var py=portrait?H*.46:0, pw=W-px, ph=H-py;           // portrait/square: photo on the lower part
  if(square){py=H*.38;ph=H-py;}
  stage='create document';
- doc=app.documents.add(W,H,72,'SPLICE 87 — Editorial Photo Cover',NewDocumentMode.RGB,DocumentFill.TRANSPARENT);
+ doc=app.documents.add(W,H,72,'SPLICE87 — Editorial Photo Cover',NewDocumentMode.RGB,DocumentFill.TRANSPARENT);
  stage='colour field';
  polygon('01 / Colour field',[[0,0],[W,0],[W,H],[0,H]],C.background);
  stage='photograph';

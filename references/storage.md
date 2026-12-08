@@ -1,6 +1,6 @@
 # Storage and asset lifecycle
 
-SPLICE 87 manages its own disk footprint, and keeps bulky material on the Film Vault rather than the internal SSD. Housekeeping is part of production, not an emergency for the director. There is no daemon: `scripts/storage.py` runs only at the points below, from any harness (Claude Code or Codex) under any account.
+SPLICE87 manages its own disk footprint, and keeps bulky material on the Film Vault rather than the internal SSD. Housekeeping is part of production, not an emergency for the director. There is no daemon: `scripts/storage.py` runs only at the points below, from any harness (Claude Code or Codex) under any account.
 
 ## Production start (mandatory)
 

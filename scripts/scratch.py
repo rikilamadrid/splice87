@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""SPLICE 87 job scratch: budgeted, self-deleting temp folders for intermediates. Standard library only.
+"""SPLICE87 job scratch: budgeted, self-deleting temp folders for intermediates. Standard library only.
 
 Any job that writes intermediates (a mix simulation, test renders, frame dumps, filter scripts) writes them into
 a job folder that has a size budget and is removed when the job ends, also when it fails:

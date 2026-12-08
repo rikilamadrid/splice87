@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Audio QA for a mix or an export (SPLICE 87 skill). Python standard library + ffmpeg only.
+"""Audio QA for a mix or an export (SPLICE87 skill). Python standard library + ffmpeg only.
 
 Measures one audio or video file and writes a timestamped problem list (Markdown + JSON):
 integrated loudness, LRA, true peak, short-term and momentary series (EBU R128), crest factor per

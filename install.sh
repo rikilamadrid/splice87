@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPLICE 87 installer (formerly film-editor): links this repository into agent skill folders. One copy, many agents.
+# SPLICE87 installer (formerly film-editor): links this repository into agent skill folders. One copy, many agents.
 #
 #   ./install.sh [install|update|uninstall|status|migrate-home] [options]
 #

@@ -32,7 +32,7 @@ TEMPLATES = {
                             3: [[0, .4, 1, .6], [0, .6, 1, .8], [0, .8, 1, 1]]}, [.075, .12, .85]),
 }
 TREATMENTS = ('none', 'duotone', 'halftone', 'levels')
-DEFAULT = {'template': 'thumbnail', 'photos': None, 'title': 'ON THE ROAD', 'label': 'SPLICE 87 / FILM',
+DEFAULT = {'template': 'thumbnail', 'photos': None, 'title': 'ON THE ROAD', 'label': 'SPLICE87 / FILM',
            'credit': '', 'background': '15130F', 'ink': '1E2A44', 'paper': 'EDE6D6', 'accent': 'E0654A',
            'type_colour': 'F1ECE1', 'levels': [12, 240, 1.0], 'halftone_radius': 8,
            'font': 'AvenirNextCondensed-DemiBold', 'font_text': 'AvenirNext-Medium', 'version': 'v01'}
@@ -143,7 +143,7 @@ function clippedAdjustment(name,kind,body){ // kind: GdMp or Lvls; Grup=true cli
  executeAction(c2t('Mk  '),d,DialogModes.NO);return doc.activeLayer;}
 function gradientMap(name){
  var g=new ActionDescriptor(),cl=new ActionList(),tl=new ActionList(),gm=new ActionDescriptor();
- g.putString(c2t('Nm  '),'SPLICE 87 two inks');g.putEnumerated(c2t('GrdF'),c2t('GrdF'),c2t('CstS'));g.putDouble(c2t('Intr'),4096);
+ g.putString(c2t('Nm  '),'SPLICE87 two inks');g.putEnumerated(c2t('GrdF'),c2t('GrdF'),c2t('CstS'));g.putDouble(c2t('Intr'),4096);
  cl.putObject(c2t('Clrt'),stop(C.ink,0));cl.putObject(c2t('Clrt'),stop(C.paper,4096));g.putList(c2t('Clrs'),cl);
  for(var i=0;i<2;i++){var t=new ActionDescriptor();t.putUnitDouble(c2t('Opct'),c2t('#Prc'),100);t.putInteger(c2t('Lctn'),i*4096);t.putInteger(c2t('Mdpn'),50);tl.putObject(c2t('TrnS'),t);}
  g.putList(c2t('Trns'),tl);gm.putObject(c2t('Grad'),c2t('Grdn'),g);
@@ -169,7 +169,7 @@ try {
  app.preferences.rulerUnits=Units.PIXELS;app.displayDialogs=DialogModes.NO;
  var W=C.width,H=C.height;
  stage='create document';
- doc=app.documents.add(W,H,72,'SPLICE 87 — Smart Layout',NewDocumentMode.RGB,DocumentFill.TRANSPARENT);
+ doc=app.documents.add(W,H,72,'SPLICE87 — Smart Layout',NewDocumentMode.RGB,DocumentFill.TRANSPARENT);
  polygon('01 / Colour field',[[0,0],[W,0],[W,H],[0,H]],C.background);
  for(var i=0;i<C.inputs.length;i++){
   var f=C.frames[i],p=C.photos[i],n=(i+2<10?'0':'')+(i+2);

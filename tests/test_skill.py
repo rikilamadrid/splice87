@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Structure, safety and installation tests for the SPLICE 87 skill. Standard library only.
+"""Structure, safety and installation tests for the SPLICE87 skill. Standard library only.
 
 Runs anywhere (CI included): needs no harness session, no Premiere and no ffmpeg. Every write goes
 to a temporary folder; nothing in the real HOME, FILM_EDITOR_HOME or any project is touched.
@@ -116,7 +116,7 @@ def compat_stub_defers_to_the_root_skill():
     """The legacy /film-editor stub carries no instructions of its own: it names the old skill and points at the root."""
     text = (ROOT / "compat" / "film-editor" / "SKILL.md").read_text()
     raw = text.split("---\n", 2)[1]
-    assert re.search(r"^name: film-editor$", raw, re.M) and "ormer name of SPLICE 87" in raw
+    assert re.search(r"^name: film-editor$", raw, re.M) and "ormer name of SPLICE87" in raw
     body = text.split("---\n", 2)[2]
     assert "../../SKILL.md" in body and len(body.splitlines()) < 25, "the stub must stay a pointer"
     assert (ROOT / "compat" / "film-editor" / ".." / ".." / "SKILL.md").resolve() == ROOT / "SKILL.md"

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Music splice and segment measurements (SPLICE 87 skill; promoted
+"""Music splice and segment measurements (SPLICE87 skill; promoted
 from a production tool, unchanged in behaviour). ffmpeg + Python stdlib only.
 Use it to design music edits: loudness and band balance either side of a splice, chroma similarity
 with the natural continuation, and the strongest onset within +-80 ms to put the join just before it.

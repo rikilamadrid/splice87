@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Archive coverage and rediscovery over the media catalogue (SPLICE 87).
+"""Archive coverage and rediscovery over the media catalogue (SPLICE87).
 
 How much of the director's original library the film has actually looked at, and where better material may still
 be. It uses the catalogue's own tables (media_catalog.py: assets, visual, segments, moments, usage) and the

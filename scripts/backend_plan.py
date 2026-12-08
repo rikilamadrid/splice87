@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Backend discovery and planning (SPLICE 87). Standard library only; launches nothing.
+"""Backend discovery and planning (SPLICE87). Standard library only; launches nothing.
 
 Discovery, `plan` and `select` execute no program at all: they use shutil.which and path checks. Versions are run
 only on request (`discover --versions`, `splice.py doctor --deep`), cached per resolved path, and never through the
@@ -67,7 +67,7 @@ WHY = {   # plain words for doctor
     "web-render": "graphics drawn as web pages, such as kinetic type",
     "kit-swift": "the built-in titles, maps and photo collages",
     "ffmpeg-composite": "rendered transitions, previews and sound effects",
-    "resolve-import": "a place to open a finished timeline by hand (SPLICE 87 does not drive it)",
+    "resolve-import": "a place to open a finished timeline by hand (SPLICE87 does not drive it)",
 }
 
 
@@ -292,7 +292,7 @@ def strategy(disc):
         rec = ("Use Kdenlive as a render recipe: it renders a film headlessly, but opening it for hand editing "
                "crashed in testing." + eng)
     elif engines:
-        rec = ("No editor is installed. SPLICE 87 can still make finished graphics, joins and sound clips"
+        rec = ("No editor is installed. SPLICE87 can still make finished graphics, joins and sound clips"
                f" ({', '.join(engines)}), but not an editable timeline.")
     else:
         rec = "Nothing to build with yet: install ffmpeg first (it also verifies exports)."
@@ -690,7 +690,7 @@ def _print_plan(p):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="SPLICE 87 backend discovery and planning (references/backends.md)")
+    ap = argparse.ArgumentParser(description="SPLICE87 backend discovery and planning (references/backends.md)")
     sub = ap.add_subparsers(dest="verb", required=True)
     d = sub.add_parser("discover")
     d.add_argument("--json", action="store_true")

@@ -1,6 +1,6 @@
 # Reference study: documentary explainers (Johnny Harris, Vox Borders), December 2026
 
-A study of finished films, made to extract transferable craft for SPLICE 87. It is not affiliated with, endorsed by
+A study of finished films, made to extract transferable craft for SPLICE87. It is not affiliated with, endorsed by
 or made with Johnny Harris, Newpress, Bright Trip, Vox or their collaborators. No footage, stills, music or graphics
 from these films are included in this repository; only our own observations, measurements and timestamps are, for
 readers to verify by watching the originals.
@@ -114,5 +114,5 @@ ASL is the average shot length over the sampled windows; "open" is the first 28 
 - Constant map animation in films where place is not the subject.
 - Sponsor-style breaks.
 
-SPLICE 87 turns these principles into per-film art direction (`references/motion-kit.md`) and decision cards
+SPLICE87 turns these principles into per-film art direction (`references/motion-kit.md`) and decision cards
 (`references/techniques/INDEX.md`).

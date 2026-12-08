@@ -47,7 +47,7 @@ Approve per project and say what's in scope, for example: "Downscaled frames and
 
 ## Dependencies
 
-- Installing SPLICE 87 installs nothing else and grants no permissions.
+- Installing SPLICE87 installs nothing else and grants no permissions.
 - The agent asks before installing anything or changing an application or security setting.
 - Scripts use the Python standard library plus ffmpeg and Swift; there are no package dependencies to audit.
 

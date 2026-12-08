@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""SPLICE 87 pixel identity: what a film looks like from its pixels, whatever tool made them.
+"""SPLICE87 pixel identity: what a film looks like from its pixels, whatever tool made them.
 
 Standard library + ffmpeg/ffprobe. creative_identity.py imports it; the CLI prints one production's pixel facets.
 

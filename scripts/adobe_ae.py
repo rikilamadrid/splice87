@@ -42,12 +42,12 @@ def validate(recipe, content=None, style=None):
     allowed = {'title', 'subtitle', 'label', 'width', 'height', 'duration', 'fps', 'points', 'route_kind', 'version', 'alpha_template'}
     if set(content) - allowed:
         raise ValueError('unknown content fields: ' + ', '.join(sorted(set(content) - allowed)))
-    result = {'title': 'CUT FROM A DIFFERENT FRAME', 'subtitle': 'SPLICE 87 / MOTION STUDY', 'width': 640,
+    result = {'title': 'CUT FROM A DIFFERENT FRAME', 'subtitle': 'SPLICE87 / MOTION STUDY', 'width': 640,
               'height': 360, 'duration': 3, 'fps': 24, 'points': [[.15, .65], [.45, .35], [.82, .55]],
               'route_kind': 'symbolic', 'version': 'v01', 'alpha_template': 'Lossless with Alpha'}
     if recipe in craft.CRAFT:
         title, subtitle, label = craft.DEFAULT_TEXT[recipe]
-        result.update(craft.DEFAULT_SIZE, title=title, subtitle=subtitle, label=label or 'SPLICE 87')
+        result.update(craft.DEFAULT_SIZE, title=title, subtitle=subtitle, label=label or 'SPLICE87')
     result.update(content)
     for key in ('title', 'subtitle', 'alpha_template'):
         string(result[key], key)

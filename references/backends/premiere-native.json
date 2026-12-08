@@ -1,7 +1,7 @@
 {
  "schema": "splice87.backend/1",
  "id": "premiere-native",
- "name": "Adobe Premiere Pro via the SPLICE 87 connector",
+ "name": "Adobe Premiere Pro via the SPLICE87 connector",
  "kind": "editor",
  "role": "editor",
  "summary": "The established editable-timeline backend: native_build.py builds a native sequence through the Premiere connector; edit_build.py writes FCP7 XML.",
@@ -235,7 +235,7 @@
   "note": "the sequence lives in a .prproj; FCP7 XML from edit_build.py is importable elsewhere (claimed, see resolve-import)"
  },
  "licence_notes": [
-  "Adobe Premiere Pro is commercial software the director licenses; SPLICE 87 bundles none of it."
+  "Adobe Premiere Pro is commercial software the director licenses; SPLICE87 bundles none of it."
  ],
  "validation": {
   "overall": "native-tested",

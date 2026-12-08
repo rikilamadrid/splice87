@@ -13,7 +13,7 @@ import adobe_ps as cover
 
 VERSION = "0.1"
 MAX_INPUT_BYTES = 32 * 1024**2
-DEFAULT = {"width": 1280, "height": 720, "title": "A DIFFERENT\nFRAME", "subtitle": "SPLICE 87 / PHOTO STUDY",
+DEFAULT = {"width": 1280, "height": 720, "title": "A DIFFERENT\nFRAME", "subtitle": "SPLICE87 / PHOTO STUDY",
            "background": "162C35", "ink": "F1E8D8", "accent": "ED6B42", "font": "Helvetica-Bold", "mask": True}
 
 
@@ -101,7 +101,7 @@ function type(name,value,x,y,size){
 try {
  app.preferences.rulerUnits=Units.PIXELS;app.displayDialogs=DialogModes.NO;
  stage='create document';
- doc=app.documents.add(C.width,C.height,72,'SPLICE 87 — Photo Collage',NewDocumentMode.RGB,DocumentFill.TRANSPARENT);
+ doc=app.documents.add(C.width,C.height,72,'SPLICE87 — Photo Collage',NewDocumentMode.RGB,DocumentFill.TRANSPARENT);
  var W=C.width,H=C.height;
  rectangle('01 / Colour field',0,0,W,H,C.background);
  rectangle('02 / Offset paper',W*.40,H*.10,W*.53,H*.74,C.accent);

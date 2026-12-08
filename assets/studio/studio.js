@@ -1,4 +1,4 @@
-/* SPLICE 87 Studio: theme, copy buttons, previews, technique filters, film planner. No network. */
+/* SPLICE87 Studio: theme, copy buttons, previews, technique filters, film planner. No network. */
 (function () {
   "use strict";
   var root = document.documentElement;

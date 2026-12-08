@@ -101,7 +101,7 @@ Common fields per item: Purpose / Effect / Fit / Not-fit / Sources+conditions / 
 ### 7. Funnel / block-big-moves-first build order for motion graphics
 - Purpose: keep timing editable; avoid hundreds of keys before timing is right.
 - OBSERVED (Ordinary Folk members, podcast): "really important to block in your big movements first"; timing change is painful with hundreds of keys, easy with four or five; creative process is "a funnel"; mock up camera move first to learn how long each element is on screen; animate camera on a flat JPEG before the layered piece; thumbnails first; in-betweens must flow, not "style frame transition style frame".
-- Construction for SPLICE 87: build stage 1 = camera and element in/out times only; stage 2 = eases; stage 3 = secondary; lock timing against narration/music before detail.
+- Construction for SPLICE87: build stage 1 = camera and element in/out times only; stage 2 = eases; stage 3 = secondary; lock timing against narration/music before detail.
 - Independent: a build-order contract in our builder: timing pass renders cheap preview before detailed layers.
 - Params: none stated; proposed gate: timing approved before more than 5 keyframes per property.
 - Quality: every style-frame hold has motion or purposeful stillness; no pop between frames.
@@ -170,7 +170,7 @@ Common fields per item: Purpose / Effect / Fit / Not-fit / Sources+conditions / 
 - Pins/strings/photos on maps, scale-comparison overlays, paper-cut parallax maps, glitch/data overlays, one-idea-per-card rule: no accessible source. Original designs only; mark INFERRED.
 - Marriott boiling lines / squash-stretch: nothing read. Standard route would be Wiggle/Roughen Edges/Turbulent Displace on a 8-12 fps step (INFERRED, common AE practice, unverified here).
 - Ordinary Folk character/illustrative principles: transcript explicitly does not cover them; only process principles (item 7) and faux-3D/2.5D (Jorge: ~30 percent of the Webflow shots in Cinema 4D, rest AE gradients + faux-3D; Greg: 2.5D with Element for a few) were stated.
-- Harris scripting: writes every word and visual direction on paper before editing (OBSERVED, Q&A) - candidate for "visual direction per script line" in the SPLICE 87 treatment.
+- Harris scripting: writes every word and visual direction on paper before editing (OBSERVED, Q&A) - candidate for "visual direction per script line" in the SPLICE87 treatment.
 
 ## Suggested priority for implementation
 1. Funnel build order gate (7). 2. Sound-envelope cue templates with markers and tail clearance (11). 3. Marker-driven visual lead of 2-3 frames (8). 4. Delayed-bearing orbit (2). 5. Border double-stroke (5). 6. Textured-threshold dissolve exit (10). Then riser/silence/hit (12), foley layering (13), mix floors (14).

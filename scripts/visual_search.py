@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local visual search over a media library: label and similarity index over keyframes (SPLICE 87). macOS.
+"""Local visual search over a media library: label and similarity index over keyframes (SPLICE87). macOS.
 
 Find a described shot in a library too big to view clip by clip, before opening anything. Analysis is Apple's
 on-device Vision framework through scripts/visual_index.swift (compiled once by swift_tools.py): no model download,

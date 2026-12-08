@@ -245,10 +245,10 @@
  },
  "provenance": {
   "kind": "original",
-  "source": "SPLICE 87",
+  "source": "SPLICE87",
   "licence": "MIT",
-  "notice": "Written for SPLICE 87 from general craft knowledge of the genre; no upstream text, image or asset used",
-  "changed": "written originally for SPLICE 87 (the upstream style of this kind exists only under CC BY-NC 4.0 and was not read); built on the kit's own map components and treatments"
+  "notice": "Written for SPLICE87 from general craft knowledge of the genre; no upstream text, image or asset used",
+  "changed": "written originally for SPLICE87 (the upstream style of this kind exists only under CC BY-NC 4.0 and was not read); built on the kit's own map components and treatments"
  },
  "resources": "moderate (kit renderer with Natural Earth relief); extruded terrain would need the optional web backend (GPU)",
  "validation": "compose and kit specs tested; style frames reviewed; map components and treatments tested in the kit suite; extruded layered terrain is not rendered",

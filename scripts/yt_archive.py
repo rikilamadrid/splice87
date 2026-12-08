@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""YouTube archive intelligence (SPLICE 87 skill): discover, catalogue, search and rank published videos.
+"""YouTube archive intelligence (SPLICE87 skill): discover, catalogue, search and rank published videos.
 
 Standard library only. Metadata comes from one of three backends, detected in this order:
   ytdlp   yt-dlp (optional, user-installed; run with --ignore-config and without browser cookies)

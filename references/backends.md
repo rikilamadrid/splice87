@@ -1,6 +1,6 @@
 # Backends: the production model and capability contract
 
-SPLICE 87 describes a film once, in an application-independent **production**, and decides per element which
+SPLICE87 describes a film once, in an application-independent **production**, and decides per element which
 **backend** realises it. Premiere is one backend, not the definition of the film. The Premiere adapter delegates execution and lease checks to `native_build.py` and `session.py`. Existing native plans use their established track allocation.
 
 ## The production (`references/production.schema.json`, `scripts/production_model.py`)
@@ -96,7 +96,7 @@ What the evidence supports today (details in each manifest):
 
 One machine-readable registry records every third-party engine, tool, data set, font and asset the skill can use:
 licence, how well that licence is known (`licence_status`), where it came from, how it is distributed and what the
-claim rests on (`evidence`). SPLICE 87 bundles no engine and no third-party media; the only bundled third-party files
+claim rests on (`evidence`). SPLICE87 bundles no engine and no third-party media; the only bundled third-party files
 are the two OFL font families under `docs/branding/fonts/` and the style records adapted from Lemo-Opuscar.
 
 | `licence_status` | Meaning |
@@ -118,7 +118,7 @@ recorded). An asset the skill ships must have a `bundled` entry. Kdenlive is rec
 per file (REUSE: GPL-2.0-only, GPL-3.0-only, GPL-3.0-or-later) and MLT as LGPL-2.1-or-later with some GPL modules (the
 upstream licence folders and headers, read 2026-12-07); neither is bundled or linked.
 
-`distribution` records what SPLICE 87 ships or how it obtains a dependency. A verified licence can describe an
+`distribution` records what SPLICE87 ships or how it obtains a dependency. A verified licence can describe an
 external prerequisite, including Adobe's applications and Apple's macOS frameworks and SDK. The published agreements
 identify the terms for those products. The installed release and applicable agreement govern each installation.
 The licence for upstream llama.cpp covers its code. The upstream Whisper large-v3-turbo and Silero VAD v5.1.2 ggml
@@ -278,7 +278,7 @@ Which route for which job (the hybrid workflow validated on a 220 s real-media f
 | Edits made in FableCut | `independent_build.py import`, then rebuild the MLT master | one-way, mapped fields only; anything else refuses |
 | Sophisticated graphics, animation and sound | Creative Lab engines, brought in as rendered overlays with their `editable_source` | both backends composite them; never counted as native |
 
-Setting up: Kdenlive (free) provides `melt`; SPLICE 87 finds it in a standard Kdenlive installation. FableCut is a
+Setting up: Kdenlive (free) provides `melt`; SPLICE87 finds it in a standard Kdenlive installation. FableCut is a
 free MIT browser editor: clone https://github.com/ronak-create/FableCut (1.23.1 is the tested version; no `npm install`
 needed), set `SPLICE87_FABLECUT_DIR` to the checkout, and have `node` on the path. `backend_plan.py discover` says what
 is ready.

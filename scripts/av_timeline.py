@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""SPLICE 87 shared audiovisual event timeline: one list of timed events that picture and sound tools all speak.
+"""SPLICE87 shared audiovisual event timeline: one list of timed events that picture and sound tools all speak.
 
 Standard library (+ ffmpeg for `verify`). The format is references/creative-lab/timeline.md.
 

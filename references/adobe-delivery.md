@@ -25,7 +25,7 @@ python3 scripts/adobe_delivery.py --project "$PROJECT" reconcile youtube-v01
 
 `prepare` writes only `<project>/.film-editor/adobe-delivery/<id>.json`. It requires an existing `.epr`, records its checksum and the exact sequence, expected duration/frame rate and platform dimensions. `youtube` expects 1920×1080; `reel` expects 1080×1920. The `.epr` must already be configured for the selected platform; the journal does not synthesize or modify presets. Paths to exports stay inside the project, including resolved symlink targets. Existing journals/outputs and duplicate output reservations are refused. One advisory project queue lock serializes journal writes.
 
-`record-submission` records an **operator observation**, with evidence text and the real host job ID. It does not claim that SPLICE 87 submitted the job. Preset changes since preparation are refused. The command accepts only `prepared`, preventing accidental duplicate submission records.
+`record-submission` records an **operator observation**, with evidence text and the real host job ID. It does not claim that SPLICE87 submitted the job. Preset changes since preparation are refused. The command accepts only `prepared`, preventing accidental duplicate submission records.
 
 `inspect` reports journal state and file existence. Progress is always `null` because the tool cannot observe host progress; neither a growing file nor an ID implies completion.
 

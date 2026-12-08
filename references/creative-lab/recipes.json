@@ -1,5 +1,5 @@
 {
- "about": "SPLICE 87 Creative Lab selection index: one record per creative recipe, pointing at the implementations (kit components, Studio registry capabilities, technique cards, scripts). Query it with scripts/creative_recipes.py; never load it whole into a production context.",
+ "about": "SPLICE87 Creative Lab selection index: one record per creative recipe, pointing at the implementations (kit components, Studio registry capabilities, technique cards, scripts). Query it with scripts/creative_recipes.py; never load it whole into a production context.",
  "status_meaning": {
   "verified": "used natively or in a production with recorded evidence",
   "working": "implemented and tested (kit or synthetic); no native or production proof unless stated",

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Temporal subject-identity verification and subject-relevance QA (SPLICE 87 skill). Standard library.
+"""Temporal subject-identity verification and subject-relevance QA (SPLICE87 skill). Standard library.
 
 A film about one person must show that person in the windows it actually uses. A clip judged from one poster
 frame can show someone else (a sibling, a friend) in the seconds the cut uses. This script judges identity per

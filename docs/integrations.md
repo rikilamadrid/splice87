@@ -1,6 +1,6 @@
 # Integrations
 
-SPLICE 87 installs none of these and grants no permissions. Each one is something you install, license and permit yourself.
+SPLICE87 installs none of these and grants no permissions. Each one is something you install, license and permit yourself.
 
 ## Adobe Premiere Pro and prmcp
 

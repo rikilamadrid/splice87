@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""SPLICE 87 style library: visual languages a film can adopt, adapt or combine, compiled into its art direction.
+"""SPLICE87 style library: visual languages a film can adopt, adapt or combine, compiled into its art direction.
 
 Standard library only. Styles live in references/creative-lab/styles/<id>.json; each one describes when it serves a
 film, its visual, typographic, colour, motion, transition, map, photograph, footage and sound grammar, and an `art`

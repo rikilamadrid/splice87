@@ -1,4 +1,4 @@
-// Label and similarity analysis of still frames for SPLICE 87's visual search (scripts/visual_search.py).
+// Label and similarity analysis of still frames for SPLICE87's visual search (scripts/visual_search.py).
 // On-device Apple Vision only: no network, no model download, nothing beyond what ships with macOS.
 //
 //   swiftc -O visual_index.swift -o visual_index      (visual_search.py compiles and caches it via swift_tools.py)

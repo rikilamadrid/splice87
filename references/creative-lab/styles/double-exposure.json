@@ -227,10 +227,10 @@
  },
  "provenance": {
   "kind": "original",
-  "source": "SPLICE 87",
+  "source": "SPLICE87",
   "licence": "MIT",
-  "notice": "Written for SPLICE 87 from general craft knowledge of the genre; no upstream text, image or asset used",
-  "changed": "written originally for SPLICE 87 from general photographic craft (the upstream style of this kind exists only under CC BY-NC 4.0 and was not read); tied to subject_mask, type_behind and cutout_depth"
+  "notice": "Written for SPLICE87 from general craft knowledge of the genre; no upstream text, image or asset used",
+  "changed": "written originally for SPLICE87 from general photographic craft (the upstream style of this kind exists only under CC BY-NC 4.0 and was not read); tied to subject_mask, type_behind and cutout_depth"
  },
  "resources": "moderate (Apple Vision subject isolation on macOS); the fused composite would use the web or Adobe backend",
  "validation": "compose and kit specs tested; style frames reviewed; type_behind and cutout_depth tested in the kit suite; the footage-inside-silhouette composite is not rendered yet",

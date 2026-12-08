@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""SPLICE 87 Studio generator tests. Standard library only; a temporary FILM_EDITOR_HOME, never the real one.
+"""SPLICE87 Studio generator tests. Standard library only; a temporary FILM_EDITOR_HOME, never the real one.
 
     python3 tests/test_studio.py
 

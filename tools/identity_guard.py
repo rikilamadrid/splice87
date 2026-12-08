@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Publication guard: refuse commits whose author or committer email is not an approved public identity.
 
-SPLICE 87 is a personal, public project: commits carry only the owner's GitHub noreply address (plus GitHub's own
+SPLICE87 is a personal, public project: commits carry only the owner's GitHub noreply address (plus GitHub's own
 bot and web-merge addresses). Corporate and personal mailbox addresses are never published.
 
   identity_guard.py [RANGE]          check commits in RANGE (default: origin/main..HEAD); exit 1 on any violation

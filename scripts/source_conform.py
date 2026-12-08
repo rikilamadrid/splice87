@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Source conform: exact frame boundaries for a planned source range, from the decoded stream itself (SPLICE 87).
+"""Source conform: exact frame boundaries for a planned source range, from the decoded stream itself (SPLICE87).
 
 A backend that trims by nominal frame arithmetic (frame number / frame rate) can select the wrong picture when a
 source has a non-zero stream start, an audio stream that starts apart from the picture, a variable cadence or a rate that

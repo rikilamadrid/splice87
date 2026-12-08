@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Subject matte and cut-out of a still or a video frame, with Apple Vision, independent of Adobe (SPLICE 87).
+"""Subject matte and cut-out of a still or a video frame, with Apple Vision, independent of Adobe (SPLICE87).
 
   subject_mask.py isolate IMAGE [--person] [--max-edge 2560] [--refresh] [--json]
   subject_mask.py isolate --video CLIP --at SECONDS [--person] [--json]

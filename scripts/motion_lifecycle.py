@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""SPLICE 87 motion lifecycle: how a graphic arrives, holds and leaves, chosen for the film, not from a template.
+"""SPLICE87 motion lifecycle: how a graphic arrives, holds and leaves, chosen for the film, not from a template.
 
 Standard library only. motion_kit.py imports it; the CLI explains and audits.
 

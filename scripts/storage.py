@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""SPLICE 87 storage guard: disk tiers, estimates, asset classification and safe housekeeping.
+"""SPLICE87 storage guard: disk tiers, estimates, asset classification and safe housekeeping.
 
 Standard library plus ffprobe/ffmpeg. Harness-neutral (Claude Code, Codex). No daemon:
-it runs only when called, as part of normal SPLICE 87 steps (session start, before
+it runs only when called, as part of normal SPLICE87 steps (session start, before
 imports and renders, after export + QA, at handoff). See references/storage.md.
 
   storage.py preflight --project ROOT [--production ROOT ...] [--minutes M] [--json]   mandatory at production start

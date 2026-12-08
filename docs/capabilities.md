@@ -1,6 +1,6 @@
 # Capabilities
 
-What SPLICE 87 can do today, and how well each part is verified. The [README](../README.md) is the short version.
+What SPLICE87 can do today, and how well each part is verified. The [README](../README.md) is the short version.
 
 ## Capability status
 
@@ -34,7 +34,7 @@ Version approval, final-cut closeout with three retention profiles (final cut, f
 ```mermaid
 flowchart LR
   you([You, the director]) --> agent[AI agent<br/>Claude Code]
-  agent -- loads on demand --> skill[SPLICE 87 skill<br/>SKILL.md + references]
+  agent -- loads on demand --> skill[SPLICE87 skill<br/>SKILL.md + references]
   agent -- runs --> scripts[Local scripts<br/>Python · Swift · ffmpeg]
   agent -- MCP --> conn[premiere-connector<br/>prmcp, separate install]
   conn --> pr[Adobe Premiere Pro]
@@ -42,7 +42,7 @@ flowchart LR
   scripts --> qa[Verification<br/>catalogues · audio gate · export QA]
 ```
 
-- **Agent:** the model and harness you already use. SPLICE 87 does not include a model.
+- **Agent:** the model and harness you already use. SPLICE87 does not include a model.
 - **Skill:** `SKILL.md` (always loaded when relevant, under 150 lines) routes to 25 focused [`references/`](../references) loaded only when a task needs them.
 - **Scripts:** standard-library Python, Swift on macOS, and `ffmpeg`. They run on your machine.
 - **Connector:** an MCP server plus a Premiere panel, installed and licensed separately.
@@ -66,4 +66,4 @@ Details: [Architecture](architecture.md).
 | whisper.cpp | Local multilingual transcription with timestamps and uncertainty flags (`transcribe.py`), lyric matching (`song_manifest.py`) | Optional | Tested with a fake whisper-cli; validated on real speech in one production |
 | Discovery by place and person beyond osxphotos metadata, per-cut retrieval | Find media by place or person; fetch only what a finished cut uses | Optional | In development |
 
-Installing SPLICE 87 installs none of these and grants no permissions. Purpose, platforms, permissions and privacy for each: [Integrations](integrations.md).
+Installing SPLICE87 installs none of these and grants no permissions. Purpose, platforms, permissions and privacy for each: [Integrations](integrations.md).

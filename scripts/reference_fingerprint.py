@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Creative fingerprint of a reference video or an export (SPLICE 87 skill). Standard library + ffmpeg.
+"""Creative fingerprint of a reference video or an export (SPLICE87 skill). Standard library + ffmpeg.
 
 Measures what can be measured in a film so its editing language can be discussed and adapted:
 shots and their lengths, pacing over time, camera-movement direction, colour and tone, texture,

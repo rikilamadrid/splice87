@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local, cached, timestamped multilingual transcription of catalogued videos (SPLICE 87).
+"""Local, cached, timestamped multilingual transcription of catalogued videos (SPLICE87).
 
 Optional capability. Needs whisper.cpp's `whisper-cli` (macOS: `brew install whisper-cpp`, MIT), ffmpeg,
 and a ggml model the director downloads. Discovery is shared with song_manifest.py (whisper_local.py): model

@@ -1,4 +1,4 @@
-# SPLICE 87 project adapter for Codex. Linked into <project>/.codex/config.toml by scripts/session.py link.
+# SPLICE87 project adapter for Codex. Linked into <project>/.codex/config.toml by scripts/session.py link.
 # Same hardened server and the same ten denied tools as the Claude Code adapter (claude-settings.json).
 [mcp_servers.premiere-connector]
 command = "{{NODE}}"

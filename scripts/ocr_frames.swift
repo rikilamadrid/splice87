@@ -1,4 +1,4 @@
-// On-screen text from still frames with macOS Vision (SPLICE 87 skill). No dependencies.
+// On-screen text from still frames with macOS Vision (SPLICE87 skill). No dependencies.
 // Usage: swift ocr_frames.swift FRAME.jpg [FRAME.jpg ...]   -> JSON on stdout
 // Runs locally; nothing leaves the machine. Used by reference_fingerprint.py --ocr.
 import Foundation

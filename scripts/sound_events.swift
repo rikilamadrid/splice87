@@ -1,4 +1,4 @@
-// On-device sound-event timeline with Apple SoundAnalysis, for the SPLICE 87 skill. macOS only; no network,
+// On-device sound-event timeline with Apple SoundAnalysis, for the SPLICE87 skill. macOS only; no network,
 // no model download.
 //
 //   swiftc -O sound_events.swift -o sound_events      (action_events.py --analyse compiles and caches it)

@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/):
+All notable changes to SPLICE87 (formerly Film Editor), by Lamadrid Labs. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/):
 
 - **PATCH**: fixes, documentation, branding and non-breaking maintenance.
 - **MINOR**: new backward-compatible capabilities and integrations.

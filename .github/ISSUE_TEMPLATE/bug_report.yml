@@ -22,7 +22,7 @@ body:
     id: env
     attributes:
       label: Environment
-      description: SPLICE 87 version, agent and version, OS, Premiere version (if relevant), prmcp commit (if relevant)
+      description: SPLICE87 version, agent and version, OS, Premiere version (if relevant), prmcp commit (if relevant)
     validations:
       required: true
   - type: dropdown

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Release gate for SPLICE 87 maintainers: a tag is created and published only for a merged, green, verified commit.
+"""Release gate for SPLICE87 maintainers: a tag is created and published only for a merged, green, verified commit.
 
   python3 tools/release.py check   v1.13.0 --pr 26 [--repo DIR]   read-only: prints every gate and exits 2 on any failure
   python3 tools/release.py publish v1.13.0 --pr 26 [--repo DIR]   runs `check`, then tags, pushes the tag and creates the
@@ -118,7 +118,7 @@ def publish(tag, pr, repo, title=None):
     sha, version, out = check(tag, pr, repo)
     for line in out:
         print(line)
-    git(repo, "tag", "-a", tag, sha, "-m", f"SPLICE 87 {version}")
+    git(repo, "tag", "-a", tag, sha, "-m", f"SPLICE87 {version}")
     if git(repo, "rev-parse", f"{tag}^{{commit}}") != sha:
         raise Gate("the new tag does not point at the verified merge commit")
     print(f"ok  tagged {tag} -> {sha[:9]}")
@@ -133,7 +133,7 @@ def publish(tag, pr, repo, title=None):
     with tempfile.TemporaryDirectory(prefix="splice87-release-") as td:
         tmp = Path(td) / f"release-notes-{version}.md"
         tmp.write_text(notes_text)
-        run(["gh", "release", "create", tag, "--verify-tag", "--latest", "--title", title or f"SPLICE 87 {version}",
+        run(["gh", "release", "create", tag, "--verify-tag", "--latest", "--title", title or f"SPLICE87 {version}",
              "--notes-file", str(tmp)], repo)
     print(f"ok  GitHub release {tag} published (notes from {notes.relative_to(repo)} at {sha[:9]})")
 

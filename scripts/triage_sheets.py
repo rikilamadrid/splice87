@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Labelled poster contact sheets for every catalogued asset, before any original is downloaded (SPLICE 87).
+"""Labelled poster contact sheets for every catalogued asset, before any original is downloaded (SPLICE87).
 
 Draws each asset's poster: the media source's own local preview (an Apple Photos derivative JPEG, read in
 place) or a frame from `media_catalog.py posters`. Never the original. Needs Swift on macOS (the

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Polite client for a LOCAL vision-language model server (SPLICE 87 skill). Standard library; ffmpeg for frames.
+"""Polite client for a LOCAL vision-language model server (SPLICE87 skill). Standard library; ffmpeg for frames.
 
 Optional. It talks to an OpenAI-compatible llama.cpp `llama-server` on this machine (127.0.0.1) with a vision
 model, for example a Qwen2.5-VL 7B GGUF and its mmproj file kept in $FILM_EDITOR_HOME/models (never in a

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""SPLICE 87 technique search: print only the cards a film needs (progressive disclosure).
+"""SPLICE87 technique search: print only the cards a film needs (progressive disclosure).
 
 Standard library only. Reads references/techniques/INDEX.md (ID, card, family file, tags) and the family files'
 cards (`## ID · Name` headings). See references/techniques/INDEX.md.

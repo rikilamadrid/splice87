@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local, cached technical analysis of a footage folder (SPLICE 87 skill).
+"""Local, cached technical analysis of a footage folder (SPLICE87 skill).
 
 Reads source media only through ffprobe/ffmpeg. Writes nothing next to the footage.
 Standard library only. Everything stays on this machine.

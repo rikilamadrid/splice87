@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""SPLICE 87 creative identity across films: does this film look like the last ones, facet by facet?
+"""SPLICE87 creative identity across films: does this film look like the last ones, facet by facet?
 
 Standard library only. The style hash (creative_direction.style_hash) refuses only an EXACT repeat of a whole look;
 this compares a film's identity FINGERPRINT with the director's previous films, facet by facet, so a near repeat

@@ -1,4 +1,4 @@
-# Contributing to SPLICE 87
+# Contributing to SPLICE87
 
 Thanks for helping. The most useful contributions come from real editing: something you tried on a real film, what happened, and what you would tell the next editor.
 
