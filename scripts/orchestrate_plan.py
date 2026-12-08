@@ -10,6 +10,7 @@ mechanism. Standard library only (host memory comes from host_memory.py, read-on
     orchestrate_plan.py dispatch TASKS.json --project ROOT [--phase ID] [--routing R.json] [--state FILE]
     orchestrate_plan.py next|status [--state FILE | --project ROOT --phase ID]
     orchestrate_plan.py start ID --reserve --state FILE          reserve before spawning a native host worker
+    orchestrate_plan.py start ID --reserve --state FILE --routing CURRENT.json --fallback-model MODEL --routing-reason quota
     orchestrate_plan.py attach ID --worker-id W --state FILE     bind its actual host ID after launch
     orchestrate_plan.py inspect|done|fail ID --state FILE [--summary TEXT]
 
@@ -259,13 +260,25 @@ def run_id(phase, tid):
 
 
 def worker_prompt(t, a, pol, output):
-    model = "" if a["model"] in ("unknown", "orchestrator") else f"Model {a['model']}, effort {a['effort']}."
+    model = prompt_route(a["model"], a["effort"])
     return (f"Task {t['id']}: {t.get('title') or t['id']}. Read at most {pol['worker_files_max']} files. Return a "
             "conclusion (what you found or changed, files touched, anything blocked), not a transcript. Do not touch "
             "Premiere, a .prproj, a lease or a live Adobe application. Do not merge, release or install. "
             f"Write your conclusion to {output}: it is the one output you own. "
             "Notify the coordinator as each named deliverable is usable. If an external process starts, report its "
             f"PID and progress path, then complete any independent part of your assignment. {model}").strip()
+
+
+def prompt_route(model, effort):
+    return "" if model in (None, "unknown", "orchestrator") else f"Model {model}, effort {effort}."
+
+
+def refresh_prompt(item, model, effort):
+    if item.get("prompt"):
+        previous = prompt_route(item["model"], item["effort"])
+        prompt = item["prompt"].removesuffix(f" {previous}") if previous else item["prompt"]
+        item["prompt"] = f"{prompt} {prompt_route(model, effort)}".rstrip()
+    item.update(model=model, effort=effort)
 
 
 def dispatch(tasks, host="auto", ws=None, pol=None, env=None, route=None, phase=DEFAULT_PHASE):
@@ -351,6 +364,11 @@ def status(state):
         elif item["mode"] == "delegate" and elapsed(activity.get("last_change") or run.get("started_at")) >= item.get("progress_seconds", 120):
             check.append(dict(id=tid, reason="no recent observed progress; inspect worker activity and output before reallocating"))
         running.append(dict(id=tid, run_id=run.get("id"), mode=item["mode"], worker_id=run.get("worker_id"),
+                            harness=run.get("harness"), mechanism=run.get("mechanism"),
+                            requested_model=run.get("requested_model", "unknown"),
+                            requested_effort=run.get("requested_effort", "unknown"),
+                            routing_substitution=run.get("routing_substitution"),
+                            prompt=item.get("prompt") if run.get("reserved") else None,
                             progress_note=run.get("progress_note"), activity=activity))
     ready = runnable(state)
     inline = next((tid for tid in ready if items[tid]["mode"] == "inline"), None)
@@ -404,6 +422,11 @@ def run_status(run):
     return {"running": "running", "done": "done"}.get(run["status"], "failed") if run else "pending"
 
 
+def uses_plan_route(pl, host, workstation):
+    sender = pl.get("routing_workstation")
+    return host == (pl.get("routing_harness") or pl["host"]) and (not sender or sender == workstation)
+
+
 def live(pl, harness=None):
     """The plan joined with the session records: statuses and the worker cap are read, never stored."""
     from session_checkpoint import current_allowance
@@ -416,7 +439,7 @@ def live(pl, harness=None):
     host = env.get("harness")
     if pl["host"] == "none" or host not in HOSTS:
         host = "none"
-    state.update(host=host, host_call=HOSTS[host])
+    state.update(host=host, host_call=HOSTS[host], workstation=env.get("workstation"))
     ledger_path = session.tasks_path(pl["project"])
     tasks = (session.load(ledger_path, {}) or {}).get("tasks", {})
     task = tasks.get(pl["phase"])
@@ -433,11 +456,10 @@ def live(pl, harness=None):
         item.setdefault("needs_premiere", item.get("why") == "the lease holder alone drives Premiere")
         if run:
             item["mode"] = "inline" if run["mechanism"] == "inline" else "delegate"
-        elif host != pl["host"] and item["mode"] == "delegate":
-            model, effort = item["model"], item["effort"]
-            if item.get("prompt"):
-                item["prompt"] = item["prompt"].removesuffix(f" Model {model}, effort {effort}.")
-            item.update(model="unknown", effort="unknown")
+            if item["mode"] == "delegate":
+                refresh_prompt(item, run.get("requested_model", "unknown"), run.get("requested_effort", "unknown"))
+        elif not uses_plan_route(pl, host, state["workstation"]) and item["mode"] == "delegate":
+            refresh_prompt(item, "unknown", "unknown")
     if any(i.get("needs_premiere") for i in state["items"].values()):
         lease = session.load(session.PREMIERE_LEASE) or {}
         holder = lease.get("holder") or {}
@@ -472,7 +494,7 @@ def save_plan(path, pl):
 
 
 def start_item(pl, tid, worker_id=None, harness=None, *, reserve=False, retry=False, inline=False,
-               routing=None, model=None, effort=None):
+               routing=None, model=None, effort=None, fallback_model=None, fallback_effort=None, routing_reason=None):
     state = live(pl, harness)
     if tid not in state["items"]:
         raise PlanError(f"no task {tid!r}")
@@ -489,6 +511,24 @@ def start_item(pl, tid, worker_id=None, harness=None, *, reserve=False, retry=Fa
         raise PlanError("the orchestrator must hold the current Premiere lease for this project")
     if reserve and (not delegated or worker_id):
         raise PlanError("reserve only delegated work before a host worker ID exists")
+    substitution = any((fallback_model, fallback_effort, routing_reason))
+    if substitution:
+        if not delegated or item.get("needs_premiere"):
+            raise PlanError("model substitution is only for delegated worker runs")
+        if not (routing and fallback_model and routing_reason) or model or effort:
+            raise PlanError("substitution needs --routing, --fallback-model and --routing-reason; use --fallback-effort")
+        if not (reserve or worker_id):
+            raise PlanError("reserve before launching a fallback or give the actual worker ID")
+        prior = item.get("run") or {}
+        if (not state["workstation"] or (retry and not prior.get("workstation"))
+                or any(host and host != state["workstation"] for host in (pl.get("routing_workstation"), prior.get("workstation")))):
+            raise PlanError("substitution is local to the recorded workstation; legacy or foreign attempts require reconciliation")
+        planned = pl["items"][tid]
+        preferred = (prior.get("routing_substitution") or {}).get("preferred") or {
+            "harness": prior.get("harness") or pl.get("routing_harness") or pl["host"],
+            "model": prior.get("requested_model") or planned["model"],
+            "effort": prior.get("requested_effort") or planned["effort"],
+        }
     rid = run_id(pl["phase"], tid)
     if retry:
         prior = item["run"]["id"].partition(":")[2]
@@ -506,12 +546,17 @@ def start_item(pl, tid, worker_id=None, harness=None, *, reserve=False, retry=Fa
         argv += ["--reserve"]
     if item.get("needs_premiere"):
         argv += ["--needs-premiere"]
-    if routing is None and state["host"] == pl["host"]:
+    if routing is None and uses_plan_route(pl, state["host"], state["workstation"]):
         routing, model, effort = pl.get("routing"), model or pl.get("model"), effort or pl.get("effort")
     if delegated:
         argv += ["--routing", str(Path(routing).resolve())] if routing else []
-        argv += ["--model", model] if model else []
-        argv += ["--effort", effort] if effort else []
+        if substitution:
+            argv += ["--fallback-model", fallback_model, "--routing-reason", routing_reason,
+                     "--preferred-harness", preferred["harness"], "--model", preferred["model"], "--effort", preferred["effort"]]
+            argv += ["--fallback-effort", fallback_effort] if fallback_effort else []
+        else:
+            argv += ["--model", model] if model else []
+            argv += ["--effort", effort] if effort else []
     if item.get("tokens"):
         argv += ["--budget-tokens", str(item["tokens"])]
     code, out = session_task(pl["project"], "dispatch", *argv, harness=harness)
@@ -534,7 +579,8 @@ def observe_item(pl, tid, action, worker_id=None, pid=None, note=None, harness=N
         raise PlanError(f"session refused the observation: {out}")
 
 
-def finish_item(pl, tid, outcome, summary=None, reuse=False, harness=None, reconciled=False):
+def finish_item(pl, tid, outcome, summary=None, reuse=False, harness=None, reconciled=False,
+                actual_model=None, actual_effort=None):
     state = live(pl, harness)
     if tid not in state["items"]:
         raise PlanError(f"no task {tid!r}")
@@ -543,6 +589,8 @@ def finish_item(pl, tid, outcome, summary=None, reuse=False, harness=None, recon
         raise PlanError(f"{tid} is {i['status']}, cannot become {'done' if outcome == 'done' else 'failed'}")
     run = i["run"]
     argv = ["--id", pl["phase"], "--run-id", run["id"], "--worker-id", run["worker_id"], "--outcome", outcome]
+    argv += ["--actual-model", actual_model] if actual_model else []
+    argv += ["--actual-effort", actual_effort] if actual_effort else []
     if outcome == "done":
         out = Path(pl["project"]) / i["output"]
         if out.is_symlink() or not (out.is_file() and out.stat().st_size):
@@ -624,8 +672,14 @@ def main(argv=None):
             x.add_argument("--routing", help="fresh routing snapshot for the current host")
             x.add_argument("--model")
             x.add_argument("--effort")
+            x.add_argument("--fallback-model", help="select a discovered substitute for this delegated attempt")
+            x.add_argument("--fallback-effort", help="select an available substitute effort explicitly")
+            x.add_argument("--routing-reason", choices=["unavailable", "quota"])
         if n == "fail":
             x.add_argument("--reconciled", action="store_true", help="confirm from the host that a reserved worker never started or has exited")
+        if n in ("done", "fail"):
+            x.add_argument("--actual-model", help="model the host observed for this run")
+            x.add_argument("--actual-effort", help="effort the host observed for this run")
         if n in ("attach", "inspect"):
             x.add_argument("--pid", type=int, help="PID of the worker's own subprocess, when verified by the coordinator")
         if n == "done":
@@ -650,7 +704,8 @@ def main(argv=None):
                 raise PlanError("plan dispatch requires the current project lease")
             if not guard.TASK_ID.fullmatch(a.phase):
                 raise PlanError("phase must be a short slug")
-            st.update(project=project, phase=a.phase, routing=routing, model=a.model, effort=a.effort)
+            st.update(project=project, phase=a.phase, routing=routing, model=a.model, effort=a.effort,
+                      routing_harness=env.get("harness"), routing_workstation=env.get("workstation"))
             workers = max(1, min(st["max_concurrent"], a.max_workers) if a.max_workers else st["max_concurrent"])
             path = Path(a.state) if a.state else plan_file_default(project, a.phase)
             with guard.locked(path):
@@ -670,10 +725,12 @@ def main(argv=None):
                 raise PlanError(f"this plan belongs to {pl['project']}, not {a.project}")
             if a.cmd == "start":
                 start_item(pl, a.id, a.worker_id, a.harness, reserve=a.reserve, retry=a.retry, inline=a.inline,
-                           routing=a.routing, model=a.model, effort=a.effort)
+                           routing=a.routing, model=a.model, effort=a.effort, fallback_model=a.fallback_model,
+                           fallback_effort=a.fallback_effort, routing_reason=a.routing_reason)
             elif a.cmd in ("done", "fail"):
                 finish_item(pl, a.id, "done" if a.cmd == "done" else "failed", a.summary,
-                            getattr(a, "reuse_evidence", False), a.harness, getattr(a, "reconciled", False))
+                            getattr(a, "reuse_evidence", False), a.harness, getattr(a, "reconciled", False),
+                            actual_model=a.actual_model, actual_effort=a.actual_effort)
             elif a.cmd in ("attach", "inspect"):
                 observe_item(pl, a.id, "attach-worker" if a.cmd == "attach" else "observe-worker",
                              getattr(a, "worker_id", None), a.pid, a.summary, a.harness)

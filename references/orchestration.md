@@ -24,6 +24,19 @@ Run loop for the orchestrator:
 
 The session task ledger records what ran. The plan holds static tasks and dependencies. `status` exposes readiness, blocked descendants, active runs, the next productive inline task, and the wait or inspection decision. The host still launches its own workers.
 
+### Substitute an unavailable worker route
+
+When a preferred model is unavailable or has run out of allowance, obtain a fresh routing snapshot from the current authorized Codex or Claude Code session. Use the existing phase and project lease. After a harness handoff, reclaim the phase through `session.py task reclaim` before reserving work. A snapshot identifies its `harness`, `default_model` and the available `models` and effort choices. If it contains a `workstation`, that value must agree with the session's workstation.
+
+```sh
+python3 scripts/orchestrate_plan.py start TASK --state PLAN --reserve \
+  --routing CURRENT.json --fallback-model AVAILABLE_MODEL --routing-reason quota
+```
+
+Use `--routing-reason unavailable` for an unavailable route. If the substitute cannot preserve an explicit preferred effort, select a discovered value with `--fallback-effort`. The run records the original preference, selected model and effort, operator-reported reason, and discovery snapshot digest. Launch with the reserved run's `requested_model`, `requested_effort`, mechanism and prompt from `status`, then attach the actual host worker ID. Supply `done --actual-model` or `--actual-effort` only when the host exposes the observed value. Missing observations stay `unknown`.
+
+Substitution is available for pending delegated work on the same workstation. An earlier attempt must be settled before `start --retry --reserve` can create another run. Recorded live workers, unattached reservations and completed work keep their identities and ownership. A legacy pending task can use an explicit discovery snapshot. A legacy attempt missing workstation provenance requires reconciliation through the existing ledger before choosing a supported continuation. The project's account allowance, worker cap, prerequisites, independent review and application leases still apply. The selected route records a dispatch decision. It carries no director approval or review evidence by itself.
+
 ## Standard production workstreams
 
 For a complete film, plan these as separate workstreams (one agent may hold more than one; record which). Give each named outputs and an acceptance check. Sound has the same weight as picture.

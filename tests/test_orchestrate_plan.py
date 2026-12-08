@@ -459,6 +459,80 @@ class Recorded(unittest.TestCase):
         self.assertEqual(self.runs()["run1.a"]["mechanism"], "Codex sub-agent")
         self.assertEqual(self.runs()["run1.b"]["mechanism"], "Agent tool")
 
+    def test_codex_substitution_preserves_the_claude_preference_and_actual_settings(self):
+        claude = {**self.env, "harness": "claude-code", "workstation": "fixture-workstation"}
+        codex = {**self.env, "pid": 11, "pid_started": "later", "workstation": claude["workstation"]}
+        discovery = self.project / "claude-routing.json"
+        discovery.write_text(json.dumps({"harness": "claude-code", "default_model": "observed-claude",
+                                         "models": {"observed-claude": ["medium"]}}))
+        self.tasks.write_text(json.dumps(self.TASKS))
+        with mock.patch.object(session, "environment", return_value=claude):
+            self.cli("dispatch", str(self.tasks), "--project", str(self.project), "--state", str(self.state),
+                     "--phase", "run1", "--host", "claude-code", "--routing", str(discovery))
+            self.st("start", "a", "--worker-id", "claude-original")
+            self.work("a")
+            self.st("done", "a")
+        original, plan_bytes = self.runs()["run1.a"], self.state.read_bytes()
+        with mock.patch.object(session, "environment", return_value=codex), \
+                mock.patch.object(session, "gone", return_value="old process exited"):
+            rc, output = op.session_task(self.project, "reclaim", "--id", "run1")
+            self.assertEqual(rc, 0, output)
+            flags = ("--fallback-model", "observed-b", "--routing-reason", "quota")
+            ready = next(i for i in self.st("next") if i["id"] == "b")
+            self.assertNotIn("observed-claude", ready["prompt"])
+            self.assertIn("needs --routing", self.st("start", "b", *flags, ok=2))
+            self.assertIn("for this harness", self.st("start", "b", "--reserve", "--routing", str(discovery), *flags, ok=2))
+            self.assertEqual(list(self.runs()), ["run1.a"])
+            reserved = self.st("start", "b", "--reserve", "--routing", str(self.routing), *flags)["running"][0]
+            self.assertEqual((reserved["harness"], reserved["mechanism"], reserved["requested_model"]),
+                             ("codex", "Codex sub-agent", "observed-b"))
+            self.assertIn("Model observed-b, effort medium.", reserved["prompt"])
+            self.assertNotIn("observed-claude", reserved["prompt"])
+            route = reserved["routing_substitution"]
+            self.assertEqual(route["preferred"], {"harness": "claude-code", "model": "observed-claude", "effort": "medium"})
+            self.assertEqual(route["reason"], "quota")
+            self.assertIn("is running", self.st("start", "b", "--retry", "--routing", str(self.routing), *flags, ok=2))
+            self.st("attach", "b", "--worker-id", "codex-worker")
+            self.work("b")
+            self.st("done", "b", "--actual-model", "observed-runtime-model")
+        runs = self.runs()
+        self.assertEqual(runs["run1.a"], original)
+        self.assertEqual(self.state.read_bytes(), plan_bytes)
+        self.assertEqual((runs["run1.b"]["actual_model"], runs["run1.b"]["actual_effort"]),
+                         ("observed-runtime-model", "unknown"))
+
+    def test_substitution_keeps_the_lease_workstation_and_effort_constraints(self):
+        self.env["workstation"] = "fixture-workstation"
+        self.dispatch([task("work", kind="implement", deep_reasoning=True, tokens=9000),
+                       task("alongside", kind="research"), task("after", kind="research", depends_on=["work"]),
+                       task("edit", kind="premiere")],
+                      "--routing", str(self.routing), "--max-workers", "1")
+        flags = ("--routing", str(self.routing), "--fallback-model", "observed-b", "--routing-reason", "unavailable")
+        self.assertIn("preferred effort", self.st("start", "work", "--reserve", *flags, ok=2))
+        self.assertIn("dependencies", self.st("start", "after", *flags, ok=2))
+        self.assertIn("delegated worker runs", self.st("start", "work", "--inline", *flags, ok=2))
+        self.assertIn("Premiere lease", self.st("start", "edit", *flags, ok=2))
+        foreign = self.project / "foreign.json"
+        foreign.write_text(json.dumps(dict(ROUTING, workstation="elsewhere")))
+        self.assertIn("different workstation", self.st("start", "work", "--reserve", *flags, "--routing", str(foreign),
+                                                       "--fallback-effort", "medium", ok=2))
+        with mock.patch.object(session, "environment", return_value={**self.env, "workstation": "elsewhere"}):
+            self.assertIn("recorded workstation", self.st("start", "work", "--reserve", *flags, "--fallback-effort", "medium", ok=2))
+            self.assertEqual(self.st("next")[0]["model"], "unknown")
+        with mock.patch("session_checkpoint.current_allowance", return_value={"mode": "handoff"}):
+            self.assertIn("account allowance", self.st("start", "work", "--reserve", *flags, "--fallback-effort", "medium", ok=2))
+        self.assertFalse(self.runs())
+        self.st("start", "work", "--reserve", *flags, "--fallback-effort", "medium")
+        self.assertIn("concurrent worker limit", self.st("start", "alongside", "--reserve", *flags, ok=2))
+        with mock.patch.object(session, "environment", return_value={**self.env, "workstation": "elsewhere"}):
+            self.assertIn("recorded workstation", self.st("fail", "work", "--reconciled", "--summary", "exited", ok=2))
+        self.assertIn("reconcile", self.st("fail", "work", "--summary", "exited", ok=2))
+        self.st("fail", "work", "--reconciled", "--summary", "host confirmed no worker launched")
+        before = self.runs()["run1.work"]
+        self.st("start", "work", "--retry", "--reserve", *flags, "--fallback-effort", "medium")
+        self.assertEqual(self.runs()["run1.work"], before)
+        self.assertEqual(self.runs()["run1.work:2"]["routing_substitution"]["preferred"]["effort"], "high")
+
     def test_unattached_reservation_requires_reconciliation_before_retry(self):
         self.dispatch()
         self.st("start", "a", "--reserve")

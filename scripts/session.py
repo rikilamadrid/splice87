@@ -1740,19 +1740,41 @@ def phase_lease(project, env, phase, rebind=False):
     phase["app_generation"] = generation
 
 
-def phase_route(a, harness):
+def phase_route(a, harness, workstation=None):
+    fallback = getattr(a, "fallback_model", None)
+    alternative_effort = getattr(a, "fallback_effort", None)
+    reason = getattr(a, "routing_reason", None)
+    preferred_harness = getattr(a, "preferred_harness", None)
+    if any((fallback, alternative_effort, reason, preferred_harness)) and not (fallback and reason and a.routing):
+        raise ValueError("a model substitution needs a discovered routing snapshot, fallback model and reason")
     if not a.routing:
         if a.model or a.effort:
             raise ValueError("a requested model or effort needs the harness's discovered options")
         return {"requested_model": "unknown", "requested_effort": "unknown"}
-    routing = json.loads(Path(a.routing).read_text())
+    snapshot = Path(a.routing).read_bytes()
+    routing = json.loads(snapshot)
     if not isinstance(routing, dict) or routing.get("harness") != harness or not isinstance(routing.get("models"), dict):
         raise ValueError("routing must list model IDs and available efforts for this harness")
-    model = a.model or routing.get("default_model")
+    if workstation and routing.get("workstation", workstation) != workstation:
+        raise ValueError("the routing snapshot belongs to a different workstation")
+    model = fallback or a.model or routing.get("default_model")
     efforts = routing["models"].get(model) if isinstance(model, str) else None
-    if not isinstance(efforts, list):
-        raise ValueError("requested or default model is absent from the discovered options")
+    if not isinstance(efforts, list) or not all(isinstance(effort, str) and effort for effort in efforts):
+        raise ValueError("requested, fallback or default model is absent from the discovered options")
     desired = {"mechanical": "low", "standard": "medium", "complex": "high"}[a.profile]
+    if fallback:
+        wanted = a.effort if a.effort not in {None, "unknown"} else desired
+        if alternative_effort and alternative_effort not in efforts:
+            raise ValueError("fallback effort is absent from the discovered options")
+        if a.effort not in {None, "unknown"} and wanted not in efforts and not alternative_effort:
+            raise ValueError("the fallback cannot preserve the preferred effort; select an available fallback effort explicitly")
+        selected = alternative_effort or (wanted if wanted in efforts else "unknown")
+        preferred = {"harness": preferred_harness or harness, "model": a.model or "unknown", "effort": a.effort or "unknown"}
+        if preferred == {"harness": harness, "model": model, "effort": selected}:
+            raise ValueError("the selected fallback is the preferred route; choose a different model or effort")
+        return {"requested_model": model, "requested_effort": selected,
+                "routing_substitution": {"preferred": preferred, "reason": reason, "reason_source": "operator-reported",
+                                         "discovery_sha256": hashlib.sha256(snapshot).hexdigest()}}
     if a.effort and a.effort not in efforts:
         raise ValueError("requested effort is absent from the discovered options")
     return {"requested_model": model, "requested_effort": a.effort or (desired if desired in efforts else "unknown")}
@@ -1812,6 +1834,8 @@ def phase_worker(project, a, env, task, tasks):
         from session_checkpoint import current_allowance
 
         inline = a.mechanism == "inline"
+        if inline and any((a.fallback_model, a.fallback_effort, a.routing_reason, a.preferred_harness)):
+            raise ValueError("model substitution is only for delegated worker runs")
         mode = current_allowance(project, env)["mode"]
         if mode == "handoff" or (not inline and mode == "no-new-workers"):
             raise ValueError("account allowance requires checkpointing and finishing or handing off current work")
@@ -1846,17 +1870,20 @@ def phase_worker(project, a, env, task, tasks):
         if any(unicodedata.normalize("NFC", p).casefold() in occupied for p in outputs):
             raise ValueError("another active worker owns a declared output")
         runs[a.run_id] = {"worker_id": a.worker_id, "harness": env["harness"], "mechanism": a.mechanism,
+                         "workstation": env.get("workstation"),
                          "profile": a.profile, "status": "running", "started_at": now(),
                          "dependencies": a.dependencies or [], "outputs": outputs,
                          "reserved": a.reserve, "watch": phase_paths(project, a.watch or outputs),
                          "baseline": phase_evidence(project, list(dict.fromkeys(outputs + phase["criteria"])), missing_ok=True),
                          "budget_tokens": a.budget_tokens if a.budget_tokens is not None else "unknown",
-                         **phase_route(a, env["harness"])}
+                         **phase_route(a, env["harness"], env.get("workstation"))}
         phase["peak_workers"] = max(active + (not inline), phase.get("peak_workers", 0))
     else:
         run = runs.get(a.run_id)
         if not run or run["status"] != "running":
             raise ValueError("no active worker matches the supplied worker and run IDs")
+        if run.get("workstation") and run["workstation"] != env.get("workstation"):
+            raise ValueError("reconcile the run on its recorded workstation before changing its record")
         if a.action == "attach-worker":
             if not run.get("reserved") or any(r["worker_id"] == a.worker_id and r["status"] == "running"
                                                for other in tasks.values() for r in (other.get("phase") or {}).get("runs", {}).values()):
@@ -2416,6 +2443,10 @@ def main(argv=None):
     s.add_argument("--routing", help="JSON from harness discovery with harness, models, and default_model")
     s.add_argument("--model")
     s.add_argument("--effort")
+    s.add_argument("--fallback-model", help="explicit discovered substitute model for a new delegated run")
+    s.add_argument("--fallback-effort", help="explicit discovered substitute effort if the preference is unavailable")
+    s.add_argument("--preferred-harness", choices=["claude-code", "codex"], help="harness of the prior preference")
+    s.add_argument("--routing-reason", choices=["unavailable", "quota"], help="observed reason for the substitution")
     s.add_argument("--actual-model")
     s.add_argument("--actual-effort")
     s.add_argument("--dependencies", nargs="+")
