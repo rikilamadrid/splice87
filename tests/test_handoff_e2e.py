@@ -184,6 +184,15 @@ class Lifecycle(unittest.TestCase):
                     "FILM_EDITOR_STORAGE_POLICY": permissive_storage_policy(), "SPLICE87_VOLUMES_DIR": str(t / "volumes")}
         for k in ("CLAUDE_CONFIG_DIR", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_THREAD_ID"):
             self.env.pop(k, None)
+        if shutil.which("memory_pressure") is None:
+            # Linux CI: the render gate reads free memory from macOS `memory_pressure` and rightly refuses when it is
+            # unreadable. A stand-in on this test's PATH only reports a free host, so the gate's other checks still run.
+            fake_bin = t / "bin"
+            fake_bin.mkdir()
+            mp = fake_bin / "memory_pressure"
+            mp.write_text("#!/bin/sh\necho 'System-wide memory free percentage: 80%'\n")
+            mp.chmod(0o755)
+            self.env["PATH"] = f"{fake_bin}{os.pathsep}{self.env.get('PATH', '')}"
         self.sessions = []
 
     def tearDown(self):
