@@ -7,7 +7,7 @@ Statuses: **Tested** (exercised on real systems), **Supported by design** (meets
 | Agent | Status | Evidence |
 |---|---|---|
 | Claude Code (macOS) | **Tested** | Global discovery from an unrelated folder, `/splice87` invocation (and the legacy `/film-editor`), automatic activation for editing requests and none for unrelated ones, on-demand reference loading, script paths resolved through the install links |
-| Codex | **Supported by design** | Project adapter (`.codex/config.toml`, `AGENTS.md`) and session leases written for it; global discovery from `~/.agents/skills` not yet verified |
+| Codex | **Tested on the independent route** | A fresh interactive workspace discovered the skill and completed planning, MLT rendering, measured mastering and export QA. [Interactive acceptance](https://github.com/rikilamadrid/splice87/issues/79#issuecomment-7465877512) |
 | Other Agent Skills clients | **Supported by design** | `skills-ref validate` passes in CI; Premiere work needs MCP support and a way to deny tools |
 
 ## Operating systems
@@ -23,6 +23,8 @@ Statuses: **Tested** (exercised on real systems), **Supported by design** (meets
 | Component | Version tested | Status |
 |---|---|---|
 | Adobe Premiere Pro | 26.3.0 | **Tested** in a sandbox project and in production |
+| FableCut | 1.23.1 | **Tested** for staged editing, reopening, proxies and supported one-way saved revision import |
+| Kdenlive/MLT | MLT 7.43 | **Render-validated** through `melt`; Kdenlive GUI reopening remains unverified |
 | prmcp (`premiere-connector`) | upstream commit `a20851b` | **Tested** |
 | Python | 3.12 (CI), 3.14 (macOS) | **Tested**; 3.11+ required for `tomllib` |
 | ffmpeg / ffprobe | 8.1 (macOS), 8.0 (Ubuntu CI) | **Tested** |

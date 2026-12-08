@@ -1,140 +1,69 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/branding/banner-dark.svg">
-  <img src="docs/branding/banner-light.svg" alt="SPLICE 87 — Cut from a different frame." width="100%">
+  <img src="docs/branding/banner-light.svg" alt="SPLICE87. Cut from a different frame." width="100%">
 </picture>
 
-# SPLICE 87
+# SPLICE87
 
 *Cut from a different frame.*
 
-An autonomous creative studio for filmmaking, art direction, motion graphics, sound design and visual storytelling.
+SPLICE87 is an open-source Agent Skill that gives Claude Code and Codex a filmmaking studio. It discovers footage, proposes an editorial and visual direction, builds an editable cut, and prepares a verified delivery. You direct the film and approve the creative decisions.
 
-[![Release](https://img.shields.io/github/v/release/rikilamadrid/splice87?color=BD3D27&labelColor=15130F)](https://github.com/rikilamadrid/splice87/releases)
-[![CI](https://github.com/rikilamadrid/splice87/actions/workflows/validate.yml/badge.svg)](https://github.com/rikilamadrid/splice87/actions/workflows/validate.yml)
-[![License: MIT](https://img.shields.io/github/license/rikilamadrid/splice87?color=777777&labelColor=15130F)](LICENSE)
+- **Editorial and research.** Catalogue camera media and Apple Photos, search long archives by source range, and build a story from verified footage and facts.
+- **Art direction and motion.** Design maps, titles, photo compositions and animated transitions around the story. Check title hold and framing in each delivery format.
+- **Music and sound.** Build around phrases and location audio, place effects against picture events, and measure loudness and peaks. Listening review records what the audience actually hears.
+- **Review and delivery.** Review the actual export with playable source evidence, preserve version history, and verify a package before archival. [Capabilities and evidence](docs/capabilities.md)
 
-## What it is
+## Install and start
 
-SPLICE 87 is an open-source [Agent Skill](https://agentskills.io). Install it into an agent such as Claude Code or Codex and the agent works like a small film studio. It:
-
-- reads your footage and photographs;
-- proposes a visual language for this film;
-- cuts the film in **Adobe Premiere Pro**;
-- designs maps, titles and motion graphics, chooses its transitions and plans its sound;
-- checks every claim and every export against the evidence;
-- tidies up the production when you are done.
-
-You stay the director. SPLICE 87 proposes, explains each choice in terms of story and feeling, and waits for your approval before anything important. Your original media is never modified.
-
-It was formerly called **Film Editor**. Existing `/film-editor` links keep working. New installs can opt in with `./install.sh install --legacy`.
-
-## Install
-
-You need macOS, Python 3.11+, `ffmpeg`, and an Agent Skills client (Claude Code; Codex discovers the skill from `~/.agents/skills`). For timeline editing, also Adobe Premiere Pro with the [prmcp](https://github.com/zahediamrei/prmcp) connector.
+Use macOS, Python 3.11+, FFmpeg and ffprobe, and either Claude Code or Codex. The editor and optional graphics tools depend on your route.
 
 ```sh
 git clone https://github.com/rikilamadrid/splice87.git
 cd splice87
-./install.sh            # links splice87 and the splice command alias
+./install.sh
 ./install.sh status
 ```
 
-Update later with `./install.sh update`. In Claude Code, type `/splice87` or simply describe the film you want. Premiere setup, project-only installs and other agents: [Getting started](docs/getting-started.md).
+Open your agent in the film folder and say **“Start a new film.”** The brief records the story, available media, deliverables and exclusions. Use `./install.sh update` between productions. [Setup, editor connections and legacy installs](docs/getting-started.md)
 
-## Make a film
+| Use | Claude Code | Codex |
+| --- | --- | --- |
+| Start the brief | `/splice start` | `$splice start` |
+| Check tools and storage | `/splice doctor` | `$splice doctor` |
+| See progress or resume | `/splice status`, `/splice resume` | `$splice status`, `$splice resume` |
+| Explore the studio | `/splice help` | `$splice help` |
 
-Open your agent in the folder that holds your material and describe what you want:
+Natural language works throughout. **Autopilot** asks fewer questions, **Director** pauses for creative decisions, and **Expert** exposes the most control. All modes keep the factual, safety and delivery checks. [Commands, modes and approvals](references/studio-experience.md)
 
-> Create a cinematic travel film from these photographs and videos.
+## Choose an editing route
 
-SPLICE 87 catalogues the material without touching the originals, proposes an art direction and a structure, and asks before it cuts. It then builds the edit in Premiere, with maps, titles and graphics in a style chosen for this film, music cut on phrases and designed sound, and verifies the export.
+| Route | What you get |
+| --- | --- |
+| **Premiere Pro + prmcp** | Native Premiere timelines and exports under a dedicated application lease. |
+| **FableCut + Kdenlive/MLT** | An editable FableCut timeline, optional review proxies and original-media masters through MLT. Supported saved edits transfer back into the production model on request. |
+| **Kdenlive/MLT** | A canonical plan staged as a `.kdenlive` project, rendered with `melt` and checked against the source. |
+| **Optional departments** | Swift on macOS for motion graphics, Vision and OCR. Supported After Effects and Photoshop recipes have their own integration and evidence requirements. |
 
-Or use the commands. "Start" asks a few plain questions (what, whose, which moments, what to leave out) and keeps the answers as the film's brief; skip any of them and it chooses for you. Pick autopilot, director or expert for how often it stops to ask; the safety and fact checks stay the same.
+The production keeps its media identities, editorial plan and QA outside the editor. Each backend declares what it can build and verify. Live bidirectional editor sync and Kdenlive GUI reopening are unverified. The guided hand-off runs the independent route and reports when Premiere needs its native workflow. [Backend capabilities and limitations](references/backends.md) · [Compatibility](docs/compatibility.md)
 
-| Claude Code | Codex | Plain language |
-|---|---|---|
-| `/splice start` | `$splice start` | "Start a new film" |
-| `/splice status` | `$splice status` | "Where are we?" |
-| `/splice resume` | `$splice resume` | "Resume" |
-| `/splice doctor` | `$splice doctor` | "Check my setup" |
-| `/splice help` | `$splice help` | "What can you do?" |
+## From brief to archive
 
-`/splice87 <verb>` and `$splice87 <verb>` work too. Details: [Studio Experience](references/studio-experience.md).
+```mermaid
+flowchart LR
+    A["Brief and discovery"] --> B["Art direction and plan"]
+    B --> C["Editable cut"]
+    C --> D["Export and creative review"]
+    D --> E["Director approval"]
+    E --> F["Verified delivery and archive"]
+    D -->|Revision| C
+```
 
-## Revise it
+Keep a production and its working media on a named storage root. When a registered external root is unavailable, the workflow reports the blocker and requires recovery of that root. The Film Vault stores verified archival copies. A separate local data home holds preferences, caches and connection settings. [Storage and recovery](references/storage.md) · [Film Vault](docs/film-vault.md) · [Privacy](docs/privacy.md)
 
-Talk about the film, not the software:
+## See what has been verified
 
-> Make the opening more energetic and improve the soundtrack.
+- A 220-second hybrid workflow re-opened a relocated FableCut project, transferred a saved title revision and rendered the updated master from hash-verified originals. [Hybrid acceptance record](https://github.com/rikilamadrid/splice87/issues/72#issuecomment-7445979612)
+- The independent guided workflow reached verified delivery and archive with real MLT. Tests also cover an interrupted render, resume and stale approvals. The disposable Premiere campaign still has outstanding checks for sequence retention, connector readback and memory use. [Release evidence](docs/releases/1.25.0.md) · [Native acceptance plan](references/native-acceptance-plan.md)
 
-Each revision is a new version (`v02`, `v03`, …) on a copy of the sequence. Earlier versions stay until you approve one. Say "resume" in a later session and it continues from where you left off.
-
-## Approve a version
-
-> I like this version. Keep it and clean up the previous ones.
-
-SPLICE 87 marks the version as approved, then shows what it could remove — superseded exports, old timelines, failed builds, outdated graphics, temporary previews — and how much space that recovers, measured from your actual project. Your approved film, source media and everything the approved version depends on stay protected. Nothing is removed until you say yes, and everything removed goes to the Trash with a recovery manifest.
-
-## Finish, archive and clean up
-
-> This is the final cut. Archive it and clean up the production.
-
-SPLICE 87 checks the delivery package (final videos, thumbnail and cover, publication texts, credits and licences) and proposes a closeout with one of three retention profiles:
-
-| Profile | Keeps | For |
-|---|---|---|
-| **Final cut** (default) | Final films and covers, the editable project reduced to the approved sequences with everything needed to reopen and re-export them, originals, licences and QA records | Most finished films |
-| **Full archive** | Everything meaningful, including production history; removes only caches and temporary files | Films you may revisit deeply |
-| **Playback only** | Final films, covers and publication documents | Exceptional; asks separately, because it ends timeline re-editing |
-
-Original footage and photographs are never removed by cleanup. Other useful requests: "Show me what is taking up space", "Clean up the experiments", "Clean up without touching originals". Details and safeguards: [Cleanup and archiving](references/cleanup.md).
-
-## Creative capabilities
-
-SPLICE 87 considers these on its own during every film. You do not need to ask for maps, transitions or sound design.
-
-- **A visual language per film.** A style library of 14 styles (Swiss motion, archive light table, risograph, newsreel, art deco, double exposure, vintage collage, map explainer and more) is composed into the film's art direction. You can borrow typography, palette, motion or texture from other styles, and preview cheap style frames before anything is built. Six identity families and a style history keep two films from looking the same.
-- **Motion graphics that arrive and leave on purpose.** 17 components: titles, lower thirds, chapters, counters, route maps, globe arrivals, region highlights, map windows, photo cards and stacks, kinetic words timed to speech, type behind the subject, and 2.5D cut-out depth. Every title has an entrance, a hold and an exit chosen from the film's tone and checked for reading time.
-- **Photographs and footage as compositions.** These include editorial, then-and-now, scrapbook, polaroid and contact-sheet layouts with subject-safe crops. Video clips play inside photo frames, and Apple Vision finds the subject for a cut-out.
-- **Maps that inform.** Natural Earth data with six treatments (editorial, atlas, documentary, postcard, infographic, topographic). Routes are drawn as actual only when the path is known; otherwise they are marked symbolic.
-- **Joins chosen from evidence.** Measured camera motion, brightness, colour, sound and story decide between a cut and 20 other transitions; a cut wins unless something is clearly better. The chosen whip, zoom, wipe, dissolve, dip, photo-to-video or freeze is rendered, with its sound in sync.
-- **Sound with a reason.** Every designed cue is anchored to a picture event with its timing, gain, fades and frequency treatment. Location audio stays separate and editable. Picture, graphics, music beats and sound share one timeline, and cue placement is verified.
-- **Discovery that costs little.** `creative_recipes.py find` offers at most five techniques that the available media supports (from 43 recipes and 57 technique cards). An optional procedural web backend (your installed Chrome) renders deterministic typography and overlays.
-
-Each capability states its evidence: documented, implemented and tested, rendered and looked at, or verified in the Adobe application. See [Creative Lab](references/creative-lab/README.md), [Capabilities](docs/capabilities.md), [motion kit](references/motion-kit.md), [technique library](references/techniques/INDEX.md), [SPLICE 87 Studio](references/studio.md), [Film Vault](docs/film-vault.md) and [YouTube archive](docs/youtube-archive.md).
-
-## Production integrity
-
-The film is checked as a film, not only as a file:
-
-- **Native builds:** a host-memory gate, verified checkpoints, mandatory saves and targeted repair.
-- **Media:** a preflight before any import, and picture presence on the timeline and in the export.
-- **Story:** plan QA (cropped details, obstructed titles, reading time) and creative reviews bound to the exact export.
-- **Facts:** claims (dates, places, people) checked against the media's own evidence before assembly and delivery.
-- **Delivery:** the brief checked against what was found, whole-stream audio measurement, and retention that keeps the latest validated version plus one rollback.
-
-## Supported applications
-
-| | Status |
-|---|---|
-| Claude Code on macOS | Tested |
-| Codex | Skill discovery verified (`~/.agents/skills`); production use not yet tested |
-| Other Agent Skills clients | Supported by design, not tested |
-| Adobe Premiere Pro 26.3 via [prmcp](https://github.com/zahediamrei/prmcp) | Tested; required for timeline editing |
-| ffmpeg / ffprobe, Python 3.11+ | Required for analysis, audio and QA |
-| Swift (Xcode command-line tools) | Optional; motion graphics, Vision subject masks and OCR on macOS |
-| After Effects, Photoshop | Seven capabilities verified natively (kinetic type, type stagger, lower-third reveal, parallax depth, editorial covers, masked collage); others experimental |
-| Illustrator | Not supported yet |
-| Google Chrome + `playwright-core` | Optional procedural web backend; never downloads a browser |
-
-Without Premiere, SPLICE 87 still analyses material, plans the film, renders graphics and checks exports, and says plainly that it cannot edit a timeline. More: [Integrations](docs/integrations.md) · [Compatibility](docs/compatibility.md) · [Privacy](docs/privacy.md) · [Architecture](docs/architecture.md) · [Troubleshooting](docs/troubleshooting.md).
-
-## Privacy
-
-Scripts run locally and originals are read-only. Your agent is usually a cloud model, so anything it reads — a frame, a contact sheet — goes to its provider; viewing frames needs your consent per project. Your preferences live in `~/.splice87/`, never in this repository.
-
-## Licence
-
-MIT © 2026 Ricardo Lamadrid · A Lamadrid Labs project · [Brand assets](docs/branding/README.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
-
-Some style records adapt material from [Lemo-Opuscar](https://github.com/lemomo-ai/lemo-opuscar) by Lemomo (LemoLab), taken from its last all-MIT version; see [third-party notices](LICENSES/THIRD-PARTY.md). SPLICE 87 is independent and not affiliated with Adobe, Apple, Anthropic, OpenAI or LemoLab. Premiere Pro is a trademark of Adobe. The Premiere connector is [prmcp](https://github.com/zahediamrei/prmcp) (MIT), a separate project.
+[Architecture](docs/architecture.md) · [Production workflows](docs/workflows.md) · [Contributing](CONTRIBUTING.md) · [MIT licence](LICENSE)

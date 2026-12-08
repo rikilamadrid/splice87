@@ -7,14 +7,14 @@ This guide takes you from a fresh machine to a first editing session. Each step 
 | Need | For | Check |
 |---|---|---|
 | macOS (tested on Apple silicon) | Everything; Premiere and the Swift renderer are macOS-tested only | |
-| An Agent Skills client (tested: Claude Code) | Running the skill | `claude --version` |
+| Claude Code or Codex | Running the skill | Ask the agent which film skills it can see |
 | Python 3.11+ | All scripts (standard library only) | `python3 --version` |
 | ffmpeg and ffprobe | Analysis, audio, export QA | `ffmpeg -version` (`brew install ffmpeg`) |
-| Adobe Premiere Pro (tested 26.3) | Timeline editing | |
-| [prmcp](https://github.com/zahediamrei/prmcp) and Node.js | The Premiere connector | its README |
+| Adobe Premiere Pro (tested 26.3), [prmcp](https://github.com/zahediamrei/prmcp) and Node.js | Native Premiere route | `session.py connector --check` after setup |
+| FableCut and/or Kdenlive/MLT | Independent editing and rendering | `splice.py doctor` |
 | Swift / Xcode command-line tools (optional) | Motion-graphics renderer, frame OCR | `swift --version` |
 
-Without Premiere and prmcp, the skill still catalogues footage, analyses music, plans the edit and checks exports. It tells you plainly that it can't edit a timeline.
+Choose Premiere or the independent route. FableCut supplies editable timelines and proxy drafts, and Kdenlive/MLT renders original-media masters. Kdenlive/MLT can also stage a canonical plan directly. [Independent backend setup](../references/backends.md#independent-adapters-scriptsindependent_buildpy)
 
 ## 2. Install the skill
 
@@ -32,6 +32,7 @@ cd ~/src/splice87
 ```
 ~/.agents/skills/splice87     ->  your clone                      (Codex and other Agent Skills clients)
 ~/.claude/skills/splice87     ->  ~/.agents/skills/splice87       (Claude Code)
+~/.agents/skills/splice and ~/.claude/skills/splice  ->  compat/splice
 (optional) ~/.agents/skills/film-editor and ~/.claude/skills/film-editor  ->  compat/film-editor
 ```
 
@@ -75,7 +76,7 @@ changes. Details: [1.12.1 release notes](releases/1.12.1.md).
 
 From any folder, ask your agent "Which skills do you have for film editing?" or, in Claude Code, run `/splice87`. The agent should name `splice87`. If it doesn't, see [Troubleshooting](troubleshooting.md).
 
-## 3. Connect Premiere Pro
+## 3. Connect Premiere Pro (Premiere route)
 
 1. Install prmcp by following [its README](https://github.com/zahediamrei/prmcp). In Premiere, open **Window → Extensions → Premiere Connector**.
 2. Record where the server lives, once per machine. This writes `~/.splice87/connector.json`:
@@ -90,7 +91,7 @@ From any folder, ask your agent "Which skills do you have for film editing?" or,
 
 ## 4. Set up a film project
 
-A project root is a folder with your `.prproj` or a `CLAUDE.md` describing the film. Start from [`examples/project/CLAUDE.md`](../examples/project/CLAUDE.md): it states the deliverables, where the footage is, and the rules for this film.
+A project root is a folder with your `.prproj` or a `CLAUDE.md` describing the film. Start from the [sample project brief](../examples/project/CLAUDE.md), or open the agent in your intended working folder and ask it to start a new film. Run the following to install the project adapters for Premiere.
 
 ```sh
 python3 $S/session.py link --project "/path/to/My Film"
@@ -115,7 +116,7 @@ Say "resume", or describe what you want. On a first run the agent:
 
 1. reads `CLAUDE.md` and `editing/state.md` (created as the work goes on);
 2. checks the session register. The first time in an environment, it asks whether this account may be used for film work, and records your answer;
-3. runs the production startup (`session.py startup`: a live `get_status` with the panel connected and the intended project active, a check that every denied tool is refused, and the exclusive Premiere lease taken and verified; without `READY` it does no Premiere work), and checks free disk space;
+3. checks the selected backend and storage. For Premiere, `session.py startup` confirms the project and connector, tests the deny list and takes an exclusive lease. For independent editing, the backend dispatcher checks the declared local tools and takes the project lease for builds;
 4. tells you where things stand and suggests the next stage.
 
 A small first task that touches nothing in Premiere:
