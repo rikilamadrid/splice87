@@ -47,6 +47,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -332,7 +333,9 @@ def ev_build(ctx):
             return None, "the production changed after the build: build again", None
         result = jload(v.get("result") or "") if v.get("result") else None
         if not (result and result.get("status") == "render-validated" and result.get("ok")):
-            return None, "the build record is not render-validated", None
+            count, first = unverified_note(result)
+            return None, (f"the build record is {(result or {}).get('status') or 'missing'}, not render-validated"
+                          + (f": {count} boundary(ies) unverified against the source" if count else "")), None
         return f"{v['master']} (v{v['n']:02d}, {result.get('backend')}, render-validated)", None, v["sha256"]
     return None, NATIVE_BUILD, None                    # never inferred from an exported file: the hand-off does not run Premiere
 
@@ -650,6 +653,10 @@ class Run:
         self.root, self.key, self.phase_id, self.plan, self.existing = root, key, phase_id, plan, existing
 
 
+def build_name(ctx, n):
+    return f"{ctx.name}-v{n:02d}".replace(" ", "-")
+
+
 def ledger_output(root, key):
     """The real output a phase is recorded on in the session ledger (its criteria): the file the phase produces, which
     `session.py task done` refuses to close without (missing, empty, or older than the phase). Only the preflight, whose
@@ -667,7 +674,9 @@ def ledger_output(root, key):
     if key == "plan":
         return "editing/paper-edit.md"
     if key == "build":
-        return f"exports/{ctx.name} v{n:02d}.mp4"
+        if ctx.backend == "kdenlive-mlt":                         # its render is always <name>.mp4
+            return f"exports/{ctx.name} v{n:02d}.mp4"
+        return f".film-editor/independent/{build_name(ctx, n)}.json"   # FableCut may export .mp4, .mov or .m4v: the build's own record
     if key == "review":
         return "editing/review-record.json"
     if key == "revision":
@@ -1001,6 +1010,19 @@ def act_direction(ctx):
     return Act("done", "creative direction READY", info=info, **facts)
 
 
+def exact_rate(probe):
+    """The clip's frame rate as the exact fraction ffprobe reported (30000/1001, never 30), or None."""
+    from fractions import Fraction
+    for key in ("avg_frame_rate", "r_frame_rate"):
+        try:
+            f = Fraction(str(probe.get(key) or "0/1"))
+        except (ValueError, ZeroDivisionError):
+            continue
+        if f > 0:
+            return f
+    return None
+
+
 def clip_rows(ctx):
     """The video clips discovery found, from the catalogue: [{file, path, seconds, fps, size}] in discovery order."""
     base = ctx.root / ".film-editor" / "analysis"
@@ -1014,6 +1036,7 @@ def clip_rows(ctx):
         for clip in doc.get("clips", []):
             probe = clip.get("probe") or {}
             rows.append({"file": clip["file"], "seconds": float(probe.get("duration") or 0), "fps": probe.get("fps"),
+                         "rate": exact_rate(probe),
                          "size": probe.get("display_size") or probe.get("coded_size"), "has_audio": bool(probe.get("audio")),
                          "catalogue": c.parent, "folders": folder})
     return rows
@@ -1037,7 +1060,10 @@ def first_assembly(ctx, per_clip=8.0, cap=480.0):
     clips = [(r, p) for r, p in clips if p]
     if not clips:
         raise ValueError("discovery found no readable video clip")
-    fps = round(max((r["fps"] or 25 for r, _ in clips), key=lambda f: sum(1 for r, _ in clips if r["fps"] == f)))
+    from fractions import Fraction
+    rates = [r["rate"] or Fraction(25) for r, _ in clips]
+    rate = max(set(rates), key=lambda f: (rates.count(f), f))          # the most common exact rate, 29.97 stays 30000/1001
+    fps = float(rate)
     width, height = clips[0][0]["size"]
     media, items, frame, total = [], [], 0, 0.0
     for i, (r, p) in enumerate(clips, 1):
@@ -1050,10 +1076,10 @@ def first_assembly(ctx, per_clip=8.0, cap=480.0):
         mid = f"m{i}"
         media.append({"id": mid, "file": rel(ctx.root, p), "kind": "video", "sha256": sha_file(p)})
         items.append({"id": f"c{i}", "track": "V1", "media": mid, "start_frame": frame, "duration_frames": n,
-                      "in": 0, "out": round(n / fps, 6)})
+                      "in_frame": 0, "out_frame": n})                      # frames, not seconds: exact at 30000/1001
         frame += n
         total += n / fps
-    return {"name": ctx.name, "width": int(width), "height": int(height), "rate": {"numerator": int(fps), "denominator": 1},
+    return {"name": ctx.name, "width": int(width), "height": int(height), "rate": {"numerator": rate.numerator, "denominator": rate.denominator},
             "tracks": [{"id": "V1", "kind": "video"}, {"id": "V2", "kind": "video"}], "media": media, "clips": items}
 
 
@@ -1067,6 +1093,17 @@ def paper_edit_text(ctx, production):
         t0, t1 = c["start_frame"] / fps, (c["start_frame"] + c["duration_frames"]) / fps
         lines.append(f"{n}. {file}, {t0:.1f}-{t1:.1f} s: camera sound kept")
     return "\n".join(lines) + "\n"
+
+
+def plan_refusal_message(ctx, report):
+    """What `independent_build.py check` refused (backend capability, director requirements, source conform), with each
+    reason and the alternatives it offers, so the problem surfaces at plan time and not at the render."""
+    rows = []
+    for r in report.get("refused", [])[:4]:
+        alt = r.get("alternatives")
+        rows.append(f"{r['key']}: {r['reason']}" + (f" (alternatives: {'; '.join(map(str, alt))})" if alt else ""))
+    return (f"{ctx.backend} or the source conform refuses part of the production: " + " | ".join(rows)
+            + ". Change editing/production.json (never overwritten) or give a --conform-spec, then `splice.py run`")
 
 
 def act_plan(ctx):
@@ -1094,13 +1131,19 @@ def act_plan(ctx):
         return Act("agent", "write the paper edit (stage 6, references/workflow.md): editing/paper-edit.md",
                    made=made)
     if ctx.route == "independent":
-        import independent_build as ib
-        report = ib.negotiate(pm.read_json(prod), ctx.backend, "default", root)
-        if not report["ok"]:
-            return Act("agent", f"{ctx.backend} refuses part of the production: " + "; ".join(
-                f"{r['key']}: {r['reason']}" for r in report["refused"][:3]) + ". Change it, then `splice.py run`")
+        cargs = ["check", "--production", prod, "--sources", root, "--project", root, "--backend", ctx.backend, "--json"]
+        if ctx.state.get("conform_spec"):
+            cargs += ["--conform-spec", ctx.state["conform_spec"]]
+        code, o, e = run_tool(root, "independent_build.py", *cargs)
+        try:
+            report = json.loads(o)
+        except ValueError:
+            return Act("agent", f"independent_build.py check could not judge the production (exit {code}): {tail(o + e)}")
+        if not report.get("ok"):
+            return Act("agent", plan_refusal_message(ctx, report))
         facts = dict(production_sha256=sha_file(prod), paper_edit_sha256=sha_file(pe),
-                     evidence=f"paper edit and a production {ctx.backend} accepts ({report['native']} native elements)")
+                     evidence=f"paper edit and a production {ctx.backend} accepts ({report['native']} native elements; source conform: "
+                             f"{(report.get('conform') or {}).get('needs_conform', 0)} clip(s) conformed)")
         jsave(evidence_path(root, "plan"), dict(facts, key="plan", at=now()))   # the record the phase is read back from
         return Act("done", "plan ready", made=made, **facts)
     return Act("done", "plan ready", made=made)
@@ -1109,6 +1152,22 @@ def act_plan(ctx):
 def destination_of(ctx):
     text = " ".join(str(sp().effective(ctx.doc, "platforms")[0]).casefold().split())
     return "youtube" if "youtube" in text else "reel" if ("instagram" in text or "reel" in text) else "none"
+
+
+def unverified_note(result):
+    """(count, first few 'clip: what') of the picture and sound boundaries the export readback could not prove against the
+    source, from a build result; (0, []) when there are none."""
+    check = ((result or {}).get("render") or {}).get("conform_check") or {}
+    rows = check.get("unverified") or []
+    return int(check.get("unverified_count") or len(rows)), [f"{r.get('clip')}: {r.get('what')}" for r in rows[:4]]
+
+
+def unverified_message(result, name):
+    count, first = unverified_note(result)
+    return (f"{name} rendered, but independent_build.py reports it as synthetic-tested, not a render-validated master: "
+            f"{count} boundary(ies) could not be proved against the source" + (f" ({'; '.join(first)})" if first else "")
+            + ". Nothing downstream may treat it as a master. Look at those boundaries; `--conform-spec FILE` (splice.py run "
+              "--conform-spec) confirms shots, intentional cross-shot excerpts and between-pictures choices; then `splice.py run`")
 
 
 def act_build(ctx):
@@ -1131,17 +1190,20 @@ def act_build(ctx):
     update_state(root, lambda d: d.update(building={"started_at": now(), "production_sha256": sha_file(prod),
                                                    "known_folders": sorted(before)}))
     n = len(ctx.state.get("versions", [])) + 1
-    name = f"{ctx.name}-v{n:02d}".replace(" ", "-")
-    earlier = sum(1 for f in before if f.startswith(name + "-"))     # an interrupted or failed try keeps its folder: the retry gets its own
-    if earlier:
-        name = f"{name}-try{earlier + 1}"
+    name = build_name(ctx, n)
+    while (artifacts / f"{name}-{time.strftime('%Y%m%dT%H%M%S')}").exists():   # an earlier try keeps its folder (named to the
+        time.sleep(0.25)                                                      # second): a retry in that second waits for the next
     args = ["build", "--production", prod, "--sources", root, "--project", root, "--artifacts", artifacts, "--backend",
             ctx.backend, "--name", name, "--render"]
     if ctx.backend == "kdenlive-mlt":
         args += ["--master", "--destination", destination_of(ctx)]
+    if ctx.state.get("conform_spec"):
+        args += ["--conform-spec", ctx.state["conform_spec"]]
     code, o, e = run_tool(root, "independent_build.py", *args, timeout=3600)
     update_state(root, lambda d: d.update(building=None))
     pointer = jload(root / ".film-editor" / "independent" / f"{name}.json")
+    if code == 0 and pointer and pointer.get("status") == "synthetic-tested":
+        return Act("blocked", unverified_message(jload(pointer.get("result") or "", {}), name))
     if code not in (0,) or not pointer or pointer.get("status") != "render-validated":
         return Act("blocked", f"independent_build.py did not deliver a render-validated build (exit {code}): {tail(o + e)}")
     result_path = Path(pointer["result"])
@@ -1228,7 +1290,7 @@ def act_export_qa(ctx):
     if prod:
         rate = prod["rate"]["numerator"] / prod["rate"]["denominator"]
         frames = max(c["start_frame"] + c["duration_frames"] for c in prod["clips"])
-        args += ["--width", prod["width"], "--height", prod["height"], "--fps", f"{rate:g}",
+        args += ["--width", prod["width"], "--height", prod["height"], "--fps", f"{rate:.6f}",
                  "--duration", f"{frames / rate:.3f}"]
     code, o, e = run_tool(root, "verify_export.py", *args)
     q = qa_path(ctx, p)
@@ -1504,6 +1566,13 @@ def _run(root, opts=None, dry_run=False, max_phases=None):
             return dict(steps=steps, stopped="blocked", message=msg, next=msg, phases=public(snap))
         if getattr(opts, "archive_to", None):
             update_state(root, lambda d: d.update(archive_to=str(Path(opts.archive_to).expanduser().resolve())))
+        spec = getattr(opts, "conform_spec", None)
+        if spec:
+            spec_path = Path(spec).expanduser().resolve()
+            if not spec_path.is_file():
+                msg = f"--conform-spec {spec}: no such file"
+                return dict(steps=steps, stopped="blocked", message=msg, next=msg, phases=[])
+            update_state(root, lambda d: d.update(conform_spec=str(spec_path)))
         keep = context(root, doc, opts).mode
         update_state(root, lambda d: d.update(strictest_mode=keep))                 # the strictest mode this production ran under
     ran = 0

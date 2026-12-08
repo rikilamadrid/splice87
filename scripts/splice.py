@@ -16,7 +16,8 @@ web_render.py and creative_styles.py, which it calls read-only. See references/s
   splice.py status [--project ROOT] [--json]     production, phase, done work, exports, open decisions, blockers,
                                                  resources and ONE next action
   splice.py resume [--project ROOT] [--json]     what is skipped because it is done, and the next step
-  splice.py run [--backend fablecut|kdenlive-mlt] [--style ID] [--archive-to DIR] [--dry-run] [--max-phases N] [--project ROOT]
+  splice.py run [--backend fablecut|kdenlive-mlt] [--style ID] [--archive-to DIR] [--conform-spec FILE] [--dry-run]
+                [--max-phases N] [--project ROOT]
                                                  the hand-off: the brief drives preflight, discovery, creative direction, plan,
                                                  build, review, revision, export QA, delivery and archive (handoff.py); stops
                                                  at the mode's approval points, a person's step or a blocker
@@ -1481,6 +1482,8 @@ def main(argv=None):
     r.add_argument("--archive-to", help="a local folder, outside the production, for the final-products archive")
     r.add_argument("--dry-run", action="store_true", help="say what runs next and write nothing")
     r.add_argument("--max-phases", type=int, help="run at most this many phases")
+    r.add_argument("--conform-spec", help="independent_build.py --conform-spec FILE: confirmed shots, intentional cross-shot "
+                                          "excerpts and between-pictures choices for the source conform (kept for the plan check and the build)")
     ap_ = sub.add_parser("approve")
     ap_.add_argument("point", help="one of: " + ", ".join(handoff.POINT_IDS))
     ap_.add_argument("--by", required=True, help="who approved (the director)")
