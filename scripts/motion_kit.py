@@ -3049,6 +3049,10 @@ def c_route_map(k, ct, freeze_at=None):
             k.warnings.append(f"duration_s {ct['duration_s']} is shorter than the reveal needs ({T['end']:.1f} s); the reveal order is kept")
     map_base(k, view, scale, sl, sa, T["base"])
     ink = k.pal["ink"] if not k.light_ground else k.pal["ink"]
+    dy = ct.get("region_label_dy", 0)
+    if isinstance(dy, bool) or not isinstance(dy, (int, float)) or not math.isfinite(dy) or not -0.3 <= dy <= 0.3:
+        raise KitError(f"region_label_dy must be a number from -0.3 to 0.3 (a fraction of the frame height; positive moves the name down), not {dy!r}")
+    dy = float(dy)
     labels_t = T["labels"]
     li = 0
     for names, color, delay in ((hi, k.c("subject"), 0.0), (counter, k.c("counter"), clamp(k.mo.get("arrival_gap_s", 2.0), 1.5, 3.0))):
@@ -3060,11 +3064,18 @@ def c_route_map(k, ct, freeze_at=None):
             rec = geodata.country(n, scale)
             aw = text_metrics([{"text": lab["text"], "font": lab.get("font") or k.font("label"), "size": lab["size"], "tracking": 14}])[0]["width"] + 20
             lab["at"] = list(area_label_at(k, view, rec, aw, taken, zoom_max, route_xy))
-            dy = float(ct.get("region_label_dy") or 0)
             if dy:                       # slide the region name down the frame (fraction of the frame height) to leave room around a marker
                 pr_ = Proj(view, k.W, k.H)
                 x_, y_ = pr_.pt(lab["at"][0], lab["at"][1])
                 lab["at"] = [round(v, 5) for v in pr_.inv(x_, y_ + dy)]
+                own = taken.pop()                                        # area_label_at claimed the unmoved spot: claim the moved one instead
+                box = (x_ * k.wu - aw / 2, (y_ + dy) * k.hu - own[3] / 2, aw, own[3])
+                if box[0] < 0 or box[1] < 0 or box[0] + box[2] > k.wu or box[1] + box[3] > k.hu:
+                    k.warnings.append(f"region_label_dy {dy:g}: the name of {n} now leaves the frame; use a smaller value")
+                hit = [t for t in taken if min(box[0] + box[2], t[0] + t[2]) > max(box[0], t[0]) and min(box[1] + box[3], t[1] + t[3]) > max(box[1], t[1])]
+                if hit:
+                    k.warnings.append(f"region_label_dy {dy:g}: the name of {n} now lands on {len(hit)} other label or marker box(es); try another value")
+                taken.append(box)
             al.append(lab)
             li += 1
         region_layer(k, view, scale, names, color, T["hi"] + delay, 1.6, al, base="highlight" if color == k.c("subject") else "counter", quiet=color != k.c("subject"))
@@ -4084,7 +4095,8 @@ COMPONENTS = {
     "route_map": {"fn": c_route_map, "opaque": True, "job": "show a journey or a connection between places", "schema": {
         "places": "[{name, lon?, lat?, label?, sub?, kind?: subject|counter, country?}] coordinates from the content or Natural Earth, never invented",
         "route_kind?": "symbolic (default, dashed) | actual (needs route)", "route_style?": "dashed | solid | solid-glow | beads | double (the family's default; a symbolic route is never solid)", "route?": "[[lon, lat], ...]", "highlight?": "[country names]",
-        "counter?": "[country names in the counter-party colour]", "title?": "small heading", "duration_s?": "total length", "hold_s?": "3"}},
+        "counter?": "[country names in the counter-party colour]", "title?": "small heading", "duration_s?": "total length", "hold_s?": "3",
+        "region_label_dy?": "0: slide a highlighted region's name by a fraction of the frame height, -0.3..0.3 (positive down, negative up); warns if the name leaves the frame or lands on another label or marker"}},
     "globe_zoom": {"fn": c_globe_zoom, "opaque": True, "job": "arrive at a place from space", "schema": {
         "to": "place name (Natural Earth) or {name, lon, lat}", "from?": "[lon, lat, zoom]",
         "region_span_deg?": "24: degrees visible across the frame's long side when the zoom ends (7 = a city and its surroundings; relief softens below about 15)", "highlight?": "[names]; an explicit [] means no country fill and no border emphasis", "country?": "to disambiguate", "hold_s?": "3"}},

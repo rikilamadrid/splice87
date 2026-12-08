@@ -357,6 +357,32 @@ class HandoffCalm(unittest.TestCase):
         self.assertEqual(at0[0][0], at1[0][0] if abs(at0[0][0] - at1[0][0]) < 1e-3 else at0[0][0], "longitude is unchanged")
         self.assertLess(at1[0][1], at0[0][1], "the region name moved south (down the frame)")
 
+    def test_region_label_dy_is_a_bounded_number_and_warns_when_the_name_leaves_the_frame(self):
+        def run(tag, dy):
+            style = mk.make_style("clean-editorial", 0, "f")
+            st = WORK["tmp"] / f"{tag}.style.json"
+            st.write_text(json.dumps(style))
+            places = [{"name": "Limaria", "sub": "65.0 N"}, {"name": "Cuzco-U", "lon": -72.0, "lat": -13.5, "sub": "13.5 S"}]
+            c = WORK["tmp"] / f"{tag}.json"
+            c.write_text(json.dumps({"map": {"places": places, "route_kind": "symbolic", "highlight": ["Andoria"], "region_label_dy": dy},
+                                     "handoff": {"anchor": "Cuzco-U", "grow_s": 1.2}, "open_at_s": 14.0}))
+            out = WORK["tmp"] / tag
+            mk.render_component("map_window", st, c, out, size=(320, 180), do_preview=False, spec_only=True)
+            man = json.loads((out / "manifest.json").read_text())
+            spec = json.loads((out / "spec.json").read_text())
+            return [w for w in man.get("warnings") or [] if w.startswith("region_label_dy")], [al["at"] for L in spec["layers"] for al in L.get("areaLabels") or []]
+        for i, bad in enumerate((5.0, -0.31, "abc", True, [0.1], float("nan"))):
+            with self.assertRaises(mk.KitError, msg=repr(bad)) as e:
+                run(f"dybad{i}", bad)
+            self.assertIn("region_label_dy", str(e.exception))
+        self.assertIn("region_label_dy?", mk.COMPONENTS["route_map"]["schema"])
+        w0, at0 = run("dy0", 0)
+        self.assertEqual(w0, [])
+        w_up, at_up = run("dyup", -0.1)
+        self.assertGreater(at_up[0][1], at0[0][1], "a negative value moves the name up the frame (north)")
+        edge = [run(f"dyedge{i}", v) for i, v in enumerate((0.3, -0.3))]
+        self.assertTrue(any("leaves the frame" in w for ws, _ in edge for w in ws), "the largest values push this name past an edge, and the kit says so")
+
     def test_the_iris_follows_the_slide_so_it_stays_on_the_marker_for_the_whole_growth(self):
         w = self.manifest["window"]
         ax, ay = w["anchor"]["frame"][0] * 320, w["anchor"]["frame"][1] * 180
