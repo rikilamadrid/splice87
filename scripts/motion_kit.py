@@ -2792,6 +2792,8 @@ def label_style(k):
     if m.get("label_scale"):                             # the treatment option: names and their sub-lines, any orientation
         ls["size"] *= float(m["label_scale"])
         ls["sub_size"] *= float(m["label_scale"])
+    if m.get("sub_scale"):                               # the treatment option: only the sub-lines (coordinates, dates), against the names
+        ls["sub_size"] *= float(m["sub_scale"])
     if k.vertical and m.get("vertical"):                 # 9:16 is composed on its own: bigger names, stacked sides first
         ls["vscale"] = float(m["vertical"].get("label_scale", 1.08))
         ls["sides"] = list(m["vertical"].get("sides") or [])
@@ -3056,8 +3058,13 @@ def c_route_map(k, ct, freeze_at=None):
         for n in names:
             lab = area_label(k, scale, n, labels_t + 0.5 * li, color="ink", size=34)
             rec = geodata.country(n, scale)
-            aw = text_metrics([{"text": lab["text"], "font": k.font("label"), "size": 34, "tracking": 14}])[0]["width"] + 20
+            aw = text_metrics([{"text": lab["text"], "font": lab.get("font") or k.font("label"), "size": lab["size"], "tracking": 14}])[0]["width"] + 20
             lab["at"] = list(area_label_at(k, view, rec, aw, taken, zoom_max, route_xy))
+            dy = float(ct.get("region_label_dy") or 0)
+            if dy:                       # slide the region name down the frame (fraction of the frame height) to leave room around a marker
+                pr_ = Proj(view, k.W, k.H)
+                x_, y_ = pr_.pt(lab["at"][0], lab["at"][1])
+                lab["at"] = [round(v, 5) for v in pr_.inv(x_, y_ + dy)]
             al.append(lab)
             li += 1
         region_layer(k, view, scale, names, color, T["hi"] + delay, 1.6, al, base="highlight" if color == k.c("subject") else "counter", quiet=color != k.c("subject"))

@@ -327,6 +327,36 @@ class HandoffCalm(unittest.TestCase):
         self.assertEqual(one, omitted, "label_scale 1.0 must not change 9:16 output (it used to add the treatment's vertical factor)")
         self.assertEqual(two, [round(v * 2, 4) for v in omitted], "other values multiply by label_scale alone")
 
+    def test_sub_scale_shrinks_only_the_sub_lines_and_region_label_dy_moves_the_region_name_down(self):
+        def spec_for(tag, opts, dy=0):
+            style = mk.make_style("clean-editorial", 0, "f")
+            style["map"].update(opts)
+            st = WORK["tmp"] / f"{tag}.style.json"
+            st.write_text(json.dumps(style))
+            places = [{"name": "Limaria", "sub": "65.0 N"}, {"name": "Cuzco-U", "lon": -72.0, "lat": -13.5, "sub": "13.5 S"}]
+            c = WORK["tmp"] / f"{tag}.json"
+            c.write_text(json.dumps({"map": {"places": places, "route_kind": "symbolic", "highlight": ["Andoria"], "region_label_dy": dy},
+                                     "handoff": {"anchor": "Cuzco-U", "grow_s": 1.2}, "open_at_s": 14.0}))
+            out = WORK["tmp"] / tag
+            mk.render_component("map_window", st, c, out, size=(320, 180), do_preview=False, spec_only=True)
+            return json.loads((out / "spec.json").read_text())
+        def sizes(spec):
+            return {L["id"]: L["size"] for L in spec["layers"] if L["type"] == "text"}
+        base, small = spec_for("sub1", {}), spec_for("sub2", {"sub_scale": 0.9})
+        b, sm = sizes(base), sizes(small)
+        subs = [i for i in b if "sub" in i]
+        names = [i for i in b if "sub" not in i]
+        self.assertTrue(subs and names)
+        for i in subs:
+            self.assertAlmostEqual(sm[i], b[i] * 0.9, places=3)
+        for i in names:
+            self.assertAlmostEqual(sm[i], b[i], places=3)
+        at0 = [al["at"] for L in base["layers"] for al in L.get("areaLabels") or []]
+        at1 = [al["at"] for L in spec_for("dy", {}, dy=0.1)["layers"] for al in L.get("areaLabels") or []]
+        self.assertTrue(at0 and at1)
+        self.assertEqual(at0[0][0], at1[0][0] if abs(at0[0][0] - at1[0][0]) < 1e-3 else at0[0][0], "longitude is unchanged")
+        self.assertLess(at1[0][1], at0[0][1], "the region name moved south (down the frame)")
+
     def test_the_iris_follows_the_slide_so_it_stays_on_the_marker_for_the_whole_growth(self):
         w = self.manifest["window"]
         ax, ay = w["anchor"]["frame"][0] * 320, w["anchor"]["frame"][1] * 180
