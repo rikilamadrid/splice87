@@ -88,7 +88,17 @@ The brief check runs before Build in every mode. It reads the default edit in `e
 
 Choose `premiere-native` on `splice.py run`. At Build, the guided run prints the commands for the authorized native operator. These name the project `<production folder name>.prproj` at the production root, the planned sequence `<production folder name> vNN`, the report `.film-editor/handoff/native/vNN.build.json`, and the export `exports/<production folder name> vNN.mp4`. The operator acquires the project and Premiere leases, runs the builder with the printed plan digest and the director’s permission to save, then runs `native_finish.py` with the printed report and the approved loudness target. The guided builder reads `editing/plan.json` directly and uses its frame rate and items. Package-driven builds and alternate project filenames require the operator’s separate native workflow.
 
-After the operator hands back the project lease, `splice.py run` checks the live plan, both reports, the saved Premiere project, the sequence ID and timeline readback, and the exact finished export. It then opens the existing independent creative review, director decision, technical export QA, definitive delivery and archive phases. Delivery names the exact `.prproj` and finished master. Guided retention is report-only. Preserve stale or interrupted editions and follow the reported recovery step. Live acceptance of this route still requires a director-authorized disposable Premiere production.
+After `native_finish.py` succeeds, the same operator runs `splice.py run` while Premiere is still open and both leases are held. The guided run checks the live plan, both reports, the saved Premiere project, the sequence ID and timeline readback, and the exact finished export. Once Build accepts the edition, it opens independent review.
+
+If the operator chooses to quit Premiere, use `native_sequence.project` and `saved_project_sha256` from the exact export's `<export>.qa.json` finish report. The quit verifies that the exact project is the only one open and rechecks its bytes after Premiere exits. Keep both leases through that check, then release them and confirm Build remains complete offline.
+
+```sh
+python3 scripts/app_lifecycle.py quit --project "$root" --saved-project "$saved_project" --saved-sha256 "$saved_sha256"
+python3 scripts/session.py release --project "$root"
+python3 scripts/splice.py status --project "$root"
+```
+
+A disposable Premiere fixture verified native Build, adoption while open and retained adoption after this quit. Independent review, the director's revision decision, guided technical export QA, definitive delivery and final approval still lead to archive. Delivery names the exact `.prproj` and finished master. Guided retention is report-only. Preserve stale or interrupted editions and follow the reported recovery step.
 
 The independent hand-off stages each export QA run separately. Delivery opens after the verifier completes with a passing record bound to the current master's SHA-256. A verifier that stops before writing a report leaves any earlier report and its original digest intact.
 

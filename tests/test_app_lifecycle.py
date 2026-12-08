@@ -10,8 +10,9 @@ Regressions encoded here:
 - 2026-12-02: a Cmd-Q keystroke reached the frontmost app (not Premiere) after `activate` timed out. The module must
   never send keystrokes or signals to applications.
 """
-import json, os, re, shutil, sys, tempfile, unittest
+import hashlib, json, os, re, shutil, sys, tempfile, unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -153,6 +154,95 @@ class Lifecycle(unittest.TestCase):
         self.assertEqual(r["action"], "quit")
         self.assertEqual([t for t, _ in c.calls], ["save_project", "quit_app"])
         self.assertEqual(c.calls[1][1]["allowedPaths"], [self.target], "allow-list carries Premiere's reported paths")
+
+    def saved_quit_fixture(self):
+        project = Path(self.target)
+        project.write_bytes(b"fresh native save")
+        al.record_own(self.root, self.target)
+        state = {"up": True}
+        connector = FakeConn(open_paths=[self.target], active=self.target, on_quit=lambda: state.update(up=False))
+        arguments = {
+            "saved_project": project,
+            "saved_sha256": hashlib.sha256(project.read_bytes()).hexdigest(),
+            "is_running": lambda: state["up"],
+        }
+        return project, connector, arguments
+
+    def test_verified_quit_preserves_the_saved_bytes_and_native_guard(self):
+        project, connector, arguments = self.saved_quit_fixture()
+        with NoBoundary(), patch.object(al, "require_saved_quit_leases") as require:
+            result = al.quit_premiere(self.root, connector, REC, **arguments)
+        self.assertEqual(require.call_count, 2)
+        self.assertEqual(connector.calls, [("quit_app", {"allowedPaths": [self.target]})])
+        self.assertEqual(result["saved_sha256"], arguments["saved_sha256"])
+        self.assertEqual(project.read_bytes(), b"fresh native save")
+
+    def test_verified_quit_refuses_without_existing_lease(self):
+        import session
+
+        _, connector, arguments = self.saved_quit_fixture()
+        with NoBoundary(), patch.object(session, "lease_state", return_value=("free", None)):
+            with self.assertRaisesRegex(al.Refused, "existing project lease"):
+                al.quit_premiere(self.root, connector, REC, **arguments)
+        self.assertEqual(connector.calls, [])
+
+    def test_verified_quit_refuses_when_lease_is_lost_before_quit(self):
+        _, connector, arguments = self.saved_quit_fixture()
+        with NoBoundary(), patch.object(al, "require_saved_quit_leases",
+                                        side_effect=[None, al.Refused("lease lost")]):
+            with self.assertRaisesRegex(al.Refused, "lease lost"):
+                al.quit_premiere(self.root, connector, REC, **arguments)
+        self.assertEqual(connector.calls, [])
+
+    def test_verified_quit_refuses_a_save_changed_during_the_lease_recheck(self):
+        project, connector, arguments = self.saved_quit_fixture()
+        lease_checks = []
+
+        def verify_lease(root):
+            lease_checks.append(root)
+            if len(lease_checks) == 2:
+                project.write_bytes(b"later different save")
+
+        with NoBoundary(), patch.object(al, "require_saved_quit_leases", side_effect=verify_lease):
+            with self.assertRaisesRegex(al.Refused, "verified save changed before quit"):
+                al.quit_premiere(self.root, connector, REC, **arguments)
+        self.assertEqual(connector.calls, [])
+
+    def test_verified_quit_refuses_stale_hash_and_other_active_project(self):
+        project, connector, arguments = self.saved_quit_fixture()
+        project.write_bytes(b"later different save")
+        with NoBoundary(), patch.object(al, "require_saved_quit_leases"):
+            with self.assertRaisesRegex(al.Refused, "SHA-256 does not match"):
+                al.quit_premiere(self.root, connector, REC, **arguments)
+            connector.active = str(self.root / "Unknown.prproj")
+            with self.assertRaisesRegex(al.Refused, "one active open Premiere project"):
+                al.quit_premiere(self.root, connector, REC, **arguments)
+        self.assertEqual(connector.calls, [])
+
+    def test_verified_quit_refuses_multiple_owned_projects(self):
+        _, connector, arguments = self.saved_quit_fixture()
+        other = self.root / "Other.prproj"
+        other.write_text("another project")
+        al.record_own(self.root, other)
+        connector.open.append(str(other))
+        with NoBoundary(), patch.object(al, "require_saved_quit_leases"):
+            with self.assertRaisesRegex(al.Refused, "one active open Premiere project"):
+                al.quit_premiere(self.root, connector, REC, **arguments)
+        self.assertEqual(connector.calls, [])
+
+    def test_verified_quit_reports_unexpected_native_resave(self):
+        project, connector, arguments = self.saved_quit_fixture()
+        exit_app = connector.on_quit
+
+        def resave_and_exit():
+            project.write_bytes(b"unexpected native write")
+            exit_app()
+
+        connector.on_quit = resave_and_exit
+        with NoBoundary(), patch.object(al, "require_saved_quit_leases"):
+            with self.assertRaisesRegex(al.Refused, "Premiere quit, but saved-project verification failed"):
+                al.quit_premiere(self.root, connector, REC, **arguments)
+        self.assertEqual(connector.calls, [("quit_app", {"allowedPaths": [self.target]})])
 
     def test_quit_app_refusal_is_never_swallowed(self):
         Path(self.target).write_text("x")
