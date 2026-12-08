@@ -32,6 +32,10 @@ They share the index (`cache/photos/index.json` in the data folder): an index bu
 
 macOS permissions: the PhotoKit helper needs **Photos** access for the app that runs the agent (Terminal, iTerm, the harness's host app). It never asks: `photos_verify.py status` reads the permission, and without it `discover` and `fetch` stop with "no Photos access". osxphotos reads the library database, which needs **Full Disk Access**. These are security settings: explain why, and let the director grant them in System Settings > Privacy & Security. Never change them yourself. If the osxphotos enrichment fails, discovery continues from the index alone and says so.
 
+### Compare Photos authorization in the actual execution context
+
+If a previously working local integration reports denied, record which compiled helper is in use. When the host offers an approval path for read-only execution outside its command sandbox, compare the status of the same helper there before requesting any macOS permission change. A successful comparison isolates the execution context. Reuse that approved route for narrowly scoped discovery and export. Verify recovery with one selected original exported to the production, measured against Photos' recorded size and a recorded SHA-256 for the local copy. An existing copy can corroborate identity by checksum. The status check alone establishes authorization.
+
 ## Workspace
 
 ```

@@ -268,3 +268,17 @@ yet.
 ## Known limits
 
 No rotated maps (north is always up); map pitch is the tilt-shift and haze only, not a perspective tilt, so labels stay registered. `rounded` and `torn` photo frames are drawn as prints. Label placement estimates text width, so crowded places can still touch the route line: read the preview, and move or shorten a label in the content (`label`, `side`). A counter is many layers (one per displayed value). Fonts are macOS system fonts; a missing font falls back and is reported in the manifest warnings.
+
+## National parks passport
+
+Use the passport when an editorial sequence marks a documented park visit. Put the real entrance sign on screen long enough to read when the archive has it. Land the stamp in available picture space or follow the sign with a short stamp card.
+
+Copy the fictional example at [assets/templates/passport-stamp.json](../assets/templates/passport-stamp.json) into the production graphics folder. Set the official designation at the time of the visit, the park name, and the most precise verified visit date. Use a null date when evidence supports the place alone. Record park and date evidence in the private production. National parks, monuments, recreation areas and tribal parks have distinct designations.
+
+Replace the example landform with a silhouette drawn from the actual feature, with top-left-origin x/y points on a 552 by 320 design surface. The illustrative area is approximately x 62–490 and y 112–217. Keep several visually legible strokes. Adjust ink and paper to the film palette.
+
+Run the macOS Alpha PNG renderer from the skill folder:
+
+    swift scripts/passport_stamp.swift /path/to/production/park.json /path/to/production/park.png
+
+Keep the JSON with the production. Animate the PNG with an image layer in the motion renderer or as an editable Premiere or After Effects layer. Verify the sign and stamp remain individually legible through the reveal and check the smallest intended delivery. When extending the reusable template, use fictional examples and keep personal dates, routes and footage in the private production.

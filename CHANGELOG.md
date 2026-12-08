@@ -8,6 +8,11 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 
 ## Unreleased
 
+### Added
+
+- Documentary checkpoints check selected footage windows and record blockers across four discovery channels. The same command can assemble a private, versioned HTML board with the proof and playable source excerpts.
+- A reusable illustrated visit stamp ships with a fictional template and a macOS alpha PNG renderer.
+
 ### Changed
 
 - **Exit-code change:** `build_receipt.py run` now exits 69 (sysexits `EX_UNAVAILABLE`) when its gate fails closed with `sweep_unavailable` (the process list cannot be read on two consecutive polls, for example in a sandbox that refuses `ps`). It exited 127 for this, the same code as a command that cannot start. 75 (gate timeout) and 127 (command cannot start) are unchanged; the gate record's `outcome` and `reason` are unchanged. Nothing in the skill's scripts or tests read 127 for this case; wrappers outside the repository that treated 127 as "gate refused" must also accept 69.
