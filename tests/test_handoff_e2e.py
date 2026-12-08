@@ -148,7 +148,14 @@ class Session:
         self._shut()
 
 
+def process_identity_works():
+    """The ledger and the leases need real process identity (`ps`); a sandbox that refuses it cannot run this story."""
+    import session
+    return session.proc(os.getpid()) is not None
+
+
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "ffmpeg and ffprobe are needed")
+@unittest.skipUnless(process_identity_works(), "needs real process identity (ps is refused here): run it unsandboxed")
 class Lifecycle(unittest.TestCase):
     maxDiff = None
     melt, melt_env = STANDIN, {}                     # the stand-in: synthetic picture and tone, MLT is not rendered
@@ -520,6 +527,7 @@ class Lifecycle(unittest.TestCase):
         (ex / "delivery.json").write_text(json.dumps(pkg, indent=1))
 
 
+@unittest.skipUnless(process_identity_works(), "needs real process identity (ps is refused here): run it unsandboxed")
 @unittest.skipUnless(REAL_MELT and os.access(REAL_MELT or "", os.X_OK) and shutil.which("ffmpeg"),
                      "opt-in: set SPLICE87_E2E_REAL_MELT=/path/to/melt (Kdenlive's bundled melt) to render with real MLT")
 class LifecycleWithRealMelt(Lifecycle):
