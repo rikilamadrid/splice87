@@ -18,6 +18,7 @@ All notable changes to SPLICE87 (formerly Film Editor), by Lamadrid Labs. The fo
 ### Fixed
 
 - Premiere final readback keeps strict digest verification for sources that declare a digest. In noncanonical plans, path-only inputs can be verified against their exact online path in the same build.
+- File retention refuses to hold or purge when known independent edit projects have an unverified dependency inventory, including alongside a Premiere project.
 
 ## 1.26.0 — 2026-12-08
 
