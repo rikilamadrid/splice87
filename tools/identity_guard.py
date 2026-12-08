@@ -42,18 +42,19 @@ def allowed(email):
     return e in ALLOWED or e.endswith(ALLOWED_SUFFIX)
 
 
-def bad_roles(sha, author, committer, exceptions=None):
+def bad_roles(sha, author, committer, exceptions=None, *, owner_only=False):
     """Roles of one commit whose address is not allowed, minus an exact published exception for that sha."""
     exempt = (PUBLISHED_EXCEPTIONS if exceptions is None else exceptions).get(sha.strip().lower(), ())
+    approved = (lambda email: email.strip().lower() == OWNER_NOREPLY) if owner_only else allowed
     return [f"{role} {e}" for role, e in (("author", author), ("committer", committer))
-            if not allowed(e) and role not in exempt]
+            if not approved(e) and role not in exempt]
 
 
-def violations(*revs, repo=None, exceptions=None):
+def violations(*revs, repo=None, exceptions=None, owner_only=False):
     out = []
     for line in git("log", "--format=%H%x09%ae%x09%ce", *revs, repo=repo).splitlines():
         sha, author, committer = line.split("\t")
-        bad = bad_roles(sha, author, committer, exceptions)
+        bad = bad_roles(sha, author, committer, exceptions, owner_only=owner_only)
         if bad:
             roles = ", ".join(item.split(maxsplit=1)[0] for item in bad)
             out.append(f"{sha[:10]}: unapproved {roles} identity")
@@ -78,7 +79,7 @@ def main(argv):
         for e in git("log", "--format=%ae%n%ce", *ref).split():
             counts[e] = counts.get(e, 0) + 1
         for e, n in sorted(counts.items(), key=lambda x: -x[1]):
-            print(f"{n:6d}  {'ok  ' if allowed(e) else 'EXPOSED'}  {e}")
+            print(f"{n:6d}  ok  {e}" if allowed(e) else f"{n:6d}  unapproved identity [redacted]")
         return 0
     if argv and argv[0] == "--pre-push":
         bad = []

@@ -82,7 +82,7 @@ def check_runs_ok(runs):
 def check_identities(repo, commit_range, *, historical=False):
     import identity_guard
     exceptions = identity_guard.PUBLISHED_EXCEPTIONS if historical else {}
-    bad = identity_guard.violations(commit_range, repo=repo, exceptions=exceptions)
+    bad = identity_guard.violations(commit_range, repo=repo, exceptions=exceptions, owner_only=not historical)
     if bad:
         raise Gate("unapproved commit identities: " + "; ".join(bad[:5]))
 

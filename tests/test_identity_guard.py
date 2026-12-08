@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """tools/identity_guard.py: only the owner's GitHub noreply (and GitHub bot/merge addresses) may be published."""
-import os, shutil, subprocess, sys, tempfile, unittest
+import contextlib, io, os, shutil, subprocess, sys, tempfile, unittest
 from pathlib import Path
+from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
 import identity_guard as ig  # noqa: E402
 
@@ -58,6 +59,21 @@ class Guard(unittest.TestCase):
         self.assertNotIn(self.BAD, only_author[0])
         self.assertNotIn("author", only_author[0].split(": ", 1)[1].replace("committer", ""))
         self.assertEqual(ig.violations("HEAD", repo=d, exceptions={sha: ("author", "committer")}), [])
+
+    def test_owner_only_rejects_github_service_in_either_new_commit_role(self):
+        for pair in ((ig.OWNER_NOREPLY, "noreply@github.com"), ("noreply@github.com", ig.OWNER_NOREPLY)):
+            with self.subTest(pair=pair):
+                row = f"{'f' * 40}\t{pair[0]}\t{pair[1]}"
+                with mock.patch.object(ig, "git", return_value=row):
+                    self.assertEqual(ig.violations("HEAD"), [])
+                    self.assertEqual(len(ig.violations("HEAD", exceptions={}, owner_only=True)), 1)
+
+    def test_historical_audit_never_prints_unapproved_email(self):
+        output = io.StringIO()
+        with mock.patch.object(ig, "git", return_value=self.BAD), contextlib.redirect_stdout(output):
+            self.assertEqual(ig.main(["--audit"]), 0)
+        self.assertIn("[redacted]", output.getvalue())
+        self.assertNotIn(self.BAD, output.getvalue())
 
 
 if __name__ == "__main__":
