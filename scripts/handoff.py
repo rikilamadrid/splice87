@@ -334,11 +334,11 @@ def ev_build(ctx):
         if not prod.is_file() or sha_file(prod) != v["production_sha256"]:
             return None, "the production changed after the build: build again", None
         result = jload(v.get("result") or "") if v.get("result") else None
-        if not (result and result.get("status") == "render-validated" and result.get("ok")):
-            count, first = unverified_note(result)
-            return None, (f"the build record is {(result or {}).get('status') or 'missing'}, not render-validated"
-                          + (f": {count} boundary(ies) unverified against the source" if count else "")), None
-        return f"{v['master']} (v{v['n']:02d}, {result.get('backend')}, render-validated)", None, v["sha256"]
+        if not (result and outcome_of(result) == "render-validated" and result.get("ok")):
+            return None, not_validated_note(result), None
+        capped = capped_note(result)
+        return (f"{v['master']} (v{v['n']:02d}, {result.get('backend')}, render-validated"
+                + (f"; {capped}" if capped else "") + ")"), None, v["sha256"]
     return None, NATIVE_BUILD, None                    # never inferred from an exported file: the hand-off does not run Premiere
 
 
@@ -1165,6 +1165,39 @@ def destination_of(ctx):
     return "youtube" if "youtube" in text else "reel" if ("instagram" in text or "reel" in text) else "none"
 
 
+def outcome_of(record):
+    """What a build run did (render-validated, synthetic-tested, draft-validated, failed). `status` is the claim, capped by
+    the backend's capability record; a record from before the split has only `status`, which then was the outcome."""
+    record = record or {}
+    return record.get("outcome") or record.get("status")
+
+
+def capped_note(record):
+    """Why the claim (`status`) is lower than what the run proved, or None: the backend's capability record caps it."""
+    import independent_build as ib
+    record = record or {}
+    proved = ib.OUTCOME_STATUS.get(outcome_of(record))
+    status = record.get("status")
+    if proved and status and "outcome" in record and status != proved:
+        return (f"status {status}, capped by the backend's capability record (the run itself proved {proved})")
+    return None
+
+
+def not_validated_note(result):
+    """Why a build record is not a render-validated master, in the run's own words: its outcome, the unverified boundaries
+    when that is the reason, the backend's cap when it is only the claim that is lower."""
+    if not result:
+        return "the build record is missing"
+    outcome = outcome_of(result)
+    count, first = unverified_note(result)
+    why = f"the build's outcome is {outcome}, not render-validated"
+    if count:
+        why += f": {count} boundary(ies) unverified against the source"
+    elif outcome == "render-validated" and not result.get("ok"):
+        why += " (the record is not ok)"
+    return why
+
+
 def unverified_note(result):
     """(count, first few 'clip: what') of the picture and sound boundaries the export readback could not prove against the
     source, from a build result; (0, []) when there are none."""
@@ -1175,8 +1208,11 @@ def unverified_note(result):
 
 def unverified_message(result, name):
     count, first = unverified_note(result)
-    return (f"{name} rendered, but independent_build.py reports it as synthetic-tested, not a render-validated master: "
-            f"{count} boundary(ies) could not be proved against the source" + (f" ({'; '.join(first)})" if first else "")
+    head = f"{name} rendered, but independent_build.py's outcome is synthetic-tested, not render-validated: "
+    if not count:
+        return (head + "no unverified boundary is recorded, so look at its result record for the reason; nothing downstream "
+                "may treat it as a master")
+    return (head + f"{count} boundary(ies) could not be proved against the source" + (f" ({'; '.join(first)})" if first else "")
             + ". Nothing downstream may treat it as a master. Look at those boundaries; `--conform-spec FILE` (splice.py run "
               "--conform-spec) confirms shots, intentional cross-shot excerpts and between-pictures choices; then `splice.py run`")
 
@@ -1213,9 +1249,10 @@ def act_build(ctx):
     code, o, e = run_tool(root, "independent_build.py", *args, timeout=3600)
     update_state(root, lambda d: d.update(building=None))
     pointer = jload(root / ".film-editor" / "independent" / f"{name}.json")
-    if code == 0 and pointer and pointer.get("status") == "synthetic-tested":
+    done_as = outcome_of(pointer)                     # what the run did; pointer["status"] is only the capped claim
+    if code == 0 and pointer and done_as == "synthetic-tested":
         return Act("blocked", unverified_message(jload(pointer.get("result") or "", {}), name))
-    if code not in (0,) or not pointer or pointer.get("status") != "render-validated":
+    if code not in (0,) or not pointer or done_as != "render-validated":
         return Act("blocked", f"independent_build.py did not deliver a render-validated build (exit {code}): {tail(o + e)}")
     result_path = Path(pointer["result"])
     result = jload(result_path, {})
@@ -1233,7 +1270,9 @@ def act_build(ctx):
                "built_at": now(), "master_audio": (result.get("render") or {}).get("master_audio", {}).get("status")}
     update_state(root, lambda d: d["versions"].append(version))
     ctx.state = load_state(root)
-    return Act("done", f"built v{n:02d}: {version['master']}", version=version)
+    capped = capped_note(result)
+    return Act("done", f"built v{n:02d}: {version['master']}" + (f" ({capped})" if capped else ""), version=version,
+               build_status=result.get("status"), build_outcome=outcome_of(result))
 
 
 def no_master(ctx, what):

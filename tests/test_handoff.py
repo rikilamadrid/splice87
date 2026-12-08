@@ -392,6 +392,43 @@ class PlanCheck(Base):
         self.assertIn("alternatives: round to the earlier picture; round to the later picture", msg)
         self.assertIn("--conform-spec", msg)
 
+    def test_the_run_decides_by_outcome_and_the_status_is_only_the_capped_claim(self):
+        """After #72 `status` is the vocabulary word capped by the backend's capability record; `outcome` is what the run did."""
+        capped = {"outcome": "render-validated", "status": "implemented", "ok": True, "backend": "kdenlive-mlt"}
+        self.assertEqual(H.outcome_of(capped), "render-validated")
+        self.assertIn("capped by the backend's capability record", H.capped_note(capped))
+        self.assertIn("implemented", H.capped_note(capped))
+        full = {"outcome": "render-validated", "status": "render-validated", "ok": True}
+        self.assertIsNone(H.capped_note(full))
+        self.assertEqual(H.outcome_of({"status": "render-validated"}), "render-validated")      # a record from before the split
+        self.assertIsNone(H.capped_note({"status": "render-validated"}))
+        # a capped claim is not blamed on unverified boundaries, and an unverified outcome is
+        self.assertNotIn("unverified", H.not_validated_note({"outcome": "failed", "status": "implemented", "ok": False}))
+        both = {"outcome": "synthetic-tested", "status": "synthetic-tested", "ok": True, "render": {"conform_check": {
+            "unverified_count": 2, "unverified": [{"clip": "c1", "what": "audio offset"}]}}}
+        self.assertIn("2 boundary(ies) unverified", H.not_validated_note(both))
+        self.assertIn("synthetic-tested", H.unverified_message(both, "Film-v01"))
+        self.assertIn("no unverified boundary is recorded", H.unverified_message({"outcome": "synthetic-tested"}, "Film-v01"))
+
+    def test_a_capped_but_render_validated_build_is_a_master_and_says_why_the_claim_is_lower(self):
+        master = self.root / "exports" / "Summer Film v01.mp4"
+        write(master, "synthetic master")
+        prod = self.root / "editing" / "production.json"
+        write(prod, "{}")
+        result = self.root / "result.json"
+        write(result, json.dumps({"outcome": "render-validated", "status": "implemented", "ok": True, "backend": "kdenlive-mlt"}))
+        v = {"n": 1, "master": "exports/Summer Film v01.mp4", "sha256": H.sha_file(master), "size": master.stat().st_size,
+             "mtime_ns": master.stat().st_mtime_ns, "production_sha256": H.sha_file(prod), "result": str(result)}
+        H.update_state(self.root, lambda d: d.update(backend="kdenlive-mlt", versions=[v]))
+        label, note, subject = H.ev_build(self.ctx())
+        self.assertIn("render-validated", label)
+        self.assertIn("capped by the backend's capability record", label)
+        self.assertEqual(subject, v["sha256"])
+        write(result, json.dumps({"outcome": "synthetic-tested", "status": "synthetic-tested", "ok": True}))
+        label, note, _ = H.ev_build(self.ctx())
+        self.assertIsNone(label)
+        self.assertIn("outcome is synthetic-tested", note)
+
     def test_an_unverified_build_is_reported_with_its_count(self):
         result = {"render": {"conform_check": {"unverified_count": 3, "unverified": [
             {"clip": "c1", "what": "audio offset"}, {"clip": "c2", "what": "first picture"}, {"clip": "c2", "what": "audio offset"}]}}}

@@ -11,9 +11,10 @@ independent_build with its build receipts and the kdenlive_mlt adapter's write a
 story_review, verify_export, audio_qa, delivery, lifecycle, cleanup archive-products, retention), the interruption (a
 session killed in the middle of a render) and its resume from the ledger.
 
-What is stood in, and labelled so: `melt` is tests/fixtures/melt_standin.py, which draws a synthetic picture and tone of
-the project's size and length with ffmpeg, so MLT itself does not render here; the harness identity of the session
-process is patched into session.harness_ancestor (process ancestry cannot be faked another way); the director's
+What is stood in, and labelled so: `melt` is tests/fixtures/melt_standin.py, which renders the project's real clip ranges
+with ffmpeg (trim, scale, concat), so MLT itself does not render here; each session is started under a real process named `codex` (a perl wrapper, on macOS and Linux alike), so the harness
+is identified by process ancestry in the session and in every child it starts, and is registered only in the test's temp
+home (`session authorise`); the director's
 approvals, the independent reviewer's observations and the delivery assets are written by this test, as recorded
 decisions and files, because those are people's and agents' work, not the script's. Results are synthetic-tested.
 
@@ -43,13 +44,10 @@ REAL_MELT = os.environ.get("SPLICE87_E2E_REAL_MELT")          # opt-in: the same
 
 
 def session_main():
-    """The fake 'session': one long-lived process that is its own harness ancestor, running commands from stdin."""
+    """The 'session': one long-lived process, started under a process named `codex` (see Session), running commands from stdin."""
     sys.path.insert(0, str(SCRIPTS))
     import session
     import splice
-    me = os.getpid()
-    started = session.proc(me)[1]
-    session.harness_ancestor = lambda pid: (me, started, "codex")
     for line in sys.stdin:
         cmd = json.loads(line)
         env = cmd.get("env") or {}
@@ -116,8 +114,11 @@ class Session:
     """A session process; `splice(...)` runs a verb in it, `kill()` ends it like a crash."""
 
     def __init__(self, env):
-        self.proc = subprocess.Popen([sys.executable, __file__, "--session"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                     text=True, env=env, start_new_session=True)
+        # The harness is a real process ancestor named `codex`, so every process the session starts (the build runs
+        # session.py again in its own child) identifies it the same way, with no patching: the framework Python of macOS
+        # re-execs itself and cannot be renamed, a perl wrapper can, on macOS and Linux alike.
+        self.proc = subprocess.Popen(["perl", "-e", '$0="codex"; exit(system(@ARGV) >> 8)', sys.executable, __file__, "--session"],
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env, start_new_session=True)
 
     def send(self, tool, argv, env=None):
         self.proc.stdin.write(json.dumps({"tool": tool, "argv": argv, "env": env or {}}) + "\n")
@@ -154,7 +155,8 @@ def process_identity_works():
     return session.proc(os.getpid()) is not None
 
 
-@unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "ffmpeg and ffprobe are needed")
+@unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe") and shutil.which("perl"),
+                     "ffmpeg, ffprobe and perl are needed (perl names the session's process `codex`)")
 @unittest.skipUnless(process_identity_works(), "needs real process identity (ps is refused here): run it unsandboxed")
 class Lifecycle(unittest.TestCase):
     maxDiff = None
