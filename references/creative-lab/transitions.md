@@ -41,6 +41,46 @@ and recorded under `conditions.measured`; absent evidence is never assumed.
 Frame counts scale with `--fps`; `params.frames` overrides within each range. Missing source handles are held from
 the nearest frame and listed under `handles`.
 
+## Foreground-object wipe with a matte
+
+Use a foreground object whose motion gives the viewer a reason to cross the cut, such as a hatch gliding across a boat's
+deck before the view opens inside the cabin. This workflow needs complete coverage over the cut. For a photographed
+object, isolate it from its background and track the edge through the passage. For a designed object, animate its
+shape with an editable Motion Render spec. Preserve the edge, direction and timing of the occluder. Check the
+landscape and portrait matte separately, since a reframe can expose the edge on one side.
+
+1. Render the moving object alone as a full-size, frame-rate-matched alpha movie. Keep the matte or graphics source
+   alongside it. Place the outgoing and incoming shots against a straight cut in a
+   [short study](creative-studies.md) with the object as a `study_compose.py` overlay. Set the incoming shot's
+   `hard_cut` to `false` so visible-cut detection skips the hidden splice. Place any sound accent against the
+   timed action that motivates it. If the cue needs a sharp onset, check the decoded export for an automatic
+   fade that softens the transient.
+2. Before composing, decode the matte itself. Check that the first and last overlay frames are completely transparent and
+   that the frame before the picture cut, the cut frame and the following frame are fully covered. For a 24-frame
+   portrait overlay with the cut at its local frame 12, use the example below. Change the dimensions and indices
+   together for another composition.
+
+```sh
+set -o pipefail
+ffmpeg -nostdin -v error -xerror -i hatch.mov \
+  -vf "alphaextract,select='eq(n,0)+between(n,11,13)+eq(n,23)'" \
+  -fps_mode passthrough -pix_fmt gray -f rawvideo - |
+python3 -c '
+import sys
+size = 432 * 768
+pixels = sys.stdin.buffer.read()
+frames = [pixels[i:i+size] for i in range(0, len(pixels), size)]
+if len(pixels) != 5 * size or any(max(frames[i]) > 1 for i in (0, 4)) or any(min(frame) < 254 for frame in frames[1:4]):
+    raise SystemExit("Matte refused: inspect the transparent endpoints and the three covered cut frames")
+'
+```
+
+3. Decode the finished study at the leading edge, the concealed cut and the trailing edge. Compare the three
+   covered frames with the rendered foreground plate. Check for any flash, gap, halo or frozen object.
+   Confirm that the outgoing picture remains visible ahead of the object and that the incoming picture emerges
+   behind it. If full coverage is unavailable, choose another cut point or treatment. The final study carries the
+   editable matte and source conform separately.
+
 ## Limits
 
 - Whip blur is synthetic: it hides a cut between two real pans, it does not create one. Static shots are refused.

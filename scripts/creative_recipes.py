@@ -15,9 +15,10 @@ intent, and it supports the format. Tone fit and status rank it; a recipe alread
 far, repeats allowed) loses 0.25 per use so the film does not lean on one device. A recipe whose status is planned or
 reference is never offered as something to execute. The output is the short line; `show` the one you will use.
 
-NEEDS tokens: photo, photos>=N, video, place, places>=N, subject, dialogue, music, archive, graphics; "a|b" means
-either. --has takes the same names with optional counts (photos=8, places=2); photo/photos and place/places are
-the same media counted.
+NEEDS tokens include photo, photos>=N, video, place, places>=N, subject, dialogue, music, archive, graphics,
+occluder and designed-matte. "a|b" means either. --has takes the same names with optional counts (photos=8,
+places=2). Photo/photos and place/places count the same media. For a foreground-object wipe, supply picture input
+plus occluder for an isolated, tracked foreground or designed-matte for an authored moving matte.
 """
 import argparse
 import json

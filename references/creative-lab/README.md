@@ -12,6 +12,10 @@ when choosing techniques for a film; do not load the recipe index whole.
 2. **Find techniques per moment, briefly.**
    `python3 scripts/creative_recipes.py find --intent <memory|introduce|place-change|...> --tone <t> --has photos=8,video,place --used <ids so far>`
    prints at most five lines; `show <id>` the one you will use. A recipe needing media you do not have is not offered.
+   For a [foreground-object wipe](transitions.md#foreground-object-wipe-with-a-matte), declare picture input
+   (`video`, `photo` or `graphics`) and either `occluder` for an isolated, tracked foreground object or
+   `designed-matte` for an authored moving matte. For example, use `--has video,occluder` once an isolated
+   foreground object is ready. The rendered matte still needs full coverage across the cut.
    Record the choices (and the `--used` list grows) so no single device dominates the film.
 3. **Choose joins from evidence.** Describe each significant join (intent, tone, pace, the two shots) in
    `editing/joins.json`; measure motion, brightness and colour with
