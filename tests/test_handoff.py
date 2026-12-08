@@ -140,6 +140,7 @@ class NativeRoute(Base):
 
 class LedgerCriteria(Base):
     def test_a_phase_is_recorded_on_its_real_output_not_on_the_hand_offs_own_record(self):
+        H.update_state(self.root, lambda d: d.update(backend="kdenlive-mlt"))
         outs = {k: H.ledger_output(self.root, k) for k in H.KEYS}
         self.assertEqual(outs["discovery"], ".film-editor/analysis/catalogue.md")
         self.assertEqual(outs["build"], "exports/Summer Film v01.mp4")
@@ -149,8 +150,14 @@ class LedgerCriteria(Base):
         self.assertFalse([k for k, o in outs.items() if k not in ("preflight", "export-qa") and o.startswith(".film-editor/handoff/evidence")])
 
     def test_the_build_output_names_the_next_version(self):
-        H.update_state(self.root, lambda d: d.update(versions=[{"n": 1}]))
+        H.update_state(self.root, lambda d: d.update(backend="kdenlive-mlt", versions=[{"n": 1}]))
         self.assertEqual(H.ledger_output(self.root, "build"), "exports/Summer Film v02.mp4")
+
+    def test_a_fablecut_master_may_be_mp4_mov_or_m4v_so_its_build_is_recorded_on_the_builds_own_record(self):
+        """FableCut's export can be .mp4, .mov or .m4v: the ledger criterion cannot name the master's suffix in advance."""
+        H.update_state(self.root, lambda d: d.update(backend="fablecut"))
+        self.assertEqual(H.ledger_output(self.root, "build"), ".film-editor/independent/Summer-Film-v01.json")
+        self.assertEqual(H.build_name(self.ctx(), 1), "Summer-Film-v01")
 
 
 class RunLock(Base):
@@ -338,6 +345,53 @@ class ArchiveCheck(Base):
         label, note, _ = H.ev_archive(self.ctx(), full=True)        # the folder lacks the master file itself: the walk catches it
         self.assertIsNone(label)
         self.assertIn("no longer verifies", note)
+
+
+class FirstAssembly(Base):
+    def test_the_first_assembly_keeps_the_exact_source_rate(self):
+        """29.97 stays 30000/1001; it is never rounded to 30/1, which would retime every clip."""
+        import production_model as pm
+        (self.root / "footage").mkdir()
+        files = []
+        for name in ("a.mp4", "b.mp4"):
+            write(self.root / "footage" / name, "x" * 50)
+            files.append({"file": name, "probe": {"duration": 3.0, "fps": 29.97, "avg_frame_rate": "30000/1001",
+                                                  "r_frame_rate": "30000/1001", "display_size": [160, 90]}})
+        write(self.root / ".film-editor" / "analysis" / "catalogue.json", json.dumps({"clips": files}))
+        self.brief({"complete": True, "mode": "director", "answers": {}, "discovered": {"folders": [
+            {"path": "footage", "videos": 2}]}})
+        doc = H.first_assembly(self.ctx())
+        self.assertEqual(doc["rate"], {"numerator": 30000, "denominator": 1001})
+        res = pm.check(doc)
+        self.assertEqual(res["errors"], [], res["errors"])
+        self.assertEqual([c["duration_frames"] for c in doc["clips"]], [89, 89])      # int(3.0 s * 29.97)
+
+    def test_a_mixed_rate_production_takes_the_most_common_exact_rate(self):
+        from fractions import Fraction
+        self.assertEqual(H.exact_rate({"avg_frame_rate": "25/1"}), Fraction(25))
+        self.assertEqual(H.exact_rate({"avg_frame_rate": "0/0", "r_frame_rate": "24000/1001"}), Fraction(24000, 1001))
+        self.assertIsNone(H.exact_rate({}))
+
+
+class PlanCheck(Base):
+    def test_a_refused_production_names_the_reason_and_the_alternatives(self):
+        report = {"ok": False, "refused": [{"key": "c2", "reason": "the range sits between two source pictures",
+                                            "alternatives": ["round to the earlier picture", "round to the later picture"],
+                                            "evidence": {}}]}
+        msg = H.plan_refusal_message(SimpleNamespace(backend="kdenlive-mlt"), report)
+        self.assertIn("c2: the range sits between two source pictures", msg)
+        self.assertIn("alternatives: round to the earlier picture; round to the later picture", msg)
+        self.assertIn("--conform-spec", msg)
+
+    def test_an_unverified_build_is_reported_with_its_count(self):
+        result = {"render": {"conform_check": {"unverified_count": 3, "unverified": [
+            {"clip": "c1", "what": "audio offset"}, {"clip": "c2", "what": "first picture"}, {"clip": "c2", "what": "audio offset"}]}}}
+        self.assertEqual(H.unverified_note(result)[0], 3)
+        msg = H.unverified_message(result, "Film-v01")
+        self.assertIn("synthetic-tested", msg)
+        self.assertIn("3 boundary(ies)", msg)
+        self.assertIn("c1: audio offset", msg)
+        self.assertEqual(H.unverified_note({}), (0, []))
 
 
 class Approvals(Base):

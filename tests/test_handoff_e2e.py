@@ -487,7 +487,7 @@ class Lifecycle(unittest.TestCase):
         doc = json.loads(prod.read_text())
         market = doc["clips"][1]
         market["duration_frames"] = 50
-        market["out"] = 2.0
+        market["out_frame"] = 50                             # the first assembly speaks in frames
         prod.write_text(json.dumps(doc, indent=1))
         pe = self.proj / "editing" / "paper-edit.md"
         pe.write_text(pe.read_text() + "\nRevision 1: the market clip is two seconds.\n")
