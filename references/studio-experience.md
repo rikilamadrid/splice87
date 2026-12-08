@@ -93,8 +93,8 @@ After `native_finish.py` succeeds, the same operator runs `splice.py run` while 
 If the operator chooses to quit Premiere, use `native_sequence.project` and `saved_project_sha256` from the exact export's `<export>.qa.json` finish report. The quit verifies that the exact project is the only one open and rechecks its bytes after Premiere exits. Keep both leases through that check, then release them and confirm Build remains complete offline.
 
 ```sh
-python3 scripts/app_lifecycle.py quit --project "$root" --saved-project "$saved_project" --saved-sha256 "$saved_sha256"
-python3 scripts/session.py release --project "$root"
+python3 scripts/app_lifecycle.py quit --project "$root" --saved-project "$saved_project" --saved-sha256 "$saved_sha256" &&
+python3 scripts/session.py release --project "$root" &&
 python3 scripts/splice.py status --project "$root"
 ```
 
