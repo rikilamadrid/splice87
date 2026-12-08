@@ -181,6 +181,14 @@ class RunLock(Base):
         self.assertIn("another `splice.py run`", out["message"])
         self.assertEqual(json.loads(H.run_lock_path(self.root).read_text())["pid"], proc.pid)    # the holder's lock is untouched
 
+    def test_the_refusal_names_the_holders_command_line_when_its_start_time_is_unknown(self):
+        self.holder()
+        held = json.loads(H.run_lock_path(self.root).read_text())
+        write(H.run_lock_path(self.root), json.dumps(dict(held, pid_started=None, command="python3 splice.py run --project X")))
+        ok, why = H.acquire_run(self.root)
+        self.assertFalse(ok)
+        self.assertIn("start time unknown, command line: python3 splice.py run --project X", why)
+
     def test_a_killed_runs_lock_is_taken_over_and_released_at_the_end(self):
         proc = self.holder()
         proc.kill()
@@ -331,7 +339,8 @@ class ArchiveCheck(Base):
         self.vault.verify_products = lambda *a, **k: calls.append(a) or real(*a, **k)
         self.addCleanup(lambda: setattr(self.vault, "verify_products", real))
         label, note, subject = H.ev_archive(self.ctx())
-        self.assertIn("archived", label)
+        self.assertIn("manifest matches", label)
+        self.assertNotIn("re-verified", label)
         self.assertEqual(calls, [], "status-time evidence must not re-hash the archive")
         self.assertEqual(subject, self.vault.sha256(self.manifest))
 
@@ -422,6 +431,17 @@ class Approvals(Base):
         self.assertIn("no longer the artifact you were shown", str(e.exception))
         self.assertEqual(H.load_approvals(self.root)["approvals"], [])
         H.record_approval(self.root, "direction", "Director", "synthetic: I like it", confirm=H.fingerprint(self.ctx(), "direction"))
+        self.assertEqual(len(H.load_approvals(self.root)["approvals"]), 1)
+
+    def test_confirm_must_be_the_whole_fingerprint(self):
+        self.direction()
+        fp = H.fingerprint(self.ctx(), "direction")
+        for bad in (" ", "", fp[0], fp[:6], fp[:11], fp + "0", "g" * 12, "not-a-print!"):
+            with self.assertRaises(SystemExit) as e:
+                H.record_approval(self.root, "direction", "Director", "synthetic: I like it", confirm=bad)
+            self.assertIn("12-character fingerprint", str(e.exception), repr(bad))
+        self.assertEqual(H.load_approvals(self.root)["approvals"], [])
+        H.record_approval(self.root, "direction", "Director", "synthetic: I like it", confirm=fp.upper())   # case does not matter
         self.assertEqual(len(H.load_approvals(self.root)["approvals"]), 1)
 
     def test_an_approval_needs_a_name_and_the_directors_words(self):
@@ -585,29 +605,45 @@ class RetentionSurface(Base):
 
 class DeliveryEditableProject(unittest.TestCase):
     """delivery.py accepts an editable .kdenlive in place of the .prproj only for a production whose recorded backend is
-    kdenlive-mlt, as a regular MLT file that a recorded build staged. A Premiere production always needs its .prproj."""
-
-    MLT = '<?xml version="1.0"?><mlt><producer id="p"/></mlt>'
+    kdenlive-mlt, and only the project of the build that rendered THIS package's master: a regular MLT file with a
+    timeline over the production's media, staged by a result under .film-editor/independent/artifacts. A Premiere
+    production always needs its .prproj."""
 
     def setUp(self):
         t = Path(tempfile.mkdtemp(prefix="fe-handoff-del-")).resolve()
         self.addCleanup(shutil.rmtree, t, ignore_errors=True)
+        self.tmp = t
         self.root = t / "Film"
         self.root.mkdir()
         self.pkg_path = make_delivery_package(self.root, platforms=("youtube",))
         self.pkg = json.loads(self.pkg_path.read_text())
+        self.master = self.root / self.pkg["master"]
+        self.media = self.root / "footage" / "a.mp4"
+        write(self.media, "source clip")
+        write(self.root / "editing" / "production.json", json.dumps({"media": [{"id": "m1", "file": "footage/a.mp4"}]}))
+        self.backend("kdenlive-mlt")
 
     def backend(self, name):
         write(self.root / "editing" / "backend.json", json.dumps({"backend": name}))
 
-    def staged(self, rel_path="timeline.kdenlive", text=None):
-        """A .kdenlive at rel_path and a build result that names it as its staged project."""
-        f = self.root / rel_path
-        write(f, self.MLT if text is None else text)
-        result = self.root / "build.result.json"
-        write(result, json.dumps({"stage": {"artifacts": [str(f)]}}))
-        write(self.root / ".film-editor" / "independent" / "b.json", json.dumps({"result": str(result)}))
-        return f
+    def mlt(self, resource=None, entries=1):
+        resource = resource or self.media
+        clips = "".join('<entry in="0" out="24" producer="chain2"/>' for _ in range(entries))
+        return ('<?xml version="1.0"?><mlt><profile/>'
+                f'<chain id="chain2"><property name="resource">{resource}</property></chain>'
+                f'<playlist id="playlist4">{clips}</playlist><playlist id="main_bin"><entry producer="chain2"/></playlist></mlt>')
+
+    def build(self, name, renders_master, text=None):
+        """A recorded build in .film-editor/independent/artifacts/<name>-stamp: its staged .kdenlive and result record."""
+        folder = self.root / ".film-editor" / "independent" / "artifacts" / f"{name}-20261208T000000"
+        folder.mkdir(parents=True)
+        out = folder / f"{name}.mp4"
+        out.write_bytes(self.master.read_bytes() if renders_master else b"another version's render")
+        project = folder / "mlt-x" / "timeline.kdenlive"
+        write(project, text or self.mlt())
+        write(folder / f"{name}.result.json", json.dumps({"render": {"output": str(out)},
+                                                          "stage": {"artifacts": [str(project)]}}))
+        return project
 
     def check(self, **change):
         pkg = dict(self.pkg)
@@ -619,43 +655,88 @@ class DeliveryEditableProject(unittest.TestCase):
         self.pkg_path.write_text(json.dumps(pkg))
         return D.check(self.root)
 
+    def deliver(self, project):
+        return self.check(premiere_project=None, editable_project=os.path.relpath(project, self.root))
+
     def problems(self, r):
         return " | ".join(r["problems"]) if isinstance(r, dict) and "problems" in r else str(r)
 
     def test_the_original_premiere_package_still_passes(self):
         self.assertTrue(self.check()["ok"])
 
-    def test_a_kdenlive_production_may_deliver_its_staged_project(self):
-        self.backend("kdenlive-mlt")
-        self.staged()
-        r = self.check(premiere_project=None, editable_project="timeline.kdenlive")
+    def test_a_kdenlive_production_may_deliver_the_project_of_the_build_that_rendered_its_master(self):
+        r = self.deliver(self.build("Film-v01", renders_master=True))
         self.assertTrue(r["ok"], r)
 
     def test_a_premiere_production_still_needs_its_prproj(self):
         """The weakened rule let a stub .kdenlive (or a folder named x.kdenlive) stand for the .prproj of a Premiere film."""
-        self.staged()
+        project = self.build("Film-v01", renders_master=True)
         for choice in ("premiere", None):
             if choice:
                 self.backend(choice)
-            r = self.check(premiere_project=None, editable_project="timeline.kdenlive")
+            else:
+                (self.root / "editing" / "backend.json").unlink()
+            r = self.deliver(project)
             self.assertFalse(r["ok"], choice)
             self.assertIn("needs premiere_project", self.problems(r))
+        self.backend("premiere")
         self.assertTrue(self.check()["ok"])                          # with its .prproj it passes again
 
-    def test_the_editable_project_must_be_the_real_staged_mlt_file(self):
-        self.backend("kdenlive-mlt")
-        self.staged()
+    def test_an_earlier_versions_timeline_cannot_stand_in_a_later_versions_delivery(self):
+        v1 = self.build("Film-v01", renders_master=False)
+        v2 = self.build("Film-v02", renders_master=True)
+        self.assertIn("not the project of the recorded build that rendered this package's master", self.problems(self.deliver(v1)))
+        self.assertTrue(self.deliver(v2)["ok"])
+
+    def test_a_planted_pointer_or_result_outside_the_artifacts_folder_vouches_for_nothing(self):
+        stub = self.root / "stub.kdenlive"
+        write(stub, self.mlt())
+        outside = self.tmp / "elsewhere"
+        out = outside / "Film.mp4"
+        write(out, "x")
+        out.write_bytes(self.master.read_bytes())
+        result = outside / "zz.result.json"
+        write(result, json.dumps({"render": {"output": str(out)}, "stage": {"artifacts": [str(stub)]}}))
+        write(self.root / ".film-editor" / "independent" / "zz.json", json.dumps({"result": str(result)}))
+        self.assertFalse(self.deliver(stub)["ok"])
+        # the same planted result inside the project but outside artifacts/
+        inside = self.root / ".film-editor" / "independent" / "zz2" / "zz2.result.json"
+        write(inside, json.dumps({"render": {"output": str(out)}, "stage": {"artifacts": [str(stub)]}}))
+        self.assertFalse(self.deliver(stub)["ok"])
+
+    def test_a_symlink_out_of_the_artifacts_folder_is_not_followed(self):
+        """A complete, matching build kept outside the project and linked into artifacts/ vouches for nothing."""
+        real = self.build("Film-v01", renders_master=True).parent.parent
+        outside = self.tmp / "outside" / real.name
+        outside.parent.mkdir()
+        shutil.move(str(real), str(outside))
+        link = self.root / ".film-editor" / "independent" / "artifacts" / real.name
+        link.symlink_to(outside)
+        project = link / "mlt-x" / "timeline.kdenlive"
+        self.assertTrue(project.is_file())
+        self.assertFalse(self.deliver(project)["ok"])
+        self.assertIsNotNone(D._editable_problem(self.root, project, self.master))
+
+    def test_the_staged_path_overwritten_with_an_empty_project_is_refused(self):
+        project = self.build("Film-v01", renders_master=True)
+        write(project, "<mlt><profile/></mlt>")
+        self.assertIn("empty project", self.problems(self.deliver(project)))
+
+    def test_a_timeline_over_other_media_is_refused(self):
+        other = self.tmp / "not-the-productions.mp4"
+        write(other, "x")
+        project = self.build("Film-v01", renders_master=True, text=self.mlt(resource=other))
+        self.assertIn("neither a media file of editing/production.json nor part of its build", self.problems(self.deliver(project)))
+
+    def test_the_editable_project_must_be_a_regular_mlt_file(self):
+        project = self.build("Film-v01", renders_master=True)
         write(self.root / "notes.txt", "x")
-        for name, why in (("notes.txt", "not a .kdenlive"), ("missing.kdenlive", "missing")):
-            r = self.check(premiere_project=None, editable_project=name)
-            self.assertFalse(r["ok"], name)
+        self.assertFalse(self.check(premiere_project=None, editable_project="notes.txt")["ok"])
+        self.assertFalse(self.check(premiere_project=None, editable_project="missing.kdenlive")["ok"])
         (self.root / "dir.kdenlive").mkdir()
         self.assertIn("not a regular file", self.problems(self.check(premiere_project=None, editable_project="dir.kdenlive")))
-        write(self.root / "stub.kdenlive", self.MLT)                  # a real MLT file no build staged
-        self.assertIn("not the project of any recorded independent build",
-                      self.problems(self.check(premiere_project=None, editable_project="stub.kdenlive")))
-        self.staged("html.kdenlive", "<html/>")
-        self.assertIn("not an MLT project", self.problems(self.check(premiere_project=None, editable_project="html.kdenlive")))
+        write(project, "<html/>")
+        self.assertIn("not an MLT project", self.problems(self.deliver(project)))
         self.assertFalse(self.check(premiere_project=None)["ok"])
 
 

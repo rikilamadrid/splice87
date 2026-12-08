@@ -19,8 +19,10 @@ THE RULES
   from an earlier "done": change the production and the build, review and everything after it are open again.
 * Every phase is a task in the session ledger whose criteria are the phase's real output (the catalogue, the paper edit,
   the master, the review record, the QA record, the delivery package, the archive record: `ledger_output`), so the
-  session ledger refuses a completion whose output is missing, empty or older than the phase; an output that predates
-  the phase is accepted only as an explicit, recorded reuse. The hand-off's own record of what a phase was accepted on is
+  session ledger refuses a completion whose output is missing or empty. Its freshness check (output older than the phase)
+  is the one the hand-off waives, by itself and not at the director's word, when the output was already there and
+  unchanged (a paper edit the director wrote, a review someone else filled, a phase recorded after the fact): it passes the
+  session's --reuse-evidence, and says so in the ledger note and in its own record (`reused_existing_evidence`). The hand-off's own record of what a phase was accepted on is
   under .film-editor/handoff/evidence/ (for the director; it is the ledger criterion only for the preflight).
 * Modes set the approval points only. Autopilot has one approval point, the final film, but still stops where a person
   or an agent must act (the independent review, the director's decision on the master, the delivery package, the
@@ -455,7 +457,10 @@ def ev_archive(ctx, full=False):
     rec, note = archive_record(ctx, full)
     if not rec:
         return None, note, None
-    return f"{rec['files']} final-product file(s) archived and re-verified in {rec['folder']}", None, rec["manifest_sha256"]
+    if full:
+        return f"{rec['files']} final-product file(s) archived and re-verified in {rec['folder']}", None, rec["manifest_sha256"]
+    return (f"{rec['files']} final-product file(s) archived in {rec['folder']}; its manifest matches the one recorded at "
+            "archive time (the files are not re-hashed now)"), None, rec["manifest_sha256"]
 
 
 EVIDENCE = {"preflight": ev_preflight, "discovery": ev_discovery, "direction": ev_direction, "plan": ev_plan,
@@ -581,7 +586,11 @@ def record_approval(root, point, by, basis, confirm=None):
     digest, what = subject_of(ctx, point)
     if digest is None:
         raise SystemExit(f"nothing to approve yet: {what}")
-    if confirm and not digest.startswith(confirm.strip().lower()):
+    if confirm is not None:
+        want = confirm.strip().lower()
+        if not re.fullmatch(r"[0-9a-f]{12}", want):
+            raise SystemExit("--confirm takes the 12-character fingerprint printed at the stop (hex digits), nothing shorter")
+    if confirm is not None and not digest.startswith(want):
         raise SystemExit(f"not recorded: {what} is no longer the artifact you were shown (fingerprint {digest[:12]}, not "
                          f"{confirm.strip()}); look at it again, then approve with the new fingerprint")
     path = approvals_path(root)
@@ -742,10 +751,11 @@ def _task_label(root, task):
 
 
 def finish(run, summary, facts, reuse=False):
-    """Close the run and the phase in the ledger on the phase's real output (`ledger_output`): the session ledger refuses
-    a completion whose output is missing, empty, or older than the phase. An output that existed before the phase began
-    and is unchanged (a paper edit the director wrote, a review someone else filled) is accepted only as an explicit
-    reuse, recorded in the hand-off's evidence record. The hand-off's own record is written first, for the director."""
+    """Close the run and the phase in the ledger on the phase's real output (`ledger_output`). The session ledger refuses
+    a completion whose output is missing or empty. Its freshness check (output older than the phase) is waived by the
+    hand-off itself, not by the director, when the output was there before and unchanged (a paper edit the director wrote,
+    a review someone else filled, a phase recorded after the fact): that passes the session's --reuse-evidence, with a
+    ledger note, and `reused_existing_evidence` in the hand-off's record, which is written first, for the director."""
     import orchestrate_plan as op
     path = evidence_path(run.root, run.key)
     doc = dict(facts, key=run.key, phase=run.phase_id, at=now(), summary=summary, ledger_output=ledger_criteria(run))
@@ -758,10 +768,11 @@ def finish(run, summary, facts, reuse=False):
             raise PlanBlocked(f"the ledger refused to close {run.phase_id}: {e}")
         reused = True
         op.finish_item(run.plan, run.key, "done", summary, reuse=True)
-    code, out = op.session_task(run.root, "done", "--id", run.phase_id, *(["--reuse-evidence"] if reused else []))
+    note = ["--note", "output predates the phase: reused as it stood (the hand-off waived the freshness check)"]
+    code, out = op.session_task(run.root, "done", "--id", run.phase_id, *(["--reuse-evidence", *note] if reused else []))
     if code and not reused and "predates" in out:
         reused = True
-        code, out = op.session_task(run.root, "done", "--id", run.phase_id, "--reuse-evidence")
+        code, out = op.session_task(run.root, "done", "--id", run.phase_id, "--reuse-evidence", *note)
     if code:
         raise PlanBlocked(f"session refused to close {run.phase_id}: {out}")
     if reused and run.key != "preflight":
@@ -1513,11 +1524,13 @@ def acquire_run(root):
     with session.locked(path):
         held = jload(path)
         if isinstance(held, dict) and held.get("pid") not in (None, me) and session.alive(held):
-            return False, (f"another `splice.py run` (pid {held['pid']}, started {held.get('at')}) is working on this "
-                           "production: wait for it to finish, or stop it, then run again. Two runs at once would "
+            who = (f"started {held['pid_started']}" if held.get("pid_started")
+                   else f"start time unknown, command line: {held.get('command') or 'not recorded'}")
+            return False, (f"another `splice.py run` (pid {held['pid']}, {who}; took the lock {held.get('at')}) is working "
+                           "on this production: wait for it to finish, or stop it, then run again. Two runs at once would "
                            "reclaim each other's phase and start a second build")
-        started = (session.proc(me) or (None, None))[1]
-        jsave(path, {"pid": me, "pid_started": started, "at": now()})
+        info = session.proc(me) or (None, None, None)
+        jsave(path, {"pid": me, "pid_started": info[1], "command": info[2] or " ".join(sys.argv), "at": now()})
     return True, None
 
 

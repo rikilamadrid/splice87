@@ -450,6 +450,8 @@ class Lifecycle(unittest.TestCase):
         self.assertTrue((self.proj / "footage").is_dir() and self.originals == {p.name: sha(p) for p in (self.proj / "footage").iterdir()})
         self.assertNotIn("/Volumes", json.dumps(json.loads((self.proj / ".film-editor" / "handoff" / "state.json").read_text())))
         self.assert_no_done_phase_without_evidence()
+        self.assertIn("reused as it stood", self.ledger()["handoff-review"].get("note", ""))     # a phase recorded after the fact says so
+        self.assertNotIn("reused as it stood", self.ledger()["handoff-discovery"].get("note", ""))
         approvals = json.loads((self.proj / ".film-editor" / "handoff" / "approvals.json").read_text())["approvals"]
         self.assertEqual([a["point"] for a in approvals], ["direction", "rough-cut", "final"])
 
