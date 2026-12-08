@@ -2720,7 +2720,7 @@ def main(argv=None):
     ap.add_argument("--retention", choices=("auto", "off", "report", "apply"), default="auto",
                     help="native sequence retention (native_retention.py) after a clean, verified-saved build: report = plan only "
                          "(never deletes), apply = remove the obsolete version sequences (verified save, project copy, "
-                         "journaled, read back). auto (default) applies in Autopilot and reports in other modes")
+                         "journaled, read back). auto (default) reports pending native acceptance")
     ap.add_argument("--force-production", dest="production", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--assume-lease", nargs="?", const=True, default=False, help=argparse.SUPPRESS)   # tests against a fake server only
     ap.add_argument("--storage-verified", action="store_true",

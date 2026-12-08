@@ -1367,6 +1367,13 @@ class CopiesLifetime(Fake):
 
 
 class Mode(Fake):
+    def test_autopilot_reports_outside_the_fake_boundary(self):
+        (self.project / "editing").mkdir()
+        (self.project / "editing" / "brief.json").write_text(json.dumps({"mode": "autopilot"}))
+        with mock.patch.dict(os.environ, {"SPLICE87_APP_BOUNDARY": "native"}):
+            self.assertEqual(NR.resolve_mode(self.project, "auto"), "report")
+            self.assertEqual(NR.resolve_mode(self.project, "apply"), "apply")
+
     def test_auto_applies_in_autopilot_and_reports_in_director(self):
         self.versions({"Alpha": {"validated": [1]}})
         self.assertEqual(NR.resolve_mode(self.project, "auto"), "report")

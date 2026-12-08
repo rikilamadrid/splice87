@@ -1138,9 +1138,11 @@ def prune_backups(project, older_than=RECOVERY_WINDOW_DAYS, yes=False, include_s
 # ------------------------------------------------------------------ checkpoint integration
 
 def resolve_mode(root, flag="auto"):
-    """Apply at a validated Autopilot checkpoint and report in the other modes."""
+    """Report at native checkpoints until the connector's delete-time protection passes acceptance."""
     if flag in MODES:
         return flag
+    if os.environ.get("SPLICE87_APP_BOUNDARY") != "fake":
+        return "report"
     try:
         brief = json.loads((Path(root) / "editing" / "brief.json").read_text())
         mode = brief.get("mode")

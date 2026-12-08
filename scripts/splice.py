@@ -1347,7 +1347,7 @@ def cmd_status(a):
     if ret.get("available") and ret["candidates"]:
         print(f"retention: {ret['candidates']} superseded edition(s), {ret['bytes'] / 1e9:.1f} GB, beyond the latest "
               f"validated version and one rollback per format (dry run: {ret['command']}; applied with the director's "
-              "approval or at a validated checkpoint in autopilot)")
+              "approval)")
     elif ret.get("blockers") and ret.get("files_last") and all("no Premiere project" in b for b in ret["blockers"]):
         print("retention: the storage engine requires verified project references; see the file checkpoint below")
     elif ret.get("blockers"):

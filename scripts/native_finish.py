@@ -169,8 +169,8 @@ def main(argv=None):
     ap.add_argument("--allow-title-mismatch", metavar="REASON", help="export despite song-title problems (director's word)")
     ap.add_argument("--retention", choices=("auto", "off", "report", "apply"), default="auto",
                     help="native sequence retention (native_retention.py) once the review export is delivered within target: "
-                         "report = plan only, apply = remove obsolete version sequences, auto applies in Autopilot "
-                         "with --save and reports otherwise")
+                         "report = plan only, apply = remove obsolete version sequences (requires --save), "
+                         "auto reports pending native acceptance")
     ap.add_argument("--generation", type=int, help="the project-lease generation printed by `session.py claim` "
                     "(default: read from the project's lease at start); every lease re-check passes it")
     ap.add_argument("--assume-lease", nargs="?", const=True, default=False, help=argparse.SUPPRESS)   # fake server tests only

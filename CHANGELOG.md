@@ -21,6 +21,7 @@ All notable changes to SPLICE87 (formerly Film Editor), by Lamadrid Labs. The fo
 
 ### Changed
 
+- Native Autopilot checkpoints report proposed retention until the connector's delete-time protection passes disposable Premiere acceptance. The authorized, bounded apply path remains available.
 - **Exit-code change:** `build_receipt.py run` now exits 69 (sysexits `EX_UNAVAILABLE`) when its gate fails closed with `sweep_unavailable` (the process list cannot be read on two consecutive polls, for example in a sandbox that refuses `ps`). It exited 127 for this, the same code as a command that cannot start. 75 (gate timeout) and 127 (command cannot start) are unchanged; the gate record's `outcome` and `reason` are unchanged. Nothing in the skill's scripts or tests read 127 for this case; wrappers outside the repository that treated 127 as "gate refused" must also accept 69.
 - With `--conform off`, `intent.render_receipt_note` says plainly that the source-conform readback did not run and the boundary pictures and sound were not checked, instead of the generic successful-render note.
 
