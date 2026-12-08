@@ -25,7 +25,7 @@ Measured by the tool:
   journal               per --journal file, records appended during the run by "ev" (journal-derived, kept apart)
   gate                  {requested, outcome passed|timeout|interrupted|sweep_unavailable|not_requested, wait_s, ...};
                         timeout exits 75; sweep_unavailable (no readable process list on two polls: nothing is launched)
-                        exits 127 at once with its reason
+                        exits 69 at once with its reason
   process_group         {id, survivors, limits}; detached sessions and pre-existing servers need separate evidence
   interrupted           {signal} when build_receipt was interrupted (forwarded to the job group), else null
 Reported by explicit input (never inferred) under "benchmark", with "benchmark_sources" saying cli or events:
@@ -43,7 +43,9 @@ The default gate watches renderer jobs and the owned FableCut export wrapper. Id
 connectors do not establish renderer activity. Conflict entries contain PID, UID, group, start time and role.
 
 Every metric is a measured value (0 allowed) or null with a reason in "not_measured". A zero is never "unknown".
-Exit: the command's status; 75 when the gate times out; 127 when the command cannot start; 1 on a usage error.
+Exit: the command's status; 75 when the gate times out; 69 when the gate fails closed because the process list is
+unreadable (sweep_unavailable; sysexits EX_UNAVAILABLE, distinct from 127); 127 when the command cannot start; 1 on a
+usage error.
 """
 import argparse
 import json
@@ -64,6 +66,7 @@ import backends  # noqa: E402
 SCHEMA = "splice87.build-receipt/2"
 READABLE_SCHEMAS = ("splice87.build-receipt/1", SCHEMA)
 EXIT_GATE_TIMEOUT = 75
+EXIT_GATE_SWEEP_UNAVAILABLE = 69      # was folded into 127 (command cannot start) before this code existed
 DEFAULT_GATE_PROCESSES = ("melt", "ffmpeg", "kdenlive_render", "aerender", "fablecut-render")
 FFMPEG_INFORMATION = {"-version", "-buildconf", "-formats", "-encoders", "-decoders", "-filters", "-muxers",
                       "-demuxers", "-protocols", "-codecs", "-devices", "-pix_fmts", "-sample_fmts",
@@ -672,6 +675,8 @@ def main(argv=None):
         g = receipt["gate"]["outcome"]
         if g == "timeout":
             return EXIT_GATE_TIMEOUT
+        if g == "sweep_unavailable":
+            return EXIT_GATE_SWEEP_UNAVAILABLE
         if g == "interrupted":
             return 128 + (receipt["interrupted"] or {}).get("signal", signal.SIGTERM)
         return 127

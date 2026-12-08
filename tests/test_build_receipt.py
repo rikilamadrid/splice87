@@ -283,10 +283,12 @@ class Gate(unittest.TestCase):
         self.assertEqual(rec["gate"]["outcome"], "timeout")
         self.assertFalse(rec["ran"])
 
-    def test_cli_gate_with_no_process_sweep_exits_127_at_once_with_its_own_outcome(self):
+    def test_cli_gate_with_no_process_sweep_exits_with_its_own_code_at_once(self):
         started = time.monotonic()
         code, rec = self.cli_gate(None, "--gate-timeout", "600", "--gate-free-pct", "0")
-        self.assertEqual(code, 127)
+        self.assertEqual(code, br.EXIT_GATE_SWEEP_UNAVAILABLE)
+        self.assertEqual(code, 69)
+        self.assertNotIn(code, (127, br.EXIT_GATE_TIMEOUT))        # not "command not found", not a gate timeout
         self.assertLess(time.monotonic() - started, 30)
         self.assertEqual(rec["gate"]["outcome"], "sweep_unavailable")
         self.assertIn("process sweep unavailable", rec["gate"]["reason"])
