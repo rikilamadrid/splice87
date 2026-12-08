@@ -13,6 +13,7 @@ import sys
 import tempfile
 import unittest
 import unittest.mock
+import wave
 from copy import deepcopy
 from fractions import Fraction
 from pathlib import Path
@@ -71,6 +72,75 @@ def frames_at(rate, count):
 def plan(name, start, frames, rate="30", **kwargs):
     table = sc.load_source(SOURCES[name])
     return table, sc.plan_range(table, start=Fraction(start), frames=frames, rate=Fraction(rate), **kwargs)
+
+
+@unittest.skipUnless(HAVE_FFMPEG, "ffmpeg and ffprobe required")
+class PCMCarrier(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.source = self.root / "example.wav"
+        self.raw = bytes(range(256)) * 100       # distinct interleaved stereo PCM, four 30 fps frames
+        with wave.open(str(self.source), "wb") as w:
+            w.setparams((2, 2, 48000, 0, "NONE", "not compressed"))
+            w.writeframes(self.raw)
+        self.plan = self.root / "plan.json"
+        self.row = dict(id="cue", src=self.source.name, path=str(self.source),
+                        source_sha256=hashlib.sha256(self.source.read_bytes()).hexdigest(),
+                        t0=0, t1=0.1, sourceIn=0, sourceOut=0.1)
+        self.folder = self.root / "prepared"
+
+    def prepare(self, fps=30, **changes):
+        self.plan.write_text(json.dumps({"fps": fps, "audio": [dict(self.row, **changes)]}))
+        return sc.prepare_pcm_carrier(self.plan, "cue", self.folder)
+
+    def test_exact_stereo_full_length_and_bound_receipt(self):
+        receipt = self.prepare(sourceIn=1/30, sourceOut=4/30)
+        self.assertEqual(receipt["plan_sha256"], hashlib.sha256(self.plan.read_bytes()).hexdigest())
+        self.assertEqual(receipt["source"]["sha256"], self.row["source_sha256"])
+        import intent
+        self.assertTrue(intent.looks_derived(receipt["carrier"]["path"]))
+        self.assertEqual(receipt["pcm"]["source_range_samples"], [1600, 6400])
+        self.assertEqual(receipt["pcm"]["samples"], 6400)
+        self.assertEqual(receipt["pcm"]["sha256"], hashlib.sha256(self.raw).hexdigest())
+        movie = Path(receipt["carrier"]["path"])
+        samples = subprocess.check_output(["ffmpeg", "-v", "error", "-i", str(movie), "-map", "0:a:0",
+                                           "-c:a", "copy", "-f", "s16le", "-"])
+        self.assertEqual(samples, self.raw)
+        self.assertEqual(hashlib.sha256(movie.read_bytes()).hexdigest(), receipt["carrier"]["sha256"])
+        self.assertEqual(json.loads((self.folder/"lineage.json").read_text()), receipt)
+        with self.assertRaises(FileExistsError):
+            sc.prepare_pcm_carrier(self.plan, "cue", self.folder)
+
+    def test_refuses_unapproved_or_unsupported_rows(self):
+        for changes in ({"audio": False}, {"source_audio": {"use": "suppressed"}}, {"id": "other"},
+                        {"source_sha256": "0"*64}, {"fps": "30000/1001"}, {"sourceIn": 0.01}):
+            with self.subTest(changes=changes), self.assertRaises(sc.ConformRefused):
+                self.prepare(**changes)
+        self.assertFalse(self.folder.exists())
+
+    def test_wrong_pcm_rate_channels_or_length_refused(self):
+        for channels, rate, count in ((2, 44100, 6400), (1, 48000, 6400), (2, 48000, 6401)):
+            with self.subTest(channels=channels, rate=rate, count=count):
+                with wave.open(str(self.source), "wb") as w:
+                    w.setparams((channels, 2, rate, 0, "NONE", "not compressed"))
+                    w.writeframes(bytes(channels * 2 * count))
+                digest = hashlib.sha256(self.source.read_bytes()).hexdigest()
+                with self.assertRaises(sc.ConformRefused):
+                    self.prepare(source_sha256=digest)
+                self.assertFalse(self.folder.exists())
+
+    def test_corrupt_encoded_pcm_leaves_no_bundle(self):
+        real_tool = sc.tool
+        def corrupt_digest(cmd, **kwargs):
+            if "-hash" in cmd:
+                return "SHA256=" + "0"*64
+            return real_tool(cmd, **kwargs)
+        with unittest.mock.patch.object(sc, "tool", side_effect=corrupt_digest):
+            with self.assertRaisesRegex(sc.ConformRefused, "full stereo PCM"):
+                self.prepare()
+        self.assertFalse(self.folder.exists())
 
 
 @unittest.skipUnless(HAVE_FFMPEG, "ffmpeg/ffprobe not installed")

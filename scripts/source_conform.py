@@ -10,6 +10,8 @@ source needs it, and then reads the real export back.
   source_conform.py range FILE --in S --frames N --rate R [--between-frames refuse|display] [--confirmed-shot A B]
                     [--allow-cross-shot --reason TEXT]
       evidence for one planned range (no file written). Exit 0 ok, 2 refused or unreadable.
+  source_conform.py prepare-pcm-carrier --plan PLAN.json --audio-id ID --folder NEW_DIR
+      prepare a separate verified 30 fps movie and lineage receipt for a declared native audio row.
   source_conform.py analyze --production P.json --sources DIR [--variant V] [--spec SPEC.json]
       per-clip evidence for a production: which clips need a conformed segment, which are refused and why.
   source_conform.py verify --evidence EVIDENCE.json --production P.json --sources DIR --export FILE
@@ -41,6 +43,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import wave
 from bisect import bisect_right
 from fractions import Fraction
 from pathlib import Path
@@ -939,6 +942,123 @@ def audio_check(evidence, row, source_table, export_table, export, source_path, 
 
 # ---------------------------------------------------------------------------------------------- command line
 
+def prepare_pcm_carrier(plan_path, audio_id, folder):
+    """Prepare a separate 30 fps movie for one declared audio row. Publish the lineage receipt last."""
+    plan_path = Path(plan_path).resolve(strict=True)
+    raw_plan = plan_path.read_bytes()
+    plan = json.loads(raw_plan)
+    if not isinstance(plan, dict) or Fraction(str(plan.get("fps"))) != 30:
+        raise ConformRefused("PCM carriers require an exact 30 fps native plan")
+    audio_rows = plan.get("audio")
+    if not isinstance(audio_rows, list) or not all(isinstance(r, dict) for r in audio_rows):
+        raise ConformRefused("the native plan requires an explicit audio list")
+    rows = [r for r in audio_rows if r.get("id") == audio_id]
+    if len(rows) != 1:
+        raise ConformRefused("identify exactly one explicit native audio row")
+    row = rows[0]
+    sound = row.get("source_audio", {"use": "included"})
+    if (row.get("audio") is False or row.get("muted") or row.get("enabled") is False
+            or not isinstance(sound, dict) or sound.get("use") not in ("included", "ducked")):
+        raise ConformRefused("the audio row does not authorize audible playback")
+    if any(key in row for key in RETIME_KEYS):
+        raise ConformRefused("PCM carrier preparation requires a normal-speed audio row")
+    source_path = row.get("path")
+    if not isinstance(source_path, str):
+        raise ConformRefused("the audio row needs an absolute source path")
+    source = Path(source_path)
+    if not source.is_absolute() or source.suffix.lower() != ".wav" or row.get("src") != source.name:
+        raise ConformRefused("the audio row must identify a WAV by exact basename and absolute path")
+    source = source.resolve(strict=True)
+
+    def file_digest(path):
+        with path.open("rb") as stream:
+            return hashlib.file_digest(stream, "sha256").hexdigest()
+
+    source_sha = file_digest(source)
+    declared = row.get("source_sha256")
+    if not isinstance(declared, str) or source_sha != declared.lower():
+        raise ConformRefused("the native audio row must declare the matching source SHA-256")
+
+    def probe(path):
+        return json.loads(tool(["ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json", str(path)]))
+
+    original = probe(source)
+    metadata = original["format"]
+    streams = original["streams"]
+    if (metadata["format_name"] != "wav" or set(metadata.get("tags", {})) - {"encoder"} or len(streams) != 1
+            or streams[0].get("codec_name") != "pcm_s16le" or streams[0].get("channels") != 2
+            or streams[0].get("sample_rate") != "48000" or streams[0].get("start_pts", 0) != 0
+            or streams[0].get("channel_layout", "stereo") != "stereo"):
+        raise ConformRefused("expected one zero-origin, stereo 48 kHz PCM16 WAV stream with no timing metadata")
+    pcm = hashlib.sha256()
+    size = 0
+    with wave.open(str(source), "rb") as wav:
+        if (wav.getnchannels(), wav.getsampwidth(), wav.getframerate(), wav.getcomptype()) != (2, 2, 48000, "NONE"):
+            raise ConformRefused("unsupported WAV encoding")
+        while block := wav.readframes(65536):
+            pcm.update(block)
+            size += len(block)
+        samples = wav.getnframes()
+    if not samples or samples % 1600 or size != samples * 4:
+        raise ConformRefused("complete source PCM must fill a whole number of 30 fps frames")
+    def frame(value):
+        # JSON numbers use the nearest float for repeating frame times such as 1/30.
+        if type(value) not in (float, int):
+            raise ConformRefused("native marks must be numeric seconds")
+        index = round(Fraction(str(value)) * 30)
+        if value != index / 30:
+            raise ConformRefused("source and timeline marks must be on the 30 fps frame grid")
+        return index
+
+    start, end = frame(row["t0"]), frame(row["t1"])
+    low = frame(row.get("sourceIn", 0))
+    high = low + end - start if row.get("sourceOut") is None else frame(row["sourceOut"])
+    if start < 0 or end <= start or low < 0 or high - low != end - start or high * 1600 > samples:
+        raise ConformRefused("timeline and source must specify matching in-bounds 30 fps frame intervals")
+
+    folder = Path(folder).absolute()
+    folder.mkdir()                         # exclusive ownership; a retry cannot overwrite previous evidence
+    renders = folder / "renders"              # existing intent checks recognize derivatives here before lineage registration
+    movie = renders / f"{source.stem}-{source_sha[:12]}-30fps.mov"
+    receipt = folder / "lineage.json"
+    pending_path = folder / ".lineage.tmp"
+    try:
+        renders.mkdir()
+        frames = samples // 1600
+        tool(["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-n", "-f", "lavfi", "-i",
+              f"color=c=black:s=320x180:r=30,trim=end_frame={frames}", "-i", str(source),
+              "-map", "0:v:0", "-map", "1:a:0", "-map_metadata", "-1", "-c:v", "libx264",
+              "-pix_fmt", "yuv420p", "-c:a", "copy", "-movie_timescale", "48000", str(movie)])
+        video, audio = probe(movie)["streams"]
+        if (video["codec_type"] != "video" or audio["codec_name"] != "pcm_s16le" or audio["channels"] != 2
+                or audio["sample_rate"] != "48000" or audio.get("channel_layout") != "stereo" or video["start_pts"] != 0 or audio["start_pts"] != 0
+                or Fraction(video["avg_frame_rate"]) != 30 or int(video["nb_frames"]) != frames
+                or Fraction(video["time_base"]) * video["duration_ts"] * 30 != frames
+                or Fraction(audio["time_base"]) * audio["duration_ts"] * 48000 != samples):
+            raise ConformRefused("carrier stream origins, rates or lengths differ")
+        digest = tool(["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", str(movie), "-map", "0:a:0",
+                       "-c:a", "pcm_s16le", "-f", "hash", "-hash", "sha256", "-"]).strip()
+        if digest != "SHA256=" + pcm.hexdigest() or file_digest(source) != source_sha or plan_path.read_bytes() != raw_plan:
+            raise ConformRefused("full stereo PCM, source or input plan changed during preparation")
+        result = dict(schema="splice87.pcm-carrier/1", plan=str(plan_path), plan_sha256=hashlib.sha256(raw_plan).hexdigest(),
+                      audio_id=audio_id, source=dict(path=str(source), sha256=source_sha),
+                      carrier=dict(path=str(movie), sha256=file_digest(movie), video_rate="30/1"),
+                      pcm=dict(sha256=pcm.hexdigest(), format="s16le", channels=2, layout="stereo", rate=48000, samples=samples,
+                               source_range_samples=[low * 1600, high * 1600]))
+        with pending_path.open("x") as pending:
+            json.dump(result, pending, indent=2)
+            pending.write("\n")
+        os.replace(pending_path, receipt)
+        return result
+    except BaseException:
+        movie.unlink(missing_ok=True)
+        pending_path.unlink(missing_ok=True)
+        if renders.is_dir():
+            renders.rmdir()
+        folder.rmdir()
+        raise
+
+
 def _fraction(value):
     try:
         return Fraction(value)
@@ -949,6 +1069,10 @@ def _fraction(value):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
+    pcm = sub.add_parser("prepare-pcm-carrier", help="prepare a verified 30 fps MOV for an explicit native audio row")
+    pcm.add_argument("--plan", required=True)
+    pcm.add_argument("--audio-id", required=True)
+    pcm.add_argument("--folder", required=True, help="a new folder for the MOV and its lineage receipt")
     r = sub.add_parser("range")
     r.add_argument("file")
     r.add_argument("--in", dest="start", type=_fraction, required=True)
@@ -973,6 +1097,9 @@ def main(argv=None):
     v.add_argument("--audio-tolerance-ms", type=int)
     a = ap.parse_args(argv)
     try:
+        if a.cmd == "prepare-pcm-carrier":
+            print(json.dumps(prepare_pcm_carrier(a.plan, a.audio_id, a.folder), indent=2))
+            return 0
         if a.cmd == "range":
             check_speed(a.speed)
             table = load_source(a.file)
@@ -996,7 +1123,7 @@ def main(argv=None):
         print(json.dumps({"ok": False, "refused": error.reason, "alternatives": list(error.alternatives),
                           "evidence": error.evidence}, indent=2))
         return 2
-    except (OSError, ValueError, KeyError) as error:
+    except (OSError, ValueError, KeyError, wave.Error, subprocess.TimeoutExpired) as error:
         print(f"source_conform: {error}", file=sys.stderr)
         return 2
 
