@@ -25,6 +25,7 @@ comic, memory, introduce. tone: calm, nostalgic, neutral, energetic, comedic, te
 motion.speed is % of the frame per second (analyze_footage.py's pan_speed); dir is left, right, up, down, in, out,
 none. luma 0..1, hue in degrees, subject x/y 0..1. kind: video, photo, graphic, map. audio: dialogue, ambience,
 music, silence, effect.
+For a map paired with video, set both sides' place to the same verified name and use map.places_verified: true.
 
 THE RULE. A straight cut is always available and is the default. Another transition is chosen only when its
 conditions hold AND it scores at least 0.15 above the cut: an elaborate transition that is merely possible loses.
@@ -224,10 +225,17 @@ def _n_freeze(j):
 
 def _n_map(j):
     o, i = j["out"], j["in"]
+    a, b = o.get("place"), i.get("place")
+    known = all(isinstance(place, str) and place.strip() for place in (a, b))
+    places_verified = _g(j, "map", "places_verified") is True
+    if "map" in (o.get("kind"), i.get("kind")):
+        if "video" not in (o.get("kind"), i.get("kind")) or not known or a != b:
+            return ["a map and footage of the same known place (out.place == in.place)"]
+        return [] if places_verified else ["the map marker and footage location verified (map.places_verified: true)"]
     miss = []
-    if not (o.get("place") and i.get("place") and o.get("place") != i.get("place")):
+    if not known or a == b:
         miss.append("two different, known places (out.place, in.place)")
-    if not _g(j, "map", "route_verified") and not _g(j, "map", "places_verified"):
+    if not places_verified and _g(j, "map", "route_verified") is not True:
         miss.append("verified places or route (map.route_verified or map.places_verified); routes are never invented")
     return miss
 
@@ -317,7 +325,7 @@ T = {
                         independent="motion_kit photo_card + xfade"),
     "freeze-intro": dict(job="stop on a person or place to introduce them", card="MO3", needs=_n_freeze,
                          native="Premiere: Frame Hold segment + motion_kit lower_third", independent="render frame hold"),
-    "map": dict(job="geography carries us from one verified place to the next", card="MP6", needs=_n_map,
+    "map": dict(job="geography links verified places or hands between a map and the footage of its place", card="MP6", needs=_n_map,
                 native="motion_kit route_map / map_window between the shots", independent="motion_kit"),
     "split-screen": dict(job="two things side by side: then and now, here and there", card="ED5", needs=_n_split,
                          native="Premiere: Crop + Motion on two tracks", independent="ffmpeg hstack/vstack"),

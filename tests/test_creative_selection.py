@@ -54,6 +54,19 @@ class Transitions(unittest.TestCase):
         self.assertNotEqual(ts.choose(j)["choice"], "map")
         j["map"] = {"places_verified": True}
         self.assertEqual(ts.choose(j)["choice"], "map")
+        j["map"] = {"places_verified": "false", "route_verified": 1}
+        self.assertNotEqual(ts.choose(j)["choice"], "map")
+
+    def test_map_and_video_require_the_same_verified_place_in_either_direction(self):
+        map_side = {"kind": "map", "place": "A"}
+        video_side = {"kind": "video", "place": "A"}
+        for out, incoming in ((map_side, video_side), (video_side, map_side)):
+            j = {"intent": "place-change", "out": out, "in": incoming, "map": {"route_verified": True}}
+            self.assertNotEqual(ts.choose(j)["choice"], "map")
+            j["map"]["places_verified"] = True
+            self.assertEqual(ts.choose(j)["choice"], "map")
+            j["in"] = {**incoming, "place": "B"}
+            self.assertNotEqual(ts.choose(j)["choice"], "map")
 
     def test_memory_photo_to_video(self):
         j = {"intent": "memory", "tone": "nostalgic", "out": {"kind": "photo", "place": "P", "subject": {"x": 0.4, "y": 0.5}},

@@ -32,6 +32,8 @@ CAN_RENDER = platform.system() == "Darwin" and bool(shutil.which("swiftc")) and 
 needs_render = unittest.skipUnless(CAN_RENDER, "rendering needs macOS with swiftc and ffmpeg")
 ROUTE = {"places": [{"name": "Limaria"}, {"name": "Cuzco-U", "lon": -72.0, "lat": -13.5}], "route_kind": "symbolic"}
 
+FOOTAGE_PLACE = {"name": "Cuzco-U", "evidence": "Synthetic footage location in this fixture"}
+
 
 def setUpModule():
     ENV.apply()
@@ -92,6 +94,41 @@ def still(spec, frame, size):
     d.mkdir()
     r = mk.run_renderer(sp, "--still", frame, "--png", d, size=size)
     return sm.read_png(Path(r.stdout.strip().splitlines()[-1]))
+
+
+class HandoffEvidence(unittest.TestCase):
+    def test_requires_named_footage_evidence_before_a_handoff(self):
+        ct = {"map": ROUTE, "handoff": True}
+        for evidence in (None, {"name": "Cuzco-U"}, {"name": "Cuzco-U", "evidence": " "}):
+            with self.subTest(evidence=evidence), self.assertRaisesRegex(mk.KitError, "needs footage_place"):
+                build("map_window", dict(ct, footage_place=evidence), treatment_style("documentary"))
+        with self.assertRaisesRegex(mk.KitError, "must match one unambiguous map marker"):
+            build("map_window", dict(ct, footage_place=FOOTAGE_PLACE, handoff={"anchor": "Limaria"}),
+                  treatment_style("documentary"))
+        with self.assertRaisesRegex(mk.KitError, "not one of the map's places"):
+            build("map_window", dict(ct, footage_place=FOOTAGE_PLACE, handoff={"anchor": [-73, -13.5]}),
+                  treatment_style("documentary"))
+
+    def test_coordinates_must_resolve_to_the_verified_marker(self):
+        ct = {"map": ROUTE, "footage_place": FOOTAGE_PLACE, "handoff": {"anchor": [-72.0, -13.5]}}
+        k, _ = build("map_window", ct, treatment_style("documentary"))
+        self.assertEqual(k.meta["window"]["anchor"]["place"], FOOTAGE_PLACE["name"])
+        self.assertEqual(k.meta["window"]["footage_place"], FOOTAGE_PLACE)
+
+    def test_a_repeated_place_name_needs_a_coordinate_anchor(self):
+        places = [*ROUTE["places"], {"name": FOOTAGE_PLACE["name"], "lon": -74, "lat": -14}]
+        ct = {"map": {**ROUTE, "places": places}, "footage_place": FOOTAGE_PLACE, "handoff": True}
+        with self.assertRaisesRegex(mk.KitError, "must match one unambiguous map marker"):
+            build("map_window", ct, treatment_style("documentary"))
+        ct["handoff"] = {"anchor": [-74, -14]}
+        k, _ = build("map_window", ct, treatment_style("documentary"))
+        self.assertEqual(k.meta["window"]["anchor"]["lon"], -74)
+
+    def test_return_needs_a_full_footage_hold(self):
+        ct = {"map": ROUTE, "footage_place": FOOTAGE_PLACE, "handoff": {"grow_s": 1.2},
+              "open_at_s": 7.0, "close_at_s": 8.3}
+        with self.assertRaisesRegex(mk.KitError, "after the iris is fully open"):
+            build("map_window", ct, treatment_style("documentary"))
 
 
 @needs_render
@@ -176,7 +213,7 @@ class MapHandoff(unittest.TestCase):
     def setUpClass(cls):
         cls.out = WORK["tmp"] / "handoff"
         c = WORK["tmp"] / "handoff.json"
-        c.write_text(json.dumps({"map": ROUTE, "handoff": {"anchor": "Cuzco-U", "grow_s": 1.2, "feather_px": 0}, "open_at_s": 7.0}))
+        c.write_text(json.dumps({"map": ROUTE, "footage_place": FOOTAGE_PLACE, "handoff": {"anchor": "Cuzco-U", "grow_s": 1.2, "feather_px": 0}, "open_at_s": 7.0}))
         st = WORK["tmp"] / "hstyle.json"
         st.write_text(json.dumps(mk.make_style("clean-editorial", 0, "f")))
         cls.man = mk.render_component("map_window", st, c, cls.out, size=(320, 180), do_preview=False)
@@ -221,7 +258,7 @@ class MapHandoff(unittest.TestCase):
         for bad, text in (({"anchor": "Nowhere"}, "not one of the map's places"), ({"grow_s": 0.3}, "at least 0.6 s"),
                           ({"ease": "wobble"}, "not an easing name")):
             c = WORK["tmp"] / "bad.json"
-            c.write_text(json.dumps({"map": ROUTE, "handoff": bad}))
+            c.write_text(json.dumps({"map": ROUTE, "footage_place": FOOTAGE_PLACE, "handoff": bad}))
             with self.assertRaises(mk.KitError) as e:
                 mk.render_component("map_window", st, c, WORK["tmp"] / "bad-out", size=(320, 180), do_preview=False, spec_only=True)
             self.assertIn(text, str(e.exception))
@@ -230,10 +267,41 @@ class MapHandoff(unittest.TestCase):
     def test_a_region_map_cannot_hand_off_because_it_has_no_place_to_open_on(self):
         st = WORK["tmp"] / "hstyle.json"
         c = WORK["tmp"] / "reg.json"
-        c.write_text(json.dumps({"map": {"regions": ["Andoria"]}, "handoff": True}))
+        c.write_text(json.dumps({"map": {"regions": ["Andoria"]}, "footage_place": FOOTAGE_PLACE, "handoff": True}))
         with self.assertRaises(mk.KitError) as e:
             mk.render_component("map_window", st, c, WORK["tmp"] / "reg-out", size=(320, 180), do_preview=False, spec_only=True)
         self.assertIn("places", str(e.exception))
+
+
+@needs_render
+class PortraitMapReturn(unittest.TestCase):
+    def test_full_footage_then_the_iris_returns_to_the_same_marker(self):
+        out = WORK["tmp"] / "return"
+        c = WORK["tmp"] / "return.json"
+        c.write_text(json.dumps({"map": ROUTE, "footage_place": FOOTAGE_PLACE, "open_at_s": 8.0, "close_at_s": 10.0,
+                                 "handoff": {"grow_s": 1.2, "feather_px": 0, "drift_px": [80, -80]}}))
+        st = WORK["tmp"] / "returnstyle.json"
+        st.write_text(json.dumps(treatment_style("documentary")))
+        w, h = 180, 320
+        mk.render_component("map_window", st, c, out, size=(w, h), do_preview=False)
+        man = json.loads((out / "manifest.json").read_text())
+        win = man["window"]
+        self.assertEqual(win["footage_place"], FOOTAGE_PLACE)
+        self.assertAlmostEqual(win["closed_at_s"], 11.2)
+
+        def alpha(t):
+            return subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-ss", str(t), "-i", str(out / "return.mov"),
+                                   "-frames:v", "1", "-vf", "alphaextract,format=gray", "-f", "rawvideo", "-"],
+                                  capture_output=True, check=True).stdout
+
+        self.assertLess(max(alpha(9.8)), 15, "full frame is footage after the camera drift")
+        nearly_closed = alpha(11.13)
+        fx, fy = win["anchor"]["frame"]
+        unit = min(w, h) / 1080
+        ax, ay = round(fx * w - 80 * unit), round(fy * h + 80 * unit)
+        self.assertLess(nearly_closed[ay * w + ax], 15, "last opening is on the displaced marker")
+        self.assertGreater(min(nearly_closed[i] for i in (0, w - 1, (h - 1) * w, w * h - 1)), 240)
+        self.assertGreater(min(alpha(11.4)), 240, "the map covers the full frame again")
 
 
 @needs_render
@@ -245,7 +313,7 @@ class HandoffCalm(unittest.TestCase):
     def setUpClass(cls):
         cls.out = WORK["tmp"] / "calm"
         c = WORK["tmp"] / "calm.json"
-        c.write_text(json.dumps({"map": ROUTE, "handoff": {"anchor": "Cuzco-U", "grow_s": 1.2, "feather_px": 0, "drift_px": cls.DRIFT}, "open_at_s": 7.0}))
+        c.write_text(json.dumps({"map": ROUTE, "footage_place": FOOTAGE_PLACE, "handoff": {"anchor": "Cuzco-U", "grow_s": 1.2, "feather_px": 0, "drift_px": cls.DRIFT}, "open_at_s": 7.0}))
         st = WORK["tmp"] / "calmstyle.json"
         st.write_text(json.dumps(mk.make_style("clean-editorial", 0, "f")))
         mk.render_component("map_window", st, c, cls.out, size=(320, 180), do_preview=False)
@@ -281,7 +349,7 @@ class HandoffCalm(unittest.TestCase):
         def warnings_for(name, open_at, out_s):
             out = WORK["tmp"] / name
             c = WORK["tmp"] / f"{name}.json"
-            c.write_text(json.dumps({"map": ROUTE, "handoff": {"anchor": "Cuzco-U", "grow_s": 1.2, "feather_px": 0, "labels_out_s": out_s}, "open_at_s": open_at}))
+            c.write_text(json.dumps({"map": ROUTE, "footage_place": FOOTAGE_PLACE, "handoff": {"anchor": "Cuzco-U", "grow_s": 1.2, "feather_px": 0, "labels_out_s": out_s}, "open_at_s": open_at}))
             mk.render_component("map_window", WORK["tmp"] / "calmstyle.json", c, out, size=(320, 180), do_preview=False, spec_only=True)
             man = json.loads((out / "manifest.json").read_text())
             return [w for w in man.get("warnings") or [] if w.startswith("handoff:")]
@@ -299,7 +367,7 @@ class HandoffCalm(unittest.TestCase):
             st = WORK["tmp"] / f"ls{scale_opt}.style.json"
             st.write_text(json.dumps(style))
             c = WORK["tmp"] / f"ls{scale_opt}.json"
-            c.write_text(json.dumps({"map": {**ROUTE, "highlight": ["Andoria"]}, "handoff": {"anchor": "Cuzco-U", "grow_s": 1.2}, "open_at_s": 14.0}))
+            c.write_text(json.dumps({"map": {**ROUTE, "highlight": ["Andoria"]}, "footage_place": FOOTAGE_PLACE, "handoff": {"anchor": "Cuzco-U", "grow_s": 1.2}, "open_at_s": 14.0}))
             out = WORK["tmp"] / f"ls{scale_opt}"
             mk.render_component("map_window", st, c, out, size=(320, 180), do_preview=False, spec_only=True)
             spec = json.loads((out / "spec.json").read_text())
@@ -317,7 +385,7 @@ class HandoffCalm(unittest.TestCase):
             st = WORK["tmp"] / f"{tag}.style.json"
             st.write_text(json.dumps(style))
             c = WORK["tmp"] / f"{tag}.json"
-            c.write_text(json.dumps({"map": {**ROUTE, "highlight": ["Andoria"]}, "handoff": {"anchor": "Cuzco-U", "grow_s": 1.2}, "open_at_s": 14.0}))
+            c.write_text(json.dumps({"map": {**ROUTE, "highlight": ["Andoria"]}, "footage_place": FOOTAGE_PLACE, "handoff": {"anchor": "Cuzco-U", "grow_s": 1.2}, "open_at_s": 14.0}))
             out = WORK["tmp"] / tag
             mk.render_component("map_window", st, c, out, size=(180, 320), do_preview=False, spec_only=True)
             spec = json.loads((out / "spec.json").read_text())
@@ -336,7 +404,7 @@ class HandoffCalm(unittest.TestCase):
             places = [{"name": "Limaria", "sub": "65.0 N"}, {"name": "Cuzco-U", "lon": -72.0, "lat": -13.5, "sub": "13.5 S"}]
             c = WORK["tmp"] / f"{tag}.json"
             c.write_text(json.dumps({"map": {"places": places, "route_kind": "symbolic", "highlight": ["Andoria"], "region_label_dy": dy},
-                                     "handoff": {"anchor": "Cuzco-U", "grow_s": 1.2}, "open_at_s": 14.0}))
+                                     "footage_place": FOOTAGE_PLACE, "handoff": {"anchor": "Cuzco-U", "grow_s": 1.2}, "open_at_s": 14.0}))
             out = WORK["tmp"] / tag
             mk.render_component("map_window", st, c, out, size=(320, 180), do_preview=False, spec_only=True)
             return json.loads((out / "spec.json").read_text())
@@ -365,7 +433,7 @@ class HandoffCalm(unittest.TestCase):
             places = [{"name": "Limaria", "sub": "65.0 N"}, {"name": "Cuzco-U", "lon": -72.0, "lat": -13.5, "sub": "13.5 S"}]
             c = WORK["tmp"] / f"{tag}.json"
             c.write_text(json.dumps({"map": {"places": places, "route_kind": "symbolic", "highlight": ["Andoria"], "region_label_dy": dy},
-                                     "handoff": {"anchor": "Cuzco-U", "grow_s": 1.2}, "open_at_s": 14.0}))
+                                     "footage_place": FOOTAGE_PLACE, "handoff": {"anchor": "Cuzco-U", "grow_s": 1.2}, "open_at_s": 14.0}))
             out = WORK["tmp"] / tag
             mk.render_component("map_window", st, c, out, size=(320, 180), do_preview=False, spec_only=True)
             man = json.loads((out / "manifest.json").read_text())
@@ -389,8 +457,8 @@ class HandoffCalm(unittest.TestCase):
         cam, hole = self.spec["camera"]["animate"], self.manifest_matte_hole()
         for axis in ("x", "y"):
             self.assertEqual([q["f"] for q in cam[axis]], [q["f"] for q in hole[axis]])
-            for a, b in zip(cam[axis], hole[axis]):     # the camera moves the picture the other way; y is down for the camera and up for the hole
-                self.assertAlmostEqual(b["v"], -a["v"] if axis == "x" else a["v"], places=3)
+            for a, b in zip(cam[axis], hole[axis]):
+                self.assertAlmostEqual(b["v"], -a["v"], places=3)
         for L in self.spec["layers"]:
             self.assertIn(L.get("z", 1), (0, 1), f"{L.get('id')}: a layer at another depth would slide differently from the hole")
         f_a, f_b = cam["x"][1]["f"], cam["x"][2]["f"]
@@ -399,12 +467,12 @@ class HandoffCalm(unittest.TestCase):
             cx, cy, n = self.hole_bbox(t)
             self.assertGreater(n, 30)
             self.assertAlmostEqual(cx, ax - self.DRIFT[0] * frac / 6, delta=1.6, msg=f"hole centre x at {t:.2f}s")
-            self.assertAlmostEqual(cy, ay + self.DRIFT[1] * frac / 6, delta=1.6, msg=f"hole centre y at {t:.2f}s")
+            self.assertAlmostEqual(cy, ay - self.DRIFT[1] * frac / 6, delta=1.6, msg=f"hole centre y at {t:.2f}s")
 
     def test_a_highlighted_region_name_leaves_with_the_other_labels(self):
         st = WORK["tmp"] / "calmstyle.json"
         c = WORK["tmp"] / "calm-hl.json"
-        c.write_text(json.dumps({"map": {**ROUTE, "highlight": ["Andoria"]}, "handoff": {"anchor": "Cuzco-U"}, "open_at_s": 7.0}))
+        c.write_text(json.dumps({"map": {**ROUTE, "highlight": ["Andoria"]}, "footage_place": FOOTAGE_PLACE, "handoff": {"anchor": "Cuzco-U"}, "open_at_s": 7.0}))
         out = WORK["tmp"] / "calm-hl"
         mk.render_component("map_window", st, c, out, size=(320, 180), do_preview=False, spec_only=True)
         sp = json.loads((out / "spec.json").read_text())
@@ -419,7 +487,7 @@ class HandoffCalm(unittest.TestCase):
     def test_rim_and_the_old_text_hold_are_available_on_request_and_bad_values_are_refused(self):
         st = WORK["tmp"] / "calmstyle.json"
         c = WORK["tmp"] / "calm-rim.json"
-        c.write_text(json.dumps({"map": ROUTE, "handoff": {"anchor": "Cuzco-U", "rim": True, "labels_out_s": 0}, "open_at_s": 7.0}))
+        c.write_text(json.dumps({"map": ROUTE, "footage_place": FOOTAGE_PLACE, "handoff": {"anchor": "Cuzco-U", "rim": True, "labels_out_s": 0}, "open_at_s": 7.0}))
         out = WORK["tmp"] / "calm-rim"
         mk.render_component("map_window", st, c, out, size=(320, 180), do_preview=False, spec_only=True)
         sp = json.loads((out / "spec.json").read_text())
@@ -427,7 +495,7 @@ class HandoffCalm(unittest.TestCase):
         self.assertTrue(all("fade" not in L["animate"] or all(q["v"] == 1 for q in L["animate"]["fade"][:-1]) for L in sp["layers"] if L["type"] == "text"),
                         "labels_out_s 0 leaves the text for the iris to cover")
         for bad, text in (({"labels_out_s": 9}, "labels_out_s"), ({"drift_px": [500, 0]}, "drift_px"), ({"drift_px": [1]}, "drift_px")):
-            c.write_text(json.dumps({"map": ROUTE, "handoff": {"anchor": "Cuzco-U", **bad}, "open_at_s": 7.0}))
+            c.write_text(json.dumps({"map": ROUTE, "footage_place": FOOTAGE_PLACE, "handoff": {"anchor": "Cuzco-U", **bad}, "open_at_s": 7.0}))
             with self.assertRaises(mk.KitError) as e:
                 mk.render_component("map_window", st, c, WORK["tmp"] / "calm-bad", size=(320, 180), do_preview=False, spec_only=True)
             self.assertIn(text, str(e.exception))

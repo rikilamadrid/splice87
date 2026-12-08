@@ -63,7 +63,7 @@ contemporary-infographic) can be chosen per film from family, film type, tone an
   - a dissolve onto the exact place (Cyprus [obs]);
   - a circular or rounded window opening in the map with footage behind it, then closing back to the same map framing
     (WorstWar 0:14, 3:47 [obs]).
-- **Build:** K `map_window` (an animated hole; footage on the track below). Use N for the cut or dissolve.
+- **Build:** K `map_window` with `handoff` checks the declared footage location against its marker and can close back to that map. Record how the footage location was verified in `footage_place.evidence`. Use N for the cut or dissolve, with the same verified place on both sides.
 - **Leave out when:** the window effect is used more than twice per film.
 
 ## MP7 · Globe to place

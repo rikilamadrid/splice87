@@ -3272,8 +3272,8 @@ def c_map_window(k, ct):
     else:
         raise KitError("map needs places (a route map) or regions (a region highlight)")
     t_open = float(ct.get("open_at_s", t_still + 0.6))
-    if ct.get("handoff"):
-        return map_handoff(k, ct, inner, wk, t_open, e_in_name="enter")
+    if ct.get("handoff") is not None and ct["handoff"] is not False:
+        return map_handoff(k, ct, t_open)
     t_close = float(ct.get("close_at_s", t_open + 4.5))
     if t_close <= t_open + 1.0:
         raise KitError("close_at_s must be at least 1 s after open_at_s")
@@ -3301,63 +3301,77 @@ def c_map_window(k, ct):
 HANDOFF_EASE = "bezier(0.45,0,0.35,1)"  # an iris that eases in and out; the style's `enter` curve front-loads it
 
 
-def map_handoff(k, ct, inner, window_kind, t_open, e_in_name="enter"):
-    """The map hands the picture to footage of the place it has just shown: a window opens on the place's own marker,
-    grows until it has taken the whole frame, and the map is gone (the movie ends fully transparent over the footage).
-
-    content: `handoff`: true | {"anchor": place name or [lon, lat] (default: the last place), "grow_s": 1.5,
-    "start_radius": 0.05 (fraction of the frame height), "feather_px": 14 (soft edge of the hole),
-    "ease": bezier(0.45,0,0.35,1), "labels_out_s": 0.5, "rim": false, "drift_px": [0, 0]}. The window is a
-    circle centred where the map shows the anchor, never at a fixed rect. The map's text fades out over `labels_out_s`
-    and is gone when the hole opens, so the iris never wipes a word mid-read (0 keeps the text until the iris covers it).
-    `rim` draws a stroked ring on the iris edge; it is off by default because it reads as a magnifier. `drift_px`
-    [dx, dy] slides the whole map slowly from half a second before the hole opens to its full size, the way a held
-    plate breathes; the hole's centre carries the same slide, so the iris stays on the marker for the whole growth.
-    The footage is the editor's: on the track below, the place's own footage from the frame the hole opens (a push-out
-    from 1.06x suits it). Honest limit: without `drift_px` the map is a frozen frame while the window grows."""
-    h = ct["handoff"] if isinstance(ct["handoff"], dict) else {}
-    if "places" not in inner:
+def map_handoff(k, ct, t_open):
+    """Open an iris on the verified footage location's marker, optionally closing it back to the map."""
+    h = ct["handoff"]
+    if h is True:
+        h = {}
+    if not isinstance(h, dict):
+        raise KitError("handoff must be true or an object")
+    places = k.meta["honesty"].get("places")
+    if not places:
         raise KitError("handoff needs a route map (places): the window opens on one of its places")
-    places = resolve_places(k, inner)
-    anchor = h.get("anchor")
-    if anchor is None:
-        pt = places[-1]
-        lon, lat, name = pt["lon"], pt["lat"], pt["name"]
-    elif isinstance(anchor, (list, tuple)) and len(anchor) == 2:
-        lon, lat, name = float(anchor[0]), float(anchor[1]), None
+
+    footage = ct.get("footage_place")
+    if not isinstance(footage, dict) or any(not isinstance(footage.get(key), str) or not footage[key].strip()
+                                            for key in ("name", "evidence")):
+        raise KitError("handoff needs footage_place: {name, evidence} identifying where the footage was filmed and how it was verified")
+    name = footage["name"]
+    anchor = h.get("anchor", name)
+    if isinstance(anchor, (list, tuple)):
+        found = [p for p in places if [p["lon"], p["lat"]] == list(anchor)]
     else:
         found = [p for p in places if p["name"] == anchor]
-        if not found:
-            raise KitError(f"handoff anchor {anchor!r} is not one of the map's places ({', '.join(p['name'] for p in places)})")
-        lon, lat, name = found[0]["lon"], found[0]["lat"], anchor
+    if not found:
+        raise KitError(f"handoff anchor {anchor!r} is not one of the map's places")
+    matches = {(p["lon"], p["lat"]) for p in found if p["name"] == name}
+    if len(matches) != 1:
+        raise KitError(f"handoff footage_place {name!r} must match one unambiguous map marker at anchor {anchor!r}")
+    lon, lat = matches.pop()
     view = k.meta.get("view")
     if not view:
         raise KitError("handoff needs the map's view (route_map)")
     fx, fy = Proj(view, k.W, k.H).pt(lon, lat)
     if not (0.02 < fx < 0.98 and 0.02 < fy < 0.98):
         raise KitError(f"handoff anchor falls outside the map frame ({fx:.2f}, {fy:.2f})")
-    grow = float(h.get("grow_s", 1.5))
-    if grow < 0.6:
+    if not math.isfinite(t_open) or t_open < 0:
+        raise KitError("handoff open_at_s must be a nonnegative time")
+    grow = h.get("grow_s", 1.5)
+    if type(grow) not in (int, float) or not math.isfinite(grow) or grow < 0.6:
         raise KitError("handoff grow_s must be at least 0.6 s: a faster iris reads as a wipe, not an arrival")
     r0 = float(h.get("start_radius", 0.05)) * k.hu
     ax, ay = fx * k.wu, fy * k.hu
-    far = max(math.hypot(ax - cx, ay - cy) for cx in (0, k.wu) for cy in (0, k.hu))
+    drift = h.get("drift_px", [0, 0])
+    if not (isinstance(drift, (list, tuple)) and len(drift) == 2 and
+            all(type(v) in (int, float) and abs(v) <= 80 for v in drift)):
+        raise KitError("handoff drift_px is [dx, dy] in px at 1080p, each at most 80")
+    far = max(math.hypot(x - cx, y - cy)
+              for x, y in ((ax, ay), (ax - drift[0], ay - drift[1]))
+              for cx in (0, k.wu) for cy in (0, k.hu))
     R = far * 1.04
     s0 = max(r0 / R, 0.001)
     t_end_grow = t_open + grow
-    end = t_end_grow + 0.5
+    t_close = ct.get("close_at_s")
+    if t_close is not None:
+        if type(t_close) not in (int, float) or not math.isfinite(t_close) or t_close < t_end_grow + 0.5:
+            raise KitError("handoff close_at_s must be at least 0.5 s after the iris is fully open")
+        t_closed = t_close + grow
     e_in = h.get("ease") or HANDOFF_EASE
     if not isinstance(e_in, str) or not e_in.startswith(("bezier(", "in", "out", "linear")):
         raise KitError(f"handoff ease {e_in!r} is not an easing name or bezier(x1,y1,x2,y2)")
     keys = [{"f": 0, "v": 0.001}, {"f": k.f(t_open), "v": 0.001}, {"f": k.f(t_open) + 1, "v": s0, "ease": "linear"},
             {"f": k.f(t_end_grow), "v": 1.0, "ease": e_in}]
     rect = [round(k.fx(ax - R), 5), round(k.fy(ay - R), 5), round(k.fx(2 * R), 5), round(k.fy(2 * R), 5)]
-    rim_keys = keys + [{"f": k.f(t_end_grow + 0.2), "v": 1.0}]
     shown = [{"f": 0, "v": 0}, {"f": k.f(t_open), "v": 0}, {"f": k.f(t_open) + 1, "v": 1}]      # nothing at all before the window opens
+    if t_close is not None:
+        keys += [{"f": k.f(t_close), "v": 1.0}, {"f": k.f(t_closed) - 1, "v": s0, "ease": HANDOFF_EASE},
+                 {"f": k.f(t_closed), "v": 0.001}]
+        shown += [{"f": k.f(t_closed) - 1, "v": 1}, {"f": k.f(t_closed), "v": 0}]
     # the map's text goes before the iris does
     out_s = float(h.get("labels_out_s", 0.5))
     if out_s < 0 or out_s > max(t_open - 0.5, 0):
         raise KitError(f"handoff labels_out_s must be between 0 and open_at_s - 0.5 ({max(t_open - 0.5, 0):g} s), not {out_s:g}")
+    end = t_end_grow + 0.5 if t_close is None else t_closed + out_s + 1.0
     faded = []
     if out_s > 0:
         f1 = k.f(t_open)
@@ -3370,34 +3384,39 @@ def map_handoff(k, ct, inner, window_kind, t_open, e_in_name="enter"):
                 fade[:] = [q for q in fade if q["f"] < f0]       # the exit it was given for the end of the clip comes later than this one
             fade.append({"f": f0, "v": 1.0})
             fade.append({"f": f1, "v": 0.0, "ease": "inOutCubic"})
+            if t_close is not None:
+                fade += [{"f": k.f(t_closed), "v": 0.0},
+                         {"f": k.f(t_closed + out_s), "v": 1.0, "ease": "inOutCubic"}]
             faded.append(L.get("id"))
         revealing = sorted({L.get("id") for L in k.layers if L["type"] == "text" and life._arrived_frame(L) > f0})
         if revealing:
             k.warnings.append(f"handoff: labels_out_s {out_s:g} starts the labels' fade at {f0 / k.fps:.2f} s, before {', '.join(revealing)} "
                               f"finish revealing; shorten labels_out_s or open the window later")
         for L in k.layers:                      # region names are drawn inside the highlight's geo layer: they get the same exit
-            for al in L.get("areaLabels") or []:
+            labels = L.get("areaLabels") or []
+            for al in list(labels):
                 al["out"], al["outDur"] = f0, f1 - f0
                 faded.append(f"{L.get('id')}:{al.get('text')}")
+                if t_close is not None:
+                    labels.append({key: value for key, value in al.items() if key not in ("out", "outDur")}
+                                  | {"f": k.f(t_closed), "dur": k.f(out_s)})
     # a slow slide of the whole map; the hole's centre moves with it so the iris stays on the marker
-    drift = h.get("drift_px") or [0, 0]
-    if not (isinstance(drift, (list, tuple)) and len(drift) == 2 and all(isinstance(v, (int, float)) and abs(v) <= 80 for v in drift)):
-        raise KitError("handoff drift_px is [dx, dy] in px at 1080p, each at most 80")
     hole_anim = {"scale": keys, "opacity": shown}
     if any(drift):
         f_a, f_b = max(k.f(t_open) - k.f(0.5), 0), k.f(t_end_grow) + k.f(0.5)
         for axis, dv in (("x", drift[0]), ("y", drift[1])):
             if dv:
-                # camera x/y move the picture the other way (y is screen-down); the hole's x/y are picture offsets (y up)
+                # The camera moves right/down; the rect's x/y move the picture right/down.
                 k.cam.setdefault(axis, [{"f": 0, "v": 0}])
                 k.cam[axis] += [{"f": f_a, "v": 0}, {"f": f_b, "v": round(float(dv), 3), "ease": "linear"}]
-                hole_anim[axis] = [{"f": 0, "v": 0}, {"f": f_a, "v": 0}, {"f": f_b, "v": round(-float(dv) * (1 if axis == "x" else -1), 3), "ease": "linear"}]
+                hole_anim[axis] = [{"f": 0, "v": 0}, {"f": f_a, "v": 0}, {"f": f_b, "v": round(-float(dv), 3), "ease": "linear"}]
     rim = bool(h.get("rim", False))
     if rim:
         k.add({"type": "rect", "rect": rect, "stroke": alpha(k.pal["ink"], 0.85), "strokeWidth": 3, "radius": R, "z": 1,
-               "effects": k.shadow(18, 4, 0.35), "animate": {"scale": rim_keys, "opacity": shown}, "sfx": {"cue": "none"}}, "window-rim")
+               "effects": k.shadow(18, 4, 0.35), "animate": {"scale": keys, "opacity": shown}, "sfx": {"cue": "none"}}, "window-rim")
     feather = float(h.get("feather_px", 14))
-    k.meta["window"] = {"kind": "handoff", "shape": window_kind, "anchor": {"place": name, "lon": lon, "lat": lat, "frame": [round(fx, 4), round(fy, 4)]},
+    k.meta["window"] = {"kind": "handoff", "shape": "circle", "anchor": {"place": name, "lon": lon, "lat": lat, "frame": [round(fx, 4), round(fy, 4)]},
+                        "footage_place": {"name": name, "evidence": footage["evidence"].strip()},
                         "open_at_s": t_open, "full_at_s": round(t_end_grow, 3), "grow_s": grow, "feather_px": feather,
                         "start_radius_px": round(r0 * k.unit, 1), "rect": rect,
                         "matte": {"size": [k.W, k.H], "fps": k.fps, "frames": k.f(end), "background": "#000000", "safe": 0.9,
@@ -3408,6 +3427,10 @@ def map_handoff(k, ct, inner, window_kind, t_open, e_in_name="enter"):
                       "footage on the track below, starting at the first frame of the hole; nothing of the map remains after full_at_s")
     k.meta["timeline"]["handoff_open"] = round(t_open, 2)
     k.meta["timeline"]["handoff_full"] = round(t_end_grow, 2)
+    if t_close is not None:
+        k.meta["window"].update({"close_at_s": t_close, "closed_at_s": round(t_closed, 3)})
+        k.meta["note"] = ("handoff: put the verified place's footage on the track below from open_at_s to closed_at_s; "
+                          "the iris opens to full footage and closes back to the map on the same marker")
     return end
 
 
@@ -4123,9 +4146,10 @@ COMPONENTS = {
         "gap_s?": "seconds between arrivals (1.5-3)"}},
     "map_window": {"fn": c_map_window, "opaque": True, "job": "open a window in a map onto the footage below", "schema": {
         "map": "route_map content (places) or region_highlight content (regions)", "window?": "circle | rounded", "window_rect?": "[x, y, w, h] fractions",
-        "open_at_s?": "after the map has revealed", "close_at_s?": "open + 4.5",
-        "handoff?": "true | {anchor?: place name or [lon, lat] (default the last place), grow_s?: 1.5, start_radius?: 0.05, feather_px?: 14, ease?: bezier(0.45,0,0.35,1)}: instead of a window that closes again, "
-                    "a circle opens on the anchor's own marker and grows until the frame is footage (the movie ends fully transparent)"}},
+        "open_at_s?": "after the map has revealed", "close_at_s?": "plain window: open + 4.5; handoff: optional return starting at least 0.5 s after full coverage",
+        "footage_place?": "{name, evidence} required for handoff: verified filming location and a reference to the verification",
+        "handoff?": "true | {anchor?: place name or [lon, lat] on the named footage marker (default: footage_place.name), grow_s?: 1.5, start_radius?: 0.05, "
+                    "feather_px?: 14, ease?: bezier(0.45,0,0.35,1)}: a circle expands from the verified marker until the frame is footage"}},
     "chapter": {"fn": c_chapter, "opaque": True, "job": "start a part of the film", "schema": {
         "title": "text", "number?": "1 or '01'", "sub?": "one line", "duration_s?": "6"}},
     "type_behind": {"fn": c_type_behind, "opaque": True, "job": "set a title behind the subject of a photograph", "schema": {
