@@ -3313,21 +3313,34 @@ def map_handoff(k, ct, t_open):
         raise KitError("handoff needs a route map (places): the window opens on one of its places")
 
     footage = ct.get("footage_place")
-    if not isinstance(footage, dict) or any(not isinstance(footage.get(key), str) or not footage[key].strip()
-                                            for key in ("name", "evidence")):
-        raise KitError("handoff needs footage_place: {name, evidence} identifying where the footage was filmed and how it was verified")
-    name = footage["name"]
-    anchor = h.get("anchor", name)
-    if isinstance(anchor, (list, tuple)):
-        found = [p for p in places if [p["lon"], p["lat"]] == list(anchor)]
+    if "footage_place" not in ct:
+        # Older graphics specs may be rendered again, with their original marker selection and no place claim.
+        anchor = h.get("anchor")
+        name = None
+        if isinstance(anchor, (list, tuple)) and len(anchor) == 2:
+            lon, lat = map(float, anchor)
+        else:
+            point = places[-1] if anchor is None else next((p for p in places if p["name"] == anchor), None)
+            if point is None:
+                raise KitError(f"handoff anchor {anchor!r} is not one of the map's places")
+            lon, lat, name = point["lon"], point["lat"], point["name"]
+        k.warnings.append("handoff: legacy overlay has no verified footage place; attach footage_place before editorial use")
     else:
-        found = [p for p in places if p["name"] == anchor]
-    if not found:
-        raise KitError(f"handoff anchor {anchor!r} is not one of the map's places")
-    matches = {(p["lon"], p["lat"]) for p in found if p["name"] == name}
-    if len(matches) != 1:
-        raise KitError(f"handoff footage_place {name!r} must match one unambiguous map marker at anchor {anchor!r}")
-    lon, lat = matches.pop()
+        if not isinstance(footage, dict) or any(not isinstance(footage.get(key), str) or not footage[key].strip()
+                                                for key in ("name", "evidence")):
+            raise KitError("handoff needs footage_place: {name, evidence} identifying where the footage was filmed and how it was verified")
+        name = footage["name"]
+        anchor = h.get("anchor", name)
+        if isinstance(anchor, (list, tuple)):
+            found = [p for p in places if [p["lon"], p["lat"]] == list(anchor)]
+        else:
+            found = [p for p in places if p["name"] == anchor]
+        if not found:
+            raise KitError(f"handoff anchor {anchor!r} is not one of the map's places")
+        matches = {(p["lon"], p["lat"]) for p in found if p["name"] == name}
+        if len(matches) != 1:
+            raise KitError(f"handoff footage_place {name!r} must match one unambiguous map marker at anchor {anchor!r}")
+        lon, lat = matches.pop()
     view = k.meta.get("view")
     if not view:
         raise KitError("handoff needs the map's view (route_map)")
@@ -3351,7 +3364,7 @@ def map_handoff(k, ct, t_open):
     R = far * 1.04
     s0 = max(r0 / R, 0.001)
     t_end_grow = t_open + grow
-    t_close = ct.get("close_at_s")
+    t_close = ct.get("close_at_s") if footage else None
     if t_close is not None:
         if type(t_close) not in (int, float) or not math.isfinite(t_close) or t_close < t_end_grow + 0.5:
             raise KitError("handoff close_at_s must be at least 0.5 s after the iris is fully open")
@@ -3416,7 +3429,7 @@ def map_handoff(k, ct, t_open):
                "effects": k.shadow(18, 4, 0.35), "animate": {"scale": keys, "opacity": shown}, "sfx": {"cue": "none"}}, "window-rim")
     feather = float(h.get("feather_px", 14))
     k.meta["window"] = {"kind": "handoff", "shape": "circle", "anchor": {"place": name, "lon": lon, "lat": lat, "frame": [round(fx, 4), round(fy, 4)]},
-                        "footage_place": {"name": name, "evidence": footage["evidence"].strip()},
+                        "footage_place": {"name": name, "evidence": footage["evidence"].strip()} if footage else None,
                         "open_at_s": t_open, "full_at_s": round(t_end_grow, 3), "grow_s": grow, "feather_px": feather,
                         "start_radius_px": round(r0 * k.unit, 1), "rect": rect,
                         "matte": {"size": [k.W, k.H], "fps": k.fps, "frames": k.f(end), "background": "#000000", "safe": 0.9,

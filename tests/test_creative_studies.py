@@ -97,6 +97,15 @@ def still(spec, frame, size):
 
 
 class HandoffEvidence(unittest.TestCase):
+    def test_legacy_overlay_renders_without_claiming_a_verified_place(self):
+        ct = {"map": ROUTE, "handoff": True, "open_at_s": 7.0, "close_at_s": 11.0}
+        k, _ = build("map_window", ct, treatment_style("documentary"))
+        window = k.meta["window"]
+        self.assertEqual(window["anchor"]["place"], FOOTAGE_PLACE["name"])
+        self.assertIsNone(window["footage_place"])
+        self.assertNotIn("close_at_s", window)
+        self.assertTrue(any("no verified footage place" in warning for warning in k.warnings))
+
     def test_requires_named_footage_evidence_before_a_handoff(self):
         ct = {"map": ROUTE, "handoff": True}
         for evidence in (None, {"name": "Cuzco-U"}, {"name": "Cuzco-U", "evidence": " "}):
