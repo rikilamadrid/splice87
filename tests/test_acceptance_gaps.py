@@ -4,6 +4,7 @@ the removal loop of a surgical update, and picture presence for background items
 
     python3 tests/test_acceptance_gaps.py
 """
+import errno
 import json
 import shlex
 import sys
@@ -206,6 +207,28 @@ class ReadbackEvidence(unittest.TestCase):
                 call("get_project_info", {}), call("get_active_sequence", {}), call("get_timeline_clips", {"trackType": "all"}),
                 call("get_project_info", {}), call("get_active_sequence", {}),
             ])
+
+    def test_partial_write_can_retry_and_publication_never_replaces_existing_evidence(self):
+        def partial_write(_rows, stream, **_options):
+            stream.write("[")
+            stream.flush()
+            raise OSError(errno.ENOSPC, "disk full")
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            log = root / "raw.json"
+            with patch.object(evidence.json, "dump", side_effect=partial_write):
+                with self.assertRaises(OSError) as failure:
+                    evidence.publish_capture(log, self.rows)
+                self.assertEqual(failure.exception.errno, errno.ENOSPC)
+                self.assertEqual(list(root.iterdir()), [])
+            evidence.publish_capture(log, self.rows)
+            previous = log.read_bytes()
+            self.assertEqual(json.loads(previous), self.rows)
+            with self.assertRaises(FileExistsError):
+                evidence.publish_capture(log, [])
+            self.assertEqual(log.read_bytes(), previous)
+            self.assertEqual(list(root.iterdir()), [log])
 
     def test_bracketed_capture_compares_successfully_and_drops_an_unexpected_clip_id(self):
         with tempfile.TemporaryDirectory() as temp:

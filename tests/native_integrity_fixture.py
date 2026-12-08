@@ -10,6 +10,7 @@ from pathlib import Path
 import shlex
 import subprocess
 import sys
+import tempfile
 import time
 
 
@@ -156,11 +157,22 @@ def capture_readback(project, log, project_file, sequence_name, sequence_id, see
                                     sequence_name, sequence_id, ids)
     except (native_build.BuildError, premiere_client.ClientError) as error:
         raise ValueError(str(error)) from error
-    with log.open("x") as stream:
-        json.dump(rows, stream, indent=2)
-        stream.write("\n")
+    publish_capture(log, rows)
     print(f"Saved {len(rows)} responses to {log}")
     return 0
+
+
+def publish_capture(log, rows):
+    from storage_plan import publish_output
+
+    with tempfile.TemporaryDirectory(prefix=".readback-", dir=log.parent) as scratch:
+        staged = Path(scratch) / log.name
+        with staged.open("x", encoding="utf-8") as stream:
+            json.dump(rows, stream, indent=2)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        publish_output(staged, log)
 
 
 def project_properties(project, project_file, label):
