@@ -86,6 +86,8 @@ The brief check runs before Build in every mode. It reads the default edit in `e
 
 Retention (issues [#63](https://github.com/rikilamadrid/splice87/issues/63) and [#67](https://github.com/rikilamadrid/splice87/issues/67)). At export QA the independent hand-off validates the master and writes a report-only checkpoint even when Autopilot requests apply. `splice.py status` shows the storage engine's candidates and the last checkpoint from `.film-editor/retention/files-last.json`. The current engine has no verified reference inventory for FableCut or Kdenlive projects, editable sources and build receipts. The backend contracts list these protected classes, but they do not prove which files are safe to hold. Application requires that proof and coverage of kept and approved editions, delivery references and reversible recovery.
 
+File retention and dependency-based cleanup block when they find an independent build store or a recognized independent editor project in this production or a scanned sibling. A Premiere project in the same folder cannot establish the other editor's dependencies. Applying a hold or purging a held file checks for these artifacts again. Restoring held files remains available.
+
 The native build and finish scripts already surface sequence retention and its journal through `splice.py status`. Native acceptance requires a director-authorized disposable project and exclusive project and Premiere leases as described in the [native runbook](native-acceptance-plan.md). Saved reopen, active and nested sequence protection, interrupted removal, and recovery from the verified copy remain acceptance cases. A production run with the director's real hand-off approvals also remains open.
 
 ## Status and resume

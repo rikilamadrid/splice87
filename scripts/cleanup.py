@@ -73,6 +73,7 @@ QUARANTINE_DIR = ".film-editor/quarantine"
 BUCKET = "SPLICE 87 cleanup {plan_id}"
 PRUNE = {CLEANUP_DIR, QUARANTINE_DIR}
 RETENTION_DIR = ".film-editor/retention"        # native_retention.py: journal, last run and the pre-retention project copies
+INDEPENDENT_DIR = ".film-editor/independent"
 
 # classes
 ORIGINAL, REQUIRED, DELIVERABLE = "protected-original", "required-final-dependency", "approved-deliverable"
@@ -353,12 +354,31 @@ def project_refs(prproj):
     return keys, error is None, error
 
 
+def independent_project_artifact(rel):
+    """Detect known project files and stores whose references this engine cannot enumerate."""
+    path = fold(rel)
+    return (path == INDEPENDENT_DIR or Path(path).suffix in {".kdenlive", ".mlt"}
+            or f"/{path}".endswith(("/native/editor/project.json", "/native/editor/projects/index.json")))
+
+
+def unknown_independent_dependencies(production=None):
+    location = f" in {production}" if production else ""
+    return f"independent editor project dependencies are unverified{location}"
+
+
 def project_files(folder):
+    """Find Premiere projects and independent artifacts in a related production without following links."""
     for d, dirs, names in os.walk(folder, followlinks=False, onerror=_walk_error):
+        for name in dirs:
+            path = Path(d) / name
+            if independent_project_artifact(path.relative_to(folder)):
+                yield path
         dirs[:] = [x for x in dirs if not os.path.islink(os.path.join(d, x))]
         for n in names:
-            if n.lower().endswith(".prproj") and not os.path.islink(os.path.join(d, n)):
-                yield Path(d) / n
+            path = Path(d) / n
+            if (independent_project_artifact(path.relative_to(folder))
+                    or (path.suffix.lower() == ".prproj" and not path.is_symlink())):
+                yield path
 
 
 def other_productions(root, pol, also_scan=()):
@@ -735,6 +755,9 @@ class Context:
         self.blockers.extend(approval_problems)
         self.real_root = os.path.realpath(root)
         self.permanent = {x.casefold() for x in S.config(root).get("permanent_dirs") or []}
+        if (os.path.lexists(root / INDEPENDENT_DIR) or any(map(independent_project_artifact, self.files))
+                or any(independent_project_artifact(link["path"]) for link in self.links)):
+            self.blockers.append(unknown_independent_dependencies())
         # Premiere projects of this production: main projects and auto-saves/backups
         self.projects, self.main_projects, self.backups, self.retention_copies = project_classes(self.files)
         newest = max(self.backups, key=lambda r: self.files[r]["mtime_ns"], default=None)
@@ -761,7 +784,11 @@ class Context:
             except Refused as e:
                 self.blockers.append(f"cannot scan {prod.name} for shared media: {e}")
                 continue
+            if any(independent_project_artifact(pj.relative_to(prod)) for pj in found):
+                self.blockers.append(unknown_independent_dependencies(prod.name))
             for pj in found:
+                if independent_project_artifact(pj.relative_to(prod)):
+                    continue
                 keys, parsed, err = project_refs(pj)
                 st = pj.stat()
                 self.other_projects.append({"path": str(pj), "mtime_ns": st.st_mtime_ns, "size": st.st_size})

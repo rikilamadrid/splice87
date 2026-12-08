@@ -868,6 +868,7 @@ def purge(production, plan_id, archive_root=None, yes=False, device_of=_device, 
     below the archive root is a symlink, if the copy is on the production's device or inside the production or the
     same file, or if the copy's sha256 differs from the held file's (and from the hash recorded at hold time)."""
     import cleanup
+    import storage
     root = Path(production).resolve(strict=True)
     archive_root = Path(archive_root) if archive_root else configured_archive(root)
     if archive_root is None:
@@ -900,6 +901,12 @@ def purge(production, plan_id, archive_root=None, yes=False, device_of=_device, 
     if holding.is_symlink() or holding.parent.is_symlink() or not manifest.is_file():
         return dict(deleted=0, kept=0, reason='nothing is held', skipped={})
     with cleanup.versions_locked(root), _locked(holding):
+        try:
+            for prod in (root, *cleanup.other_productions(root, storage.load_policy(), also_scan)):
+                if any(cleanup.independent_project_artifact(p.relative_to(prod)) for p in cleanup.project_files(prod)):
+                    raise Refused(cleanup.unknown_independent_dependencies(prod.name))
+        except (cleanup.Refused, OSError) as exc:
+            raise Refused(f'cannot check project dependencies: {exc}') from exc
         kept = kept_keys(root, state, also_scan=also_scan)
         entries = _settle(holding, json.loads(manifest.read_text()))
         deleted, left, skipped = 0, [], {}

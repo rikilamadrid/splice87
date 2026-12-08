@@ -110,6 +110,32 @@ class Base(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg")
 class Classification(Base):
+    def test_a_kept_kdenlive_reference_blocks_a_hold_despite_a_premiere_project(self):
+        candidate = self.root / "exports" / "Film v01.mp4"
+        plan = R.make_plan(self.root)
+        self.assertIn(candidate.name, self.held_names())
+        SP.write_plan(plan)
+        self.write("editing/Current.KDENLIVE", f'''<mlt><chain id="clip1">
+            <property name="resource">{candidate.as_posix()}</property>
+            </chain><playlist id="main_bin"><entry producer="clip1"/></playlist></mlt>'''.encode())
+
+        report = SP.retention_report(self.root)
+        self.assertFalse(report["candidates"])
+        self.assertIn("independent editor project dependencies are unverified", report["dependency_blockers"])
+        with self.assertRaisesRegex(SP.Refused, "no longer a retention candidate"):
+            SP.apply_hold(self.root, plan["plan_id"], yes=True)
+        self.assertTrue(candidate.is_file())
+        self.assertFalse((self.root / SP.HOLDING).exists())
+
+    def test_a_related_independent_store_is_a_blocker_even_if_its_target_is_unavailable(self):
+        shared = self.tmp / "Other film"
+        (shared / ".film-editor").mkdir(parents=True)
+        (shared / ".film-editor" / "independent").symlink_to(self.tmp / "missing", target_is_directory=True)
+        report = SP.retention_report(self.root, also_scan=(shared,))
+        self.assertFalse(report["candidates"])
+        self.assertIn("independent editor project dependencies are unverified in Other film",
+                      report["dependency_blockers"])
+
     def test_latest_validated_plus_one_rollback_and_the_rest_superseded(self):
         self.assertEqual(self.roles(), {5: "in-flight", 4: "current", 3: "rollback", 2: "superseded", 1: "superseded"})
 
@@ -486,6 +512,14 @@ class Hold(Base):
 
 @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg")
 class Purge(Base):
+    def test_purge_rechecks_independent_project_artifacts_created_after_a_hold(self):
+        plan = self.hold_all()
+        archive = self.archive_copy(plan)
+        self.write("editing/Current.MLT", b"<mlt/>")
+        with self.assertRaisesRegex(SP.Refused, "independent editor project dependencies are unverified"):
+            self.purge(plan, archive)
+        self.assertEqual(len(SP.held_entries(self.root)), len(plan["hold"]))
+
     def test_purge_deletes_only_what_an_independent_copy_holds_identically(self):
         plan = self.hold_all()
         archive = self.archive_copy(plan)
