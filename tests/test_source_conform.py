@@ -114,6 +114,23 @@ class PCMCarrier(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             sc.prepare_pcm_carrier(self.plan, "cue", self.folder)
 
+    def test_plan_and_production_sound_decisions(self):
+        for use in ("included", "ducked", "suppressed", "replaced", "removed", "unknown"):
+            for form, decision in (("string", use), ("object", {"use": use})):
+                with self.subTest(use=use, form=form):
+                    self.folder = self.root / f"{use}-{form}"
+                    if use in ("included", "ducked"):
+                        receipt = self.prepare(source_audio=decision)
+                        self.assertEqual(receipt["pcm"]["sha256"], hashlib.sha256(self.raw).hexdigest())
+                    else:
+                        with self.assertRaisesRegex(sc.ConformRefused, "audible playback"):
+                            self.prepare(source_audio=decision)
+                        self.assertFalse(self.folder.exists())
+        for controls in ({"audio": False}, {"muted": True}, {"enabled": False}, {"disabled": True}):
+            with self.subTest(controls=controls), self.assertRaisesRegex(sc.ConformRefused, "audible playback"):
+                self.prepare(source_audio="included", **controls)
+            self.assertFalse(self.folder.exists())
+
     def test_refuses_unapproved_or_unsupported_rows(self):
         for changes in ({"audio": False}, {"source_audio": {"use": "suppressed"}}, {"id": "other"},
                         {"source_sha256": "0"*64}, {"fps": "30000/1001"}, {"sourceIn": 0.01}):

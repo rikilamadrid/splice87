@@ -51,6 +51,7 @@ from pathlib import Path
 SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
 import analyze_footage as af  # noqa: E402
+import intent  # noqa: E402
 
 SCHEMA = "splice87.source-conform/1"
 SPEC_SCHEMA = "splice87.conform-spec/1"
@@ -1015,9 +1016,9 @@ def prepare_pcm_carrier(plan_path, audio_id, folder):
     if len(rows) != 1:
         raise ConformRefused("identify exactly one explicit native audio row")
     row = rows[0]
-    sound = row.get("source_audio", {"use": "included"})
-    if (row.get("audio") is False or row.get("muted") or row.get("enabled") is False
-            or not isinstance(sound, dict) or sound.get("use") not in ("included", "ducked")):
+    sound = intent._audio_use(row.get("source_audio", "included"))
+    if (row.get("audio") is False or row.get("muted") or row.get("enabled") is False or row.get("disabled")
+            or sound not in ("included", "ducked")):
         raise ConformRefused("the audio row does not authorize audible playback")
     if any(key in row for key in RETIME_KEYS):
         raise ConformRefused("PCM carrier preparation requires a normal-speed audio row")
