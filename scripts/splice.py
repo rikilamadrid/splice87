@@ -20,7 +20,8 @@ web_render.py and creative_styles.py, which it calls read-only. See references/s
                                                  the hand-off: the brief drives preflight, discovery, creative direction, plan,
                                                  build, review, revision, export QA, delivery and archive (handoff.py); stops
                                                  at the mode's approval points, a person's step or a blocker
-  splice.py approve POINT --by NAME --basis "their words" [--project ROOT]   record an approval, bound to its artifact
+  splice.py approve POINT --by NAME --basis "their words" [--confirm FINGERPRINT] [--project ROOT]   record an approval, bound
+                                                 to its artifact (the fingerprint is printed at the stop)
   splice.py revise --none|--note TEXT --by NAME --basis "their words" [--project ROOT]   the director's decision on the master
   splice.py inspire [--project ROOT]             a reasoned style menu from the brief (creative_styles suggest)
   splice.py update                               install currency and the update command (never runs it)
@@ -1427,7 +1428,7 @@ def cmd_approve(a):
     root = root_of(a)
     if load_or_refuse(root) is None:
         raise SystemExit(f"no brief in {root}/editing yet")
-    rec = handoff.record_approval(root, a.point, a.by, a.basis)
+    rec = handoff.record_approval(root, a.point, a.by, a.basis, confirm=a.confirm)
     print(f"recorded: {rec['label']} approved by {rec['by']} on {rec['at']} (covers {rec['subject']}); "
           "a record of the director's word, not proof of who said it. It lapses if that artifact changes.")
     print(f"Next: splice.py run --project {root}")
@@ -1484,6 +1485,8 @@ def main(argv=None):
     ap_.add_argument("point", help="one of: " + ", ".join(handoff.POINT_IDS))
     ap_.add_argument("--by", required=True, help="who approved (the director)")
     ap_.add_argument("--basis", required=True, help="the director's words")
+    ap_.add_argument("--confirm", metavar="FINGERPRINT",
+                     help="the fingerprint printed at the stop: refuse if the artifact is no longer the one the director saw")
     rv = sub.add_parser("revise")
     rv.add_argument("--none", action="store_true", help="the director wants nothing more changed in the current cut")
     rv.add_argument("--note", help="what the director wants changed (recorded in the requirements ledger)")

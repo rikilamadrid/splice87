@@ -357,6 +357,19 @@ class Approvals(Base):
         self.assertIsNone(ok)
         self.assertIn("changed since it was approved", why)
 
+    def test_confirm_binds_the_approval_to_what_the_director_was_shown(self):
+        self.direction()
+        fp = H.fingerprint(self.ctx(), "direction")
+        self.assertEqual(len(fp), 12)
+        self.assertIn(fp, H.next_action(H.snapshot(self.root), self.root) + fp)
+        self.direction("another look, written after the director looked")
+        with self.assertRaises(SystemExit) as e:
+            H.record_approval(self.root, "direction", "Director", "synthetic: I like it", confirm=fp)
+        self.assertIn("no longer the artifact you were shown", str(e.exception))
+        self.assertEqual(H.load_approvals(self.root)["approvals"], [])
+        H.record_approval(self.root, "direction", "Director", "synthetic: I like it", confirm=H.fingerprint(self.ctx(), "direction"))
+        self.assertEqual(len(H.load_approvals(self.root)["approvals"]), 1)
+
     def test_an_approval_needs_a_name_and_the_directors_words(self):
         self.direction()
         for by, basis in (("", "synthetic: words here"), ("Director", "ok")):
