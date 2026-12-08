@@ -28,6 +28,10 @@ class Gates(unittest.TestCase):
         self.assertTrue(R.check_runs_ok([]))
         self.assertTrue(R.check_runs_ok([ok, {"name": "skill", "status": "in_progress", "conclusion": None}]))
         self.assertTrue(R.check_runs_ok([ok, dict(ok, conclusion="failure")]))
+        self.assertIn("macos-render", R.check_runs_ok([ok, dict(ok, name="secrets")], R.RELEASE_CHECKS)[0])
+        full = [dict(ok,name=name) for name in R.RELEASE_CHECKS]
+        self.assertEqual(R.check_runs_ok(full, R.RELEASE_CHECKS), [])
+        self.assertTrue(R.check_runs_ok([dict(row, conclusion="skipped") for row in full], R.RELEASE_CHECKS))
 
     def test_tag_format(self):
         self.assertEqual(R.version_of("v1.13.0"), "1.13.0")

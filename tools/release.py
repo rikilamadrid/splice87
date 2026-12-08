@@ -70,13 +70,21 @@ def check_contents(version, skill, changelog, notes_exists):
     return problems
 
 
-def check_runs_ok(runs):
+def check_runs_ok(runs, required=()):
     """Gate 2 on a list of check runs: at least one, all completed, all successful/neutral/skipped."""
     if not runs:
         return ["no CI check runs on the merge commit"]
     bad = [f"{r.get('name')}: {r.get('status')}/{r.get('conclusion')}" for r in runs
            if r.get("status") != "completed" or r.get("conclusion") not in ("success", "neutral", "skipped")]
-    return [f"CI not green: {', '.join(bad)}"] if bad else []
+    finished = {r.get("name") for r in runs if r.get("status") == "completed" and r.get("conclusion") == "success"}
+    missing = set(required) - finished
+    problems = [f"CI not green: {', '.join(bad)}"] if bad else []
+    if missing:
+        problems.append("required release checks have not succeeded: " + ", ".join(sorted(missing)))
+    return problems
+
+
+RELEASE_CHECKS = {"macos-render", "skill", "secrets"}
 
 
 def check_identities(repo, commit_range, *, historical=False):
@@ -111,10 +119,7 @@ def promote(tag, pr, head, base, repo):
     check_identities(repo, f"{base}..{head}")
     slug = gh_json(repo, "repo", "view", "--json", "nameWithOwner")["nameWithOwner"]
     runs = gh_json(repo, "api", f"repos/{slug}/commits/{head}/check-runs", "--jq", ".check_runs")
-    problems = check_runs_ok(runs)
-    required = {"macos-render", "skill", "secrets"}
-    if required - {row["name"] for row in runs if row.get("conclusion") == "success"}:
-        problems.append("required release checks have not all succeeded on the reviewed head")
+    problems = check_runs_ok(runs, RELEASE_CHECKS)
     problems += check_contents(version, file_at(repo, head, "SKILL.md"), file_at(repo, head, "CHANGELOG.md"),
                                file_at(repo, head, f"docs/releases/{version}.md") is not None)
     if problems:
@@ -139,7 +144,7 @@ def check(tag, pr, repo):
     out.append(f"ok  PR #{pr} merged as {sha[:9]}, on origin/main")
     slug = gh_json(repo, "repo", "view", "--json", "nameWithOwner")["nameWithOwner"]
     runs = gh_json(repo, "api", f"repos/{slug}/commits/{sha}/check-runs", "--jq", ".check_runs")
-    problems = check_runs_ok(runs)
+    problems = check_runs_ok(runs, RELEASE_CHECKS)
     if problems:
         raise Gate("; ".join(problems))
     out.append(f"ok  {len(runs)} CI check runs green on {sha[:9]}")
