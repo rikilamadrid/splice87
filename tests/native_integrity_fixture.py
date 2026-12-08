@@ -20,6 +20,7 @@ READBACK_FIELDS = ("clipId", "projectItemId", "trackType", "trackIndex", "name",
                    "start", "end", "sourceIn", "sourceOut")
 TIME_FIELDS = ("start", "end", "sourceIn", "sourceOut")
 BRACKET = ("get_project_info", "get_active_sequence", "get_timeline_clips")
+CLOSING = ("get_timeline_clips", "get_project_info", "get_active_sequence")
 
 
 def write_json(path, record):
@@ -84,15 +85,21 @@ def read_responses(raw):
     rows = json.loads(raw)
     if not isinstance(rows, list) or not rows:
         raise ValueError("expected the nonempty list from premiere_client.py --json call")
-    responses = []
-    for row in rows:
-        if not isinstance(row, dict) or row.get("is_error") is not False or not isinstance(row.get("text"), str):
-            raise ValueError("a connector response is malformed or reports an error")
-        result = json.loads(row["text"], parse_float=Decimal)
-        if not isinstance(result, dict):
-            raise ValueError(f"{row.get('tool')} did not return a JSON object")
-        responses.append((row.get("tool"), result))
-    return responses
+    return [read_response(row) for row in rows]
+
+
+def read_response(row):
+    if (not isinstance(row, dict) or not isinstance(row.get("tool"), str) or not row["tool"].strip()
+            or row.get("is_error") is not False or not isinstance(row.get("text"), str)):
+        raise ValueError("a connector response is malformed or reports an error")
+    result = json.loads(row["text"], parse_float=Decimal)
+    if not isinstance(result, dict):
+        raise ValueError(f"{row['tool']} did not return a JSON object")
+    return row["tool"], result
+
+
+def valid_id(value):
+    return (isinstance(value, str) and bool(value.strip())) or (type(value) is int and value >= 0)
 
 
 def clip_index(records):
@@ -101,49 +108,168 @@ def clip_index(records):
     indexed = {}
     for clip in records:
         key = clip.get("clipId") if isinstance(clip, dict) else None
-        if type(key) not in (str, int) or key == "" or key in indexed:
+        if not valid_id(key) or key in indexed:
             raise ValueError(f"missing, invalid or repeated clip ID {key!r}")
         indexed[key] = clip
     return indexed
 
 
-def readback_command(seed, project, log):
+def seed_ids(seed):
     rows = read_responses(seed.read_bytes())
     if [tool for tool, _ in rows] != ["get_timeline_clips"]:
         raise ValueError("expected a single get_timeline_clips seed response")
-    ids = clip_index(rows[0][1].get("clips"))
-    timeline = json.dumps({"trackType": "all"})
-    cmd = ["python3", str(BUILD.with_name("run_status.py")), "run", "--log", str(log), "--",
-           "python3", str(BUILD.with_name("premiere_client.py")), "--project", str(project), "--json", "call",
-           *BRACKET, timeline]
+    return list(clip_index(rows[0][1].get("clips")))
+
+
+def readback_command(seed, project, log, project_file, sequence_name, sequence_id):
+    seed_ids(seed)
+    return shlex.join([sys.executable, str(Path(__file__).resolve()), "capture-readback",
+                       "--project", str(project), "--log", str(log), "--seed", str(seed),
+                       "--expect-project", str(project_file), "--expect-sequence", sequence_name,
+                       "--expect-sequence-id", sequence_id])
+
+
+def capture_readback(project, log, project_file, sequence_name, sequence_id, seed=None):
+    from native import native_guard
+    import native_build
+    import premiere_client
+
+    ids = seed_ids(seed) if seed is not None else None
+    project = project.resolve(strict=True)
+    expected = Path(project_file).resolve(strict=True)
+    if (not Path(project_file).is_absolute() or expected.suffix.lower() != ".prproj"
+            or not expected.is_file() or not expected.is_relative_to(project)):
+        raise ValueError("expected an absolute, saved .prproj inside the disposable production root")
+    evidence = (project / ".film-editor" / "native-acceptance").resolve()
+    parent = log.parent.resolve(strict=True)
+    if not evidence.is_relative_to(project) or not parent.is_relative_to(evidence):
+        raise ValueError("capture must be inside the disposable project's native-acceptance folder")
+    log = parent / log.name
+    if log.exists() or log.is_symlink():
+        raise FileExistsError(log)
+    native_guard.require(project)
+    try:
+        with premiere_client.open_client(project) as client:
+            if not client.status()[0]:
+                raise ValueError("the connector panel is unavailable")
+            rows = collect_readback(client, native_build.check_open_project, project, expected,
+                                    sequence_name, sequence_id, ids)
+    except (native_build.BuildError, premiere_client.ClientError) as error:
+        raise ValueError(str(error)) from error
+    with log.open("x") as stream:
+        json.dump(rows, stream, indent=2)
+        stream.write("\n")
+    print(f"Saved {len(rows)} responses to {log}")
+    return 0
+
+
+def project_properties(project, project_file, label):
+    issues = []
+    if project.get("path") != project_file:
+        issues.append(f"{label}: get_project_info project path disagrees with the expected project")
+    if "openProjects" in project:
+        opened = project["openProjects"]
+        if (not isinstance(opened, list) or not all(isinstance(item, dict)
+                and isinstance(item.get("path"), str) and item["path"].strip() for item in opened)):
+            raise ValueError(f"{label}: get_project_info.openProjects is malformed")
+        if {item["path"] for item in opened} != {project_file}:
+            issues.append(f"{label}: get_project_info.openProjects does not name only the expected project")
+    return issues
+
+
+def sequence_properties(project, active, sequence_name, sequence_id, label):
+    issues = []
+    reported = project.get("activeSequence")
+    reported_id = reported.get("id") if isinstance(reported, dict) else None
+    reported_name = reported.get("name") if isinstance(reported, dict) else reported
+    if reported_name != sequence_name or (reported_id is not None and str(reported_id) != sequence_id):
+        issues.append(f"{label}: get_project_info.activeSequence disagrees with the expected sequence")
+    if active.get("name") != sequence_name or str(active.get("id", "")) != sequence_id:
+        issues.append(f"{label}: get_active_sequence name or ID disagrees with the expected sequence")
+    return issues
+
+
+def collect_readback(client, check_open_project, root, expected, sequence_name, sequence_id, ids):
+    def read(tool, **arguments):
+        raw = client.call(tool, arguments)
+        reported_tool, data = read_response(raw)
+        if reported_tool != tool:
+            raise ValueError(f"expected a {tool} response")
+        return raw, data
+
+    def identity(label):
+        project_raw, project = read("get_project_info")
+        issues = project_properties(project, str(expected), label)
+        if issues:
+            raise ValueError(issues[0])
+        check_open_project(lambda _: project, expected.name, root)
+        active_raw, active = read("get_active_sequence")
+        issues = sequence_properties(project, active, sequence_name, sequence_id, label)
+        if issues:
+            raise ValueError(issues[0])
+        return [project_raw, active_raw]
+
+    def inventory():
+        raw, data = read("get_timeline_clips", trackType="all")
+        if data.get("sequence") != sequence_name:
+            raise ValueError("the inventory names a different sequence")
+        return raw, clip_index(data.get("clips"))
+
+    before = identity("before")
+    opened, opening = inventory()
+    if ids is None:
+        identity("after")
+        return [opened]
+    if set(opening) != set(ids):
+        raise ValueError("the seed clip IDs disagree with the opening inventory")
+    details = []
     for cid in ids:
-        cmd += ["get_clip_info", json.dumps({"clipId": cid})]
-    cmd += ["get_timeline_clips", timeline, "get_active_sequence", "get_project_info"]
-    return shlex.join(cmd)
+        record, detail = read("get_clip_info", clipId=cid)
+        if type(detail.get("clipId")) is not type(cid) or detail["clipId"] != cid:
+            raise ValueError("an individual clip response returned a different clip ID")
+        details.append(record)
+    closed, closing = inventory()
+    after = identity("after")
+    if set(closing) != set(opening):
+        raise ValueError("closing clip IDs disagree with the opening inventory")
+    return [*before, opened, *details, closed, *after]
+
+
+def validate_clip(clip):
+    for field in READBACK_FIELDS:
+        value = clip.get(field)
+        if field in TIME_FIELDS:
+            valid = type(value) in (int, Decimal) and Decimal(value).is_finite()
+        elif field in ("clipId", "projectItemId"):
+            valid = valid_id(value)
+        elif field == "trackType":
+            valid = value in ("video", "audio")
+        elif field == "trackIndex":
+            valid = type(value) is int and value >= 0
+        else:
+            valid = isinstance(value, str) and bool(value.strip())
+        if not valid:
+            raise ValueError(f"clip {clip['clipId']!r} has a missing or invalid {field}")
 
 
 def compare_readback(raw, project_file, sequence_name, sequence_id):
     rows = read_responses(raw)
     tools = tuple(tool for tool, _ in rows)
-    if tools[:3] != BRACKET or tools[-3:] != BRACKET[::-1] or set(tools[3:-3]) != {"get_clip_info"}:
+    if tools[:3] != BRACKET or tools[-3:] != CLOSING or set(tools[3:-3]) != {"get_clip_info"}:
         raise ValueError("capture must bracket individual clip reads with project, active sequence and timeline reads")
     problems = []
-    for label, bracket in (("before", rows[:3]), ("after", rows[-3:][::-1])):
+    for label, bracket in (("before", rows[:3]), ("after", rows[-2:] + rows[-3:-2])):
         project, active, timeline = (value for _, value in bracket)
-        reported = project.get("activeSequence")
-        reported_id = reported.get("id") if isinstance(reported, dict) else None
-        reported_name = reported.get("name") if isinstance(reported, dict) else reported
-        if project.get("path") != project_file:
-            problems.append(f"{label}: get_project_info project path disagrees with the expected project")
-        if reported_name != sequence_name or (reported_id is not None and str(reported_id) != sequence_id):
-            problems.append(f"{label}: get_project_info.activeSequence disagrees with the expected sequence")
-        if active.get("name") != sequence_name or str(active.get("id", "")) != sequence_id:
-            problems.append(f"{label}: get_active_sequence name or ID disagrees with the expected sequence")
+        problems += project_properties(project, project_file, label)
+        problems += sequence_properties(project, active, sequence_name, sequence_id, label)
         if timeline.get("sequence") != sequence_name:
             problems.append(f"{label}: get_timeline_clips sequence name disagrees with the expected sequence")
     full = clip_index(rows[2][1].get("clips"))
     detail = clip_index([value for _, value in rows[3:-3]])
     after = clip_index(rows[-3][1].get("clips"))
+    for inventory in (full, detail, after):
+        for clip in inventory.values():
+            validate_clip(clip)
     max_delta = dict.fromkeys(TIME_FIELDS, Decimal(0))
     for label, other in (("individual readback", detail), ("closing inventory", after)):
         for cid in sorted(full.keys() - other.keys(), key=str):
@@ -152,15 +278,14 @@ def compare_readback(raw, project_file, sequence_name, sequence_id):
             problems.append(f"{label}: unexpected clip ID {cid!r}")
         for cid in sorted(full.keys() & other.keys(), key=str):
             for field in READBACK_FIELDS:
-                a, b = full[cid].get(field), other[cid].get(field)
+                a, b = full[cid][field], other[cid][field]
                 if field in TIME_FIELDS:
-                    if all(type(v) in (int, Decimal) and Decimal(v).is_finite() for v in (a, b)):
-                        delta = abs(Decimal(a) - Decimal(b))
-                        if label == "individual readback":
-                            max_delta[field] = max(max_delta[field], delta)
-                        if not delta:
-                            continue
-                elif a is not None and type(a) is type(b) and a == b:
+                    delta = abs(Decimal(a) - Decimal(b))
+                    if label == "individual readback":
+                        max_delta[field] = max(max_delta[field], delta)
+                    if not delta:
+                        continue
+                elif type(a) is type(b) and a == b:
                     continue
                 problems.append(f"{label}: clip {cid!r} {field} expected {a!s}, got {b!s}")
     return dict(capture_sha256=hashlib.sha256(raw).hexdigest(),
@@ -183,16 +308,25 @@ def main():
     capture.add_argument("seed", type=Path)
     capture.add_argument("--project", required=True, type=Path, help="disposable production root")
     capture.add_argument("--log", required=True, type=Path, help="path for the native operator's raw evidence")
+    native = commands.add_parser("capture-readback", help="authorized operator only, under both native leases")
+    native.add_argument("--project", required=True, type=Path, help="disposable production root")
+    native.add_argument("--log", required=True, type=Path, help="new file inside the native acceptance evidence folder")
+    native.add_argument("--seed", type=Path, help="saved all-track seed inventory for bracketed per-ID readback")
     compare = commands.add_parser("compare-readback", help="compare a bracketed saved capture offline")
     compare.add_argument("capture", type=Path)
-    compare.add_argument("--expect-project", required=True, help="exact open .prproj path")
-    compare.add_argument("--expect-sequence", required=True)
-    compare.add_argument("--expect-sequence-id", required=True)
+    for command in (capture, native, compare):
+        command.add_argument("--expect-project", required=True, help="exact absolute open .prproj path")
+        command.add_argument("--expect-sequence", required=True)
+        command.add_argument("--expect-sequence-id", required=True)
     args = parser.parse_args()
     try:
         if args.mode == "readback-command":
-            print(readback_command(args.seed, args.project, args.log))
+            print(readback_command(args.seed, args.project, args.log, args.expect_project,
+                                   args.expect_sequence, args.expect_sequence_id))
             return 0
+        if args.mode == "capture-readback":
+            return capture_readback(args.project, args.log, args.expect_project, args.expect_sequence,
+                                    args.expect_sequence_id, args.seed)
         if args.mode == "compare-readback":
             result = compare_readback(args.capture.read_bytes(), args.expect_project, args.expect_sequence,
                                       args.expect_sequence_id)

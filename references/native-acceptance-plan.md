@@ -64,18 +64,22 @@ env -u CODEX_THREAD_ID FILM_EDITOR_HOME="$fixture_home" SPLICE87_APP_BOUNDARY=fa
 
 ### Raw field and rounding parity
 
-Only the designated native operator captures data from the authorized disposable project. Pause all timeline edits for the capture. Set `root` to that production's absolute root, `project_file` to the exact expected open project path, and `sequence_name` and `sequence_id` to the known fixture identity. Use a fresh evidence folder for each capture.
+Only the designated native operator captures data from the authorized disposable project. Pause all timeline edits for the capture. Set `root` to that production's absolute root, `project_file` to the exact resolved path of its saved `.prproj`, and `sequence_name` and `sequence_id` to the known fixture identity. A unique evidence folder preserves each capture.
 
 ```sh
-evidence="$root/.film-editor/native-acceptance/field-parity"
-python3 scripts/run_status.py run --log "$evidence/seed.json" -- \
-  python3 scripts/premiere_client.py --project "$root" --json call \
-  get_timeline_clips '{"trackType":"all"}'
+evidence_parent="$root/.film-editor/native-acceptance"
+mkdir -p "$evidence_parent"
+evidence=$(mktemp -d "$evidence_parent/field-parity.XXXXXX")
+SPLICE87_NATIVE=1 python3 scripts/run_status.py run --log "$evidence/seed-command.log" -- \
+  python3 tests/native_integrity_fixture.py capture-readback --project "$root" \
+  --log "$evidence/seed.json" --expect-project "$project_file" \
+  --expect-sequence "$sequence_name" --expect-sequence-id "$sequence_id"
 python3 tests/native_integrity_fixture.py readback-command "$evidence/seed.json" \
-  --project "$root" --log "$evidence/raw-readback.json"
+  --project "$root" --log "$evidence/raw-readback.json" --expect-project "$project_file" \
+  --expect-sequence "$sequence_name" --expect-sequence-id "$sequence_id"
 ```
 
-The fixture tool prints one command for the operator to inspect and run. It does not open the connector. The generated command reads the project, active sequence and all-track inventory, requests each clip once by its exact ID, then repeats the inventory and identity reads. Retain the full raw readback and command status. Capture separately for each quiet checkpoint of interest and for the deliberately offline case where the connector can still return those records.
+The fixture tool prints one command for the operator to inspect and run with `SPLICE87_NATIVE=1`. Record its exact exit status or run the printed arguments under `scripts/run_status.py run --log "$evidence/capture-command.log" --`. Both capture modes apply the existing native guard for opt-in, the disposable marker, both Premiere and project leases and exclusive ownership. They check the exact open project and active sequence before the inventory. The bracketed capture requests each seed clip once by its exact ID and repeats the inventory and identity checks. Unverified identity or unexpected clip IDs stop capture before writing the raw evidence. An existing raw evidence filename is refused. Capture separately for each quiet checkpoint of interest and for the deliberately offline case where the connector can still return those records.
 
 The analysis command reads saved JSON only. Engineers can run it on a disposable capture without consulting Premiere.
 
@@ -86,7 +90,7 @@ python3 scripts/run_status.py run --log "$evidence/field-parity.json" -- \
   --expect-sequence-id "$sequence_id"
 ```
 
-Exit 0 requires matching project path and sequence name and ID, agreement on the compared fields in the opening and closing inventories, and one individual record per clip. The fields checked are clip and project-item IDs, name, track kind and index, and the four numeric timeline and source bounds. Times use exact decimal comparison and the report gives the largest absolute per-field difference in seconds. A numeric discrepancy fails the parity check even if the build would accept it within its placement tolerance. Exit 1 records a mismatch, including missing clip records inside a valid capture. Exit 2 means the capture file was missing, the bracket was incomplete, a call failed or the response format was invalid. The named offline, disabled and linked fields still require inspection of the raw records. The bracketing checks cannot detect a change that occurs and is reverted entirely between two reads.
+Exit 0 requires matching project path and sequence name and ID, agreement on the compared fields in the opening and closing inventories, and one individual record per clip. When `openProjects` is reported, it must name only the expected project. The fields checked are clip and project-item IDs, name, track kind and index, and the four numeric timeline and source bounds. Times use exact decimal comparison and the report gives the largest absolute per-field difference in seconds. A numeric discrepancy fails the parity check even if the build would accept it within its placement tolerance. Exit 1 records a mismatch, including missing clip records inside a valid capture. Exit 2 means the capture file was missing, the bracket was incomplete, a call failed or the response format was invalid. The named offline, disabled and linked fields still require inspection of the raw records. The connector calls are separate and do not provide an atomic snapshot. A project, sequence or timeline change that occurs and is reverted between checks can escape detection.
 
 ### Retention evidence
 
