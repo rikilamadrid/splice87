@@ -123,15 +123,18 @@ def seed_ids(seed):
     return list(clip_index(rows[0][1].get("clips")))
 
 
-def readback_command(seed, project, log, project_file, sequence_name, sequence_id):
+def readback_command(seed, project, log, project_file, sequence_name, sequence_id, evidence_dir=None):
     seed_ids(seed)
-    return shlex.join([sys.executable, str(Path(__file__).resolve()), "capture-readback",
-                       "--project", str(project), "--log", str(log), "--seed", str(seed),
-                       "--expect-project", str(project_file), "--expect-sequence", sequence_name,
-                       "--expect-sequence-id", sequence_id])
+    command = [sys.executable, str(Path(__file__).resolve()), "capture-readback",
+               "--project", str(project), "--log", str(log), "--seed", str(seed),
+               "--expect-project", str(project_file), "--expect-sequence", sequence_name,
+               "--expect-sequence-id", sequence_id]
+    if evidence_dir is not None:
+        command.extend(["--evidence-dir", str(evidence_dir)])
+    return shlex.join(command)
 
 
-def capture_readback(project, log, project_file, sequence_name, sequence_id, seed=None):
+def capture_readback(project, log, project_file, sequence_name, sequence_id, seed=None, evidence_dir=None):
     import native_guard
     import native_build
     import premiere_client
@@ -143,9 +146,13 @@ def capture_readback(project, log, project_file, sequence_name, sequence_id, see
             or not expected.is_file() or not expected.is_relative_to(project)):
         raise ValueError("expected an absolute, saved .prproj inside the disposable production root")
     evidence = (project / ".film-editor" / "native-acceptance").resolve()
+    if evidence_dir is not None:
+        evidence = evidence_dir.resolve(strict=True)
+    elif not evidence.is_relative_to(project):
+        raise ValueError("the default native acceptance folder resolves outside the disposable production root")
     parent = log.parent.resolve(strict=True)
-    if not evidence.is_relative_to(project) or not parent.is_relative_to(evidence):
-        raise ValueError("capture must be inside the disposable project's native-acceptance folder")
+    if not evidence.is_dir() or not parent.is_relative_to(evidence):
+        raise ValueError("capture must be inside the native acceptance evidence folder")
     log = parent / log.name
     if log.exists() or log.is_symlink():
         raise FileExistsError(log)
@@ -331,15 +338,18 @@ def main():
         command.add_argument("--expect-project", required=True, help="exact absolute open .prproj path")
         command.add_argument("--expect-sequence", required=True)
         command.add_argument("--expect-sequence-id", required=True)
+    for command in (capture, native):
+        command.add_argument("--evidence-dir", type=Path,
+                             help="explicit existing private evidence folder on a filesystem with exclusive publication")
     args = parser.parse_args()
     try:
         if args.mode == "readback-command":
             print(readback_command(args.seed, args.project, args.log, args.expect_project,
-                                   args.expect_sequence, args.expect_sequence_id))
+                                   args.expect_sequence, args.expect_sequence_id, args.evidence_dir))
             return 0
         if args.mode == "capture-readback":
             return capture_readback(args.project, args.log, args.expect_project, args.expect_sequence,
-                                    args.expect_sequence_id, args.seed)
+                                    args.expect_sequence_id, args.seed, args.evidence_dir)
         if args.mode == "compare-readback":
             result = compare_readback(args.capture.read_bytes(), args.expect_project, args.expect_sequence,
                                       args.expect_sequence_id)

@@ -80,9 +80,12 @@ def textured(x, y, w, h):
     grain = ((x * 7 + y * 13) % 17) * 3 + (((x // 6) + (y // 6)) % 2) * 14
     if figure(x, y, w, h):
         return (178 - grain // 2, 74 + grain // 3, 52)
+    # Give the native QA downscale visible background detail outside the pinned subject.
+    detail = 22 if ((x // 14) + (y // 18)) % 2 else -22
     if y > h * (.62 + .05 * math.sin(x / 90)):
-        return (40 + grain, 70 + grain // 2, 62)
-    return (int(220 - 90 * t) - grain // 3, int(190 - 40 * t), int(150 + 60 * t) - grain // 4)
+        return (40 + grain + detail, 70 + grain // 2 + detail, 62 + detail)
+    return (int(220 - 90 * t) - grain // 3 + detail, int(190 - 40 * t) + detail,
+            int(150 + 60 * t) - grain // 4 + detail)
 
 
 def compositing(out, ffmpeg='ffmpeg'):

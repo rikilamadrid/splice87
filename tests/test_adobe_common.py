@@ -149,6 +149,15 @@ class Transport(unittest.TestCase):
         self.assertEqual(report['readiness']['version'], '27.0x78')
         self.assertFalse((self.root / 'home/leases/after-effects.json').exists())
 
+        original_receipt = (self.root / 'transport.json').read_bytes()
+        lifecycle_script = self.root / 'lifecycle-close.jsx'
+        lifecycle_script.write_text('fixture lifecycle command')
+        with patch.object(A.subprocess, 'run', side_effect=process):
+            A.run_script('after-effects', lifecycle_script, self.root, separate_receipt=True)
+        self.assertEqual((self.root / 'transport.json').read_bytes(), original_receipt)
+        lifecycle_receipt = json.loads((self.root / 'lifecycle-close-transport.json').read_text())
+        self.assertNotEqual(lifecycle_receipt['script_sha256'], report['script_sha256'])
+
     def test_malformed_readiness_or_timeout_never_retries(self):
         import subprocess
         for mode in ('malformed', 'timeout'):

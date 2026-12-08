@@ -8,6 +8,17 @@ All notable changes to SPLICE87 (formerly Film Editor), by Lamadrid Labs. The fo
 
 ## Unreleased
 
+### Added
+
+- An opt-in Blender 5.2 Grease Pencil pilot with a self-contained native fixture, one CPU thread, independent frame and alpha verification, bounded resume and a canonical plate handoff.
+
+## 1.28.0
+
+- Add an optional Blender Grease Pencil validation pilot with editable native fixtures, exact alpha and timing checks, bounded rendering and recoverable frame checkpoints.
+- Protect Premiere retention when the connector cannot atomically verify an inactive deletion target. Capture native parity diagnostics on an explicitly selected filesystem when the production volume cannot publish evidence atomically.
+- Preserve signed After Effects creation evidence across reopen and close. Check a registered photo composite against the requested pivot, and compare the decoded audio and default mix before carrying forward a picture-only review.
+- Keep guided Delivery bound to fresh export QA. Add reusable character performance, voice casting, editorial boundary, portrait composition and listening guidance.
+
 ## 1.27.0 — 2026-12-08
 
 ### Added

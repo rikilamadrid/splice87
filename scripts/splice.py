@@ -1496,7 +1496,7 @@ def main(argv=None):
         else:
             p.add_argument("--force", action="store_true", help="replace the director's own answer with the default")
     r = sub.add_parser("run")
-    r.add_argument("--backend", help="the editor to record for this production: fablecut or kdenlive-mlt (never chosen silently)")
+    r.add_argument("--backend", help="the editor to record for this production: premiere-native, kdenlive-mlt, or fablecut")
     r.add_argument("--style", help="a style id from the style library (creative_styles.py list) instead of the proposal")
     r.add_argument("--archive-to", help="a local folder, outside the production, for the final-products archive")
     r.add_argument("--dry-run", action="store_true", help="say what runs next and write nothing")

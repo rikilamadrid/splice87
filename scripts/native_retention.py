@@ -84,6 +84,7 @@ BuildError = nb.BuildError
 RETENTION_DIR = ".film-editor/retention"
 JOURNAL = "native.jsonl"
 LAST = "native-last.json"
+GUARDED_DELETE = "delete_inactive_sequence"
 CHECKPOINT = re.compile(r"^(?P<base>.+?)\s*[·•]\s*(?P<what>(?:before|replaced)\b.*)$", re.I)
 RATIO = re.compile(r"(?<![0-9A-Za-z.])(\d{1,4})\s*[x×:]\s*(\d{1,4})(?![0-9A-Za-z])", re.I)
 APPROVAL_MARK = re.compile(r"\b(APPROVED|FINAL)\b", re.I)
@@ -548,7 +549,12 @@ class Conn:
     def __init__(self, client):
         self.client = client
 
+    def deletion_denied(self):
+        return prc.is_denied(GUARDED_DELETE, self.client.denied | prc.denied_tools(self.client.project))
+
     def __call__(self, tool, **args):
+        if tool in ("save_project", GUARDED_DELETE) and self.deletion_denied():
+            raise BuildError("project rules deny sequence deletion; native retention is report-only", 2)
         return self.client.call_json(tool, **args)
 
 
@@ -634,6 +640,10 @@ def run(conn, a):
             rep["interrupted_intents"] = open_
             previous = verify_previous_run(root, project_file, seqs, j, open_) if a.apply else None
             plan = decide(root, seqs, active=active, project_file=project_file, keep=a.keep, film=a.film, protect=a.protect)
+            if a.apply and conn.deletion_denied():
+                plan["blockers"].append("project rules deny sequence deletion; native retention is report-only")
+            elif a.apply and GUARDED_DELETE not in conn.client.list_tools():
+                plan["blockers"].append(f"the connector lacks {GUARDED_DELETE}; native retention is report-only")
             if a.apply and not plan["blockers"] and (plan["remove"] or open_ or previous):
                 if previous:                            # media of the kept sequences against the copy, BEFORE anything is saved
                     precheck_previous(project_file, seqs, previous)
@@ -828,7 +838,8 @@ def _apply(call, a, root, rep, j, plan, seqs, project_file, open_):
         j.intent(key, name=r["name"], id=r["id"], run=run_id, project=project_file)
         if a.volumes:
             a.volumes.check("send")                     # before the request: a lost or swapped drive sends nothing
-        call("delete_sequence", sequence=r["id"])
+        # A separate preflight request cannot guard a UI switch before the mutation.
+        call(GUARDED_DELETE, projectPath=project_file, sequenceId=r["id"], sequenceName=r["name"])
         if lease:
             lease()
         after = {seq["id"]: seq["name"] for seq in sequence_inventory(call)}

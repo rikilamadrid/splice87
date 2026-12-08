@@ -181,6 +181,260 @@ class NativeRoute(Base):
         self.assertFalse(any(self.root.rglob("lifecycle*.json")))
 
 
+class GuidedPremiere(Base):
+    mode = "expert"
+
+    def setUp(self):
+        super().setUp()
+        H.update_state(self.root, lambda d: d.update(backend=H.NATIVE_BACKEND))
+        self.paths = H.native_paths(self.ctx(), 1)
+        write(self.root / "editing" / "paper-edit.md", "# Paper edit\n\nSynthetic native assembly")
+        write(self.paths.plan, '{"video": [{"src": "shot.mp4"}]}')
+        write(self.paths.project, "Verified saved Premiere project")
+        write(self.paths.export, "Exact finished native export")
+        self.finish_path = Path(f"{self.paths.export}.qa.json")
+        self.build = dict(sequence=self.paths.sequence, plan=str(self.paths.plan), saved=True, readback_problems=[],
+                          last_verified_save={"path": str(self.paths.project)},
+                          guided=dict(evidence_level="native", plan_sha256=H.sha_file(self.paths.plan), plan_subject_sha256=H.ev_plan(self.ctx())[2],
+                                      project=str(self.paths.project), project_sha256=H.sha_file(self.paths.project),
+                                      sequence_id="premiere-seq-001", timeline_sha256="1" * 64,
+                                      export=str(self.paths.export)))
+        self.qa = dict(evidence_level="native", sequence=self.paths.sequence, file=str(self.paths.export),
+                       native_sequence=dict(name=self.paths.sequence, project=str(self.paths.project),
+                                            sequence_id="premiere-seq-001"),
+                       saved_project_sha256=H.sha_file(self.paths.project), sha256=H.sha_file(self.paths.export),
+                       loudness_ok=True, true_peak_ok=True)
+
+    def save_receipts(self):
+        H.jsave(self.paths.report, self.build)
+        self.qa["guided_build_sha256"] = H.sha_file(self.paths.report)
+        H.jsave(self.finish_path, self.qa)
+
+    def test_version_needs_both_receipts_before_acceptance(self):
+        H.jsave(self.paths.report, self.build)
+        self.assertIn(self.finish_path.name, H.precheck(self.ctx(), "build").message)
+        self.save_receipts()
+        self.assertIsNone(H.precheck(self.ctx(), "build"))
+        self.assertIsNone(H.ev_build(self.ctx())[0])
+        with patch.object(H, "lifecycle_to") as lifecycle, patch.object(H, "run_tool") as run_tool:
+            act = H.act_build(self.ctx())
+        lifecycle.assert_called_once()
+        run_tool.assert_not_called()
+        self.assertEqual(act.kind, "done")
+        self.assertIn("saved Premiere build", H.ev_build(self.ctx())[0])
+        self.assertEqual(H.ledger_output(self.root, "build"), H.rel(self.root, self.paths.report))
+        self.assertIn('"premiere_project": "Summer Film.prproj"', H.act_delivery(self.ctx()).message)
+        self.assertIsNone(H.ev_review(self.ctx())[0])
+        self.assertIsNone(H.ev_export_qa(self.ctx())[0])
+        self.assertIsNone(H.subject_of(self.ctx(), "final")[0])
+
+    def test_stale_plan_edition_project_build_readback_and_finish_are_refused(self):
+        for doc, key, bad, expected in (
+            (self.build["guided"], "evidence_level", "simulated", "lacks live native evidence"),
+            (self.qa, "evidence_level", "simulated", "lacks live native evidence"),
+            (self.build["guided"], "plan_subject_sha256", "0" * 64, "different live plan"),
+            (self.build["guided"], "plan_sha256", "0" * 64, "different live plan"),
+            (self.build["guided"], "timeline_sha256", "", "timeline readback"),
+            (self.build, "saved", False, "verified save"),
+            (self.build, "readback_problems", ["missing clip"], "clean readback"),
+            (self.qa["native_sequence"], "sequence_id", "wrong-sequence-id", "sequence ID"),
+            (self.qa, "saved_project_sha256", "0" * 64, "changed since the verified finish save"),
+            (self.qa, "file", str(self.root / "elsewhere.mp4"), "sequence ID or edition"),
+            (self.qa, "sha256", "0" * 64, "export changed"),
+            (self.qa, "true_peak_ok", False, "passing measured loudness and true peak"),
+        ):
+            with self.subTest(key=key), patch.dict(doc, {key: bad}):
+                self.save_receipts()
+                self.assertIn(expected, H.precheck(self.ctx(), "build").message)
+        self.save_receipts()
+        H.jsave(self.paths.report, dict(self.build, resumed=True))
+        self.assertIn("different build report", H.precheck(self.ctx(), "build").message)
+
+    def test_accepted_project_or_plan_change_reopens_build_and_stales_approvals(self):
+        self.save_receipts()
+        with patch.object(H, "lifecycle_to"):
+            self.assertEqual(H.act_build(self.ctx()).kind, "done")
+        self.assertIsNotNone(H.fingerprint(self.ctx(), "rough-cut"))
+        before = H.fingerprint(self.ctx(), "paper-edit")
+        for path in (self.paths.project, self.paths.plan, self.paths.export):
+            data = path.read_bytes()
+            try:
+                path.write_bytes(data + b" ")
+                self.assertIsNone(H.master_ok(self.ctx())[0])
+                self.assertIsNone(H.fingerprint(self.ctx(), "rough-cut"))
+                if path == self.paths.plan:
+                    self.assertNotEqual(before, H.fingerprint(self.ctx(), "paper-edit"))
+            finally:
+                path.write_bytes(data)
+        self.assertIsNotNone(H.ev_build(self.ctx())[0])
+
+    def test_delivery_refuses_another_project_even_with_an_identical_export(self):
+        self.save_receipts()
+        with patch.object(H, "lifecycle_to"):
+            H.act_build(self.ctx())
+        package = self.root / "exports" / "delivery.json"
+        alt = self.root / "Another.prproj"
+        write(alt, "A different Premiere project")
+        H.jsave(package, {"master": H.rel(self.root, self.paths.export), "premiere_project": alt.name})
+        with patch.object(D, "check", return_value={"ok": True, "stage": "definitive"}):
+            self.assertIn("verified Premiere project", H.ev_delivery(self.ctx())[1])
+            self.assertIsNone(H.fingerprint(self.ctx(), "final"))
+            H.jsave(package, {"master": H.rel(self.root, self.paths.export), "premiere_project": self.paths.project.name})
+            self.assertIsNotNone(H.ev_delivery(self.ctx())[0])
+            self.assertIsNotNone(H.fingerprint(self.ctx(), "final"))
+
+    def test_native_receipts_reopen_when_an_optional_source_inventory_changes(self):
+        self.assertIsNone(H.brief_check_inputs(self.ctx())[3])
+        self.save_receipts()
+        self.assertIsNone(H.precheck(self.ctx(), "build"))
+        write(self.root / "editing" / "source-inventory.json", '{"sources":[{"src":"shot.mp4"}]}')
+        self.assertIn("different live plan", H.precheck(self.ctx(), "build").message)
+
+    def test_same_bytes_in_two_editions_require_the_new_archive_manifest(self):
+        import cleanup
+        import vault
+        new = H.native_paths(self.ctx(), 2)
+        write(new.export, self.paths.export.read_text())
+        digest = H.sha_file(self.paths.export)
+        self.assertEqual(H.sha_file(new.export), digest)
+        archived = self.root.parent / "archive" / "Travel" / self.root.name
+        manifest = archived / vault.PRODUCTS_SIDECAR / "manifest.json"
+        v1 = dict(n=1, master=H.rel(self.root, self.paths.export), sha256=digest, native_subject="1" * 64)
+        v2 = dict(n=2, master=H.rel(self.root, new.export), sha256=digest, native_subject="2" * 64)
+        entry = dict(kind="film", roles=["master"], sources=[v1["master"]], sha256=digest)
+        payload = dict(layout="final-products/1", production=self.root.name, collection="Travel",
+                       film=self.root.name, approved_version="v01", entries=[entry])
+
+        def record():
+            H.jsave(manifest, payload)
+            H.jsave(self.root / cleanup.PRODUCTS_RECORD, {"kind": cleanup.PRODUCTS_RECORD_KIND, "archives": [
+                {"location": "local", "destination": str(archived), "manifest_sha256": H.sha_file(manifest),
+                 "file_count": 1, "verified_at": "now"}]})
+
+        record()
+        with patch.object(H, "master_ok", return_value=(v1, self.paths.export)):
+            self.assertIsNotNone(H.ev_archive(self.ctx())[0])
+        with patch.object(H, "master_ok", return_value=(v2, new.export)):
+            self.assertIn("approved edition v02", H.ev_archive(self.ctx())[1])
+            payload["approved_version"] = "v02"
+            record()
+            self.assertIn("exact current master", H.ev_archive(self.ctx())[1])
+            entry["sources"] = [v2["master"]]
+            for field, wrong, message in (("production", "Unrelated Film", "another production"),
+                                          ("collection", "Other", "different collection")):
+                with patch.dict(payload, {field: wrong}):
+                    record()
+                    self.assertIn(message, H.ev_archive(self.ctx())[1])
+            record()
+            self.assertIsNotNone(H.ev_archive(self.ctx())[0])
+    def test_guided_finish_refuses_changed_paper_or_brief_before_any_connector_call(self):
+        import native_finish as finish
+
+        self.paths.export.unlink()
+        self.save_receipts()
+        self.finish_path.unlink()
+        paper = self.root / "editing" / "paper-edit.md"
+        brief = self.root / "editing" / "brief.json"
+        edits = [(paper, b"# Paper edit\n\nDirector changed the opening."),
+                 (brief, json.dumps(dict(H.jload(brief), authentic_audio="required")).encode())]
+        real_approval = H.approval_valid
+        def approval(ctx, point):
+            return real_approval(ctx, point) if point == "paper-edit" else ({"by": "Director"}, None)
+
+        with patch.dict(H.EVIDENCE, {k: lambda _: ("checked", None, "1" * 64)
+                                    for k in ("preflight", "discovery", "direction")}), \
+                patch.object(H, "approval_valid", side_effect=approval), patch.object(finish, "check_lease"), \
+                patch.object(finish.storage, "gate_or_exit"), patch.object(finish.prc, "open_client") as connector:
+            H.record_approval(self.root, "paper-edit", "Director", "Approve the original plan")
+            args = SimpleNamespace(project=str(self.root), sequence=self.paths.sequence, plan=[str(self.paths.plan)],
+                                   expect_project=self.paths.project.name, guided_build_report=str(self.paths.report))
+            finish.check_guided_decision(args, self.build["guided"])
+            def run_finish():
+                stderr = io.StringIO()
+                with contextlib.redirect_stderr(stderr):
+                    rc = finish.main(["--project", str(self.root), "--expect-project", self.paths.project.name,
+                                      "--sequence", self.paths.sequence, "--plan", str(self.paths.plan), "--out",
+                                      str(self.paths.export), "--target", "-16.5", "--save", "--retention", "report",
+                                      "--guided-build-report", str(self.paths.report)])
+                self.assertEqual(rc, 7, stderr.getvalue())
+                self.assertIn("guided finish is no longer authorized", stderr.getvalue())
+
+            for changed, contents in edits:
+                with self.subTest(path=changed.name):
+                    old = changed.read_bytes()
+                    changed.write_bytes(contents)
+                    run_finish()
+                    connector.assert_not_called()
+                    changed.write_bytes(old)
+
+            # A director changes the paper edit just after activation. Further requests must stop before export.
+            client = connector.return_value.__enter__.return_value
+            client.status.return_value = (True, {})
+            def fake_call(tool, **kw):
+                if tool == "get_project_info":
+                    return {"name": self.paths.project.name, "path": str(self.paths.project)}
+                if tool == "get_sequences":
+                    return [{"name": self.paths.sequence, "id": self.build["guided"]["sequence_id"], "audioTracks": 1}]
+                if tool == "set_active_sequence":
+                    write(paper, "# Paper edit\n\nDirector changed the opening after activation.")
+                    return {}
+                self.fail(f"unexpected connector request: {tool}")
+            client.call_json.side_effect = fake_call
+            with patch.object(finish.prc, "simulated_connector", return_value=False):
+                run_finish()
+            self.assertEqual(client.call_json.call_args_list[-1].args, ("set_active_sequence",))
+            self.assertFalse(self.paths.export.exists())
+
+    def test_operator_command_requires_live_plan_approval(self):
+        def evidence(_ctx):
+            return "checked", None, "1" * 64
+
+        real_approval = H.approval_valid
+
+        def approval(ctx, point):
+            return real_approval(ctx, point) if point == "paper-edit" else ({"by": "Director"}, None)
+
+        args = (self.root, H.ev_plan(self.ctx())[2], self.paths.sequence, str(self.paths.plan),
+                str(self.paths.report), self.paths.project.name)
+        with patch.dict(H.EVIDENCE, {key: evidence for key in ("preflight", "discovery", "direction")}),                 patch.object(H, "approval_valid", side_effect=approval):
+            self.assertEqual(self.snap()["open"]["key"], "plan")
+            with self.assertRaisesRegex(ValueError, "not waiting at Build"):
+                H.guided_native_build(*args)
+            H.record_approval(self.root, "paper-edit", "Director", "The current paper edit and plan are approved")
+            self.assertEqual(self.snap()["open"]["key"], "build")
+            _, raw, digest = H.guided_native_build(*args)
+            self.assertEqual(raw, self.paths.plan.read_bytes())
+            self.assertEqual(digest, H.sha_file(self.paths.plan))
+            write(self.paths.plan, '{"video": [{"src": "alternate.mp4"}]}')
+            with self.assertRaisesRegex(ValueError, "not waiting at Build"):
+                H.guided_native_build(*args)
+
+    def test_run_adopts_the_receipt_then_stops_for_rough_cut_approval(self):
+        self.save_receipts()
+
+        def evidence(_ctx):
+            return "checked", None, "1" * 64
+
+        def approval(_ctx, point):
+            return (None, "not yet approved") if point == "rough-cut" else ({"by": "Director"}, None)
+
+        with patch.dict(H.EVIDENCE, {key: evidence for key in ("preflight", "discovery", "direction")}),                 patch.object(H, "approval_valid", side_effect=approval), patch.object(H, "lifecycle_to"),                 patch.object(H, "ensure_lease", return_value=(True, "claimed")), patch.object(H, "record_posthoc"),                 patch.object(H, "begin"), patch.object(H, "run_tool") as run_tool:
+            report = H.run(self.root)
+        self.assertEqual(report["stopped"], "approval")
+        self.assertIn("rough cut", report["message"])
+        self.assertFalse(H.review_record(self.ctx()).exists())
+        run_tool.assert_not_called()
+
+    def test_native_autopilot_retention_only_reports(self):
+        with patch("retention.validate") as validate, patch("retention.checkpoint", return_value={}) as checkpoint,                 patch("native_retention.resolve_mode", return_value="apply"):
+            ctx = self.ctx()
+            ctx.mode = "autopilot"
+            result = H.retention_checkpoint(ctx, {"n": 1}, self.paths.export)
+        self.assertEqual(result["mode"], "report")
+        self.assertFalse(validate.call_args.kwargs["auto_hold"])
+        checkpoint.assert_called_once_with(self.root, False, limit=100)
+
+
 class LedgerCriteria(Base):
     def test_a_phase_is_recorded_on_its_real_output_not_on_the_hand_offs_own_record(self):
         H.update_state(self.root, lambda d: d.update(backend="kdenlive-mlt"))

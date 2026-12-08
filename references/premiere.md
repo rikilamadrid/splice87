@@ -493,6 +493,8 @@ interval from 0 to 200 for that sweep.
 
 ### Story, picture and review evidence (`scripts/story_review.py`)
 
+Before moving an animated clip, record each key's offset in frames from the clip start. Where the connector stores a property in sequence time, place its keys at the new start plus those offsets and re-read their times and values. For a trim or retime, check which animation beats are still visible. Verify the entrance, hold, exit and any timed sound contact in the rendered edition.
+
 Run `story_review.py qa PLAN [--pkg SPEC]` before a build and before approval: failures block (cropped story detail, title over a detail, title outside the safe area or too small, no entrance or exit, too little reading time, dangling graphic, missing or misordered story beat); warnings (flash shots, static holds, monotone pacing) are for the editor's judgment. Plans may carry `details`, `beat`, `story_beats` and graphics `role: "title"` with `box`, `font_px`, `words`, `in`, `out`, `anchor`. The review itself is a dated JSON record bound to the master's sha256 (`review-init`, `review-check`); any re-export makes it stale, and `review-carry` reuses only observations whose plan span is unchanged. Use `extracts` for short listening clips rather than asking for whole files. These checks are geometric and deterministic; they do not replace a person's eye on the exported picture.
 
 ## 6c. FFmpeg plan preview (`scripts/plan_preview.py`), only when Premiere is unavailable

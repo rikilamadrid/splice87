@@ -25,14 +25,15 @@ one clip segment must not be titled differently in two plans (song_manifest.py c
 (exit 2) unless --allow-title-mismatch "REASON" is given on the director's word; the reason goes into the QA file.
 A manifest without --plan is a warning, recorded in the QA file.
 
-The Premiere lease (with the project-lease generation recorded at start) is re-verified before every export, every
-correction and the save; a failed check stops with exit 7 and nothing further is sent. A script that chains several
+Before each export, each track adjustment and the save, the operator rechecks its lease, the exact open project
+path, and the active sequence name and ID. A changed identity stops the finish with exit 7. A script that chains several
 builds or finishes must stop at the first exit 7 (premiere.md §6b).
 
 Exit codes: 0 delivered within target, 1 usage, 2 refused or tool failed, 3 connector not configured, 4 timeout,
 5 server/panel failure, 6 exported but loudness or true peak outside target, 7 lease or project check failed.
 """
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -48,7 +49,8 @@ import premiere_client as prc  # noqa: E402
 import song_manifest  # noqa: E402
 import storage  # noqa: E402
 import storage_plan  # noqa: E402
-from native_build import BuildError, assumed_lease, check_lease, check_open_project, read_generation  # noqa: E402
+from native_build import (BuildError, assumed_lease, check_lease, check_open_project, read_generation,  # noqa: E402
+                          save_and_verify, timeline_fingerprint)
 
 
 def measure(path):
@@ -109,12 +111,55 @@ def round_path(out, n):
 
 
 def file_sha256(path):
-    import hashlib
     h = hashlib.sha256()
     with open(path, "rb") as f:
         for chunk in iter(lambda: f.read(1 << 20), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+def guided_inputs(a, out):
+    root = Path(a.project).resolve()
+    plan = root / "editing" / "plan.json"
+    project = root / a.expect_project
+    receipt = Path(a.guided_build_report).resolve()
+    if (not a.save or a.retention != "report" or project.parent != root or project.resolve() != project
+            or [Path(p).resolve() for p in a.plan] != [plan] or plan.resolve() != plan
+            or receipt.parent != root / ".film-editor" / "handoff" / "native"
+            or out.resolve().parent != root / "exports" or not receipt.name.endswith(".build.json")):
+        raise BuildError("guided finish requires its native build report, editing/plan.json, --save and --retention report", 2)
+    raw = receipt.read_bytes()
+    try:
+        report = json.loads(raw)
+    except ValueError as exc:
+        raise BuildError("the guided build report is unreadable", 2) from exc
+    if (not isinstance(report, dict) or report.get("saved") is not True or report.get("readback_problems") != []
+            or report.get("sequence") != a.sequence or report.get("plan") != str(plan)):
+        raise BuildError("the guided build report lacks a matching verified save and readback", 2)
+    guided = report.get("guided")
+    if (not isinstance(guided, dict) or guided.get("project") != str(project)
+            or guided.get("export") != str(out.resolve()) or guided.get("plan_sha256") != file_sha256(plan)
+            or guided.get("project_sha256") != file_sha256(project) or not guided.get("sequence_id")):
+        raise BuildError("the guided plan, output or saved project differs from the native build", 2)
+    for field in ("plan_subject_sha256", "timeline_sha256"):
+        digest = guided.get(field)
+        if not isinstance(digest, str) or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+            raise BuildError(f"the guided build report lacks a valid {field}", 2)
+    return guided, hashlib.sha256(raw).hexdigest()
+
+
+def check_guided_decision(a, guided):
+    """The live handoff must still authorize this exact plan and edition at each finish boundary."""
+    if guided is None or guided.get("evidence_level") != "native":
+        return
+    from handoff import guided_native_build
+    try:
+        paths, _, plan_sha = guided_native_build(a.project, guided["plan_subject_sha256"], a.sequence, a.plan[0],
+                                                 a.guided_build_report, a.expect_project)
+    except (OSError, ValueError) as exc:
+        raise BuildError(f"the guided finish is no longer authorized: {exc}", 7) from exc
+    if guided["plan_sha256"] != plan_sha or guided["export"] != str(paths.export):
+        raise BuildError("the current guided finish plan or export changed", 7)
 
 
 def music_check(a):
@@ -154,6 +199,7 @@ def main(argv=None):
     ap.add_argument("--expect-project", required=True, help="the open Premiere project's name; anything else stops")
     ap.add_argument("--sequence", required=True)
     ap.add_argument("--out", required=True, help="absolute path of the delivered file (must not exist)")
+    ap.add_argument("--guided-build-report", help="bind a guided finish to the exact saved native build and checked plan")
     ap.add_argument("--target", type=float, required=True, help="integrated loudness target, LUFS")
     ap.add_argument("--tp", type=float, default=-2.0, help="true-peak ceiling, dBTP")
     ap.add_argument("--tol", type=float, default=0.5)
@@ -199,24 +245,66 @@ def main(argv=None):
         lease = assumed_lease(a.assume_lease) if a.assume_lease else (lambda: check_lease(a.project, generation))
         if lease:
             lease()                           # at the start, and again before every export and every correction
+        guided_qa = {}
+        guided = None
+        if a.guided_build_report:
+            guided, guided_qa["guided_build_sha256"] = guided_inputs(a, out)
+            check_guided_decision(a, guided)
         with prc.open_client(a.project, a.timeout) as s:
             connected, _ = s.status(wait=15)
             if not connected:
                 raise prc.ClientError(prc.NOT_CONNECTED, 5)
+            if guided:
+                level = "simulated" if a.assume_lease or prc.simulated_connector(s) else "native"
+                if guided.get("evidence_level") != level:
+                    raise BuildError("the guided build evidence level differs from the finish environment", 7)
+                guided_qa["evidence_level"] = level
             project_info = check_open_project(s.call_json, a.expect_project, a.project)
             seqs = [q for q in s.call_json("get_sequences") if q["name"] == a.sequence]
             if len(seqs) != 1:
                 raise BuildError(f"{len(seqs)} sequences named {a.sequence!r}", 1)
             sq = seqs[0]
+            if guided and (project_info["path"] != guided["project"] or str(sq.get("id")) != guided["sequence_id"]):
+                raise BuildError("the project or sequence differs from the guided build", 7)
+            if not sq.get("id"):
+                raise BuildError(f"{a.sequence!r} has no verified sequence ID", 7)
             if not sq.get("audioTracks"):
                 raise BuildError(f"{a.sequence!r} has no audio tracks: nothing to measure or correct", 1)
+
+            def check_target(require_active=True):
+                check_guided_decision(a, guided)
+                if lease:
+                    lease()
+                current = check_open_project(s.call_json, a.expect_project, a.project)
+                if current["path"] != project_info["path"]:
+                    raise BuildError("the open project path changed during the finish", 7)
+                if require_active:
+                    active = s.call_json("get_active_sequence") or {}
+                    if active.get("id") != sq["id"] or active.get("name") != a.sequence:
+                        raise BuildError("the active sequence changed during the finish", 7)
+
+            def check_timeline():
+                check_target()
+                inventory = s.call_json("get_timeline_clips", trackType="all")
+                clips = inventory.get("clips") if isinstance(inventory, dict) else None
+                if (not isinstance(clips, list) or not clips or inventory.get("sequence") != a.sequence
+                        or any(not isinstance(clip, dict) or not clip.get("clipId") for clip in clips)
+                        or timeline_fingerprint(clips) != guided["timeline_sha256"]):
+                    raise BuildError("the live timeline differs from the guided build", 7)
+                check_target()
+
+            check_target(require_active=False)
             s.call_json("set_active_sequence", sequence=sq["id"])
             rounds, notes, applied = [], list(music_notes), 0.0
             for n in range(1, a.rounds + 1):
                 path = round_path(out, n)
-                if lease:
-                    lease()                   # exit 7 stops here: nothing further is sent
+                if guided:
+                    check_timeline()
+                else:
+                    check_target()
                 s.call_json("export_sequence", outputPath=str(path), preset=a.preset, sequence=sq["id"])
+                if guided:
+                    check_timeline()
                 if not path.is_file():
                     raise BuildError(f"export_sequence reported success but {path} does not exist", 2)
                 if lease:
@@ -233,6 +321,7 @@ def main(argv=None):
                     notes.append(note)
                 if off == 0.0 or n == a.rounds:
                     break
+                check_target()
                 current = [float(s.call_json("get_track_volume", trackIndex=i).get("volumeDb") or 0.0)
                            for i in range(sq["audioTracks"])]
                 room = max(0.0, a.max_track_gain - max(current))
@@ -241,14 +330,22 @@ def main(argv=None):
                     off = round(room, 2)
                 if abs(off) < 0.05:
                     break
-                if lease:
-                    lease()
                 for i, cur in enumerate(current):
+                    check_target()
                     s.call_json("set_track_volume", trackIndex=i, volumeDb=round(cur + off, 2))
                 applied += off
-            if a.save:
-                if lease:
-                    lease()
+            if guided:
+                saved = save_and_verify(s.call_json, a.expect_project, a.project, before=check_timeline, require_write=True)
+                check_timeline()
+                if saved["path"] != guided["project"]:
+                    raise BuildError("the guided save did not write the pinned project", 7)
+                guided_qa["saved_project_sha256"] = file_sha256(Path(saved["path"]))
+                if (file_sha256(Path(a.guided_build_report)) != guided_qa["guided_build_sha256"]
+                        or file_sha256(Path(a.plan[0])) != guided["plan_sha256"]):
+                    raise BuildError("the guided build report or plan changed during the finish", 7)
+                check_target()
+            elif a.save:
+                check_target()
                 s.call_json("save_project")
             current = check_open_project(s.call_json, a.expect_project, a.project)
             same_sequence = [q for q in s.call_json("get_sequences") if q["id"] == sq["id"] and q["name"] == a.sequence]
@@ -257,6 +354,9 @@ def main(argv=None):
                 native = {"project": str(Path(project_info["path"]).resolve()), "sequence_id": sq["id"],
                           "name": a.sequence, "width": sq.get("width"), "height": sq.get("height"),
                           "duration": sq.get("duration"), "fps": sq.get("fps")}
+        check_guided_decision(a, guided)
+        if guided and not native:
+            raise BuildError("the guided finish could not verify its saved sequence", 7)
         final = rounds[-1]
         deliver(Path(final["file"]), out)
         final = dict(final, file=str(out))
@@ -265,7 +365,7 @@ def main(argv=None):
                   gain_applied_db=round(applied, 2), rounds=rounds, final=final, notes=notes,
                   loudness_ok=abs(final["I"] - a.target) <= a.tol, true_peak_ok=final["TP"] <= a.tp,
                   probe=probe(out), sha256=file_sha256(out), native_sequence=native, finished_at=time.strftime("%Y-%m-%dT%H:%M:%S"),
-                  note="Measured only. Nobody has listened: the heard verdict is the director's.")
+                  note="Measured only. Nobody has listened: the heard verdict is the director's.", **guided_qa)
         Path(f"{out}.qa.json").write_text(json.dumps(qa, indent=1) + "\n")
         print(json.dumps({k: qa[k] for k in ("final", "gain_applied_db", "loudness_ok", "true_peak_ok", "notes")}))
         if not (qa["loudness_ok"] and qa["true_peak_ok"]):

@@ -256,7 +256,7 @@ def evidence_for(recipe, config, manifest):
             {'position_keys': 2, 'scale_keys': 2, 'rotation_keys': 2, 'opacity_keys': 2,
              'first_key': config['start'] + i * config['beat']} for i in range(len(config['photos']))])
     elif recipe == 'registered_pair':
-        facts.update(anchor=[[32, 16.8, 0]] * 2, position=[[960, 400, 0]] * 2, position_keys=[0, 0],
+        facts.update(anchor=[[32, 16.8, 0]] * 2, position=[[960, 324, 0]] * 2, position_keys=[0, 0],
                      photo_scale=config['photo_scale'], cutout_scale=config['cutout_scale'],
                      index={'cutout': 1, 'type_between': 2, 'photo': 3})
     elif recipe == 'mask_reveal':
@@ -310,6 +310,13 @@ class NativeReadback(Fixture):
         with self.assertRaises(adobe_common.AdobeError):
             ae.verify_package(self.native('registered_pair', lambda e: e['composite'].update(anchor=[[1, 1, 0], [2, 1, 0]])))
 
+    def test_equal_but_wrong_registered_pivot_refuses(self):
+        for key, wrong in [('anchor', [32, 18]), ('position', [960, 400])]:
+            with self.subTest(key=key):
+                out = self.native('registered_pair', lambda e: e['composite'].update({key: [wrong, wrong]}))
+                with self.assertRaisesRegex(adobe_common.AdobeError, 'requested pivot'):
+                    ae.verify_package(out)
+
 
 class FrameQa(unittest.TestCase):
     def frame(self, w, h, fill):
@@ -319,6 +326,16 @@ class FrameQa(unittest.TestCase):
                 if fill(x, y):
                     data[(y * w + x) * 4:(y * w + x) * 4 + 4] = b'\x80\x80\x80\xff'
         return bytes(data)
+
+    def test_registered_pivot_cropped_out_is_not_measurable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            package = Path(tmp)
+            (package / 'package.json').write_text(json.dumps({'media': [
+                {'role': 'photo', 'dimensions': [1920, 1080]},
+            ]}))
+            config = {'width': 1080, 'height': 1920, 'pivot': [.15, .5]}
+            with self.assertRaisesRegex(adobe_common.AdobeError, 'outside the visible frame'):
+                qa.registered_pair(package / 'unused.mov', config, package)
 
     def test_measures(self):
         f = self.frame(10, 10, lambda x, y: y < 5)

@@ -251,7 +251,8 @@ global.CloseOptions={DO_NOT_SAVE_CHANGES:1};
         with tempfile.TemporaryDirectory() as d:
             out = ae.build('kinetic_type', Path(d) / 'asset')
             self.native_fixture(out, ae.validate('kinetic_type'))
-            def run(app, script, package, verify, pre_dispatch=None):
+            def run(app, script, package, verify, pre_dispatch=None, separate_receipt=False):
+                self.assertTrue(separate_receipt)
                 if pre_dispatch:
                     pre_dispatch()
                 verify()  # No fake marker: exit zero must not become completion.

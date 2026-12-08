@@ -165,7 +165,7 @@ class _Holds:
 
 @contextlib.contextmanager
 def hold(manifest, project, *, harness=None, note="independent build", acknowledge_inflight=False,
-         outstanding_cleared=False):
+         outstanding_cleared=False, storage_check=None):
     """Hold the leases the backend's manifest requires for the duration of a build; yield a report of what was done.
 
     The project lease is claimed through the same gates as `session.py claim` (an authorised environment, no other
@@ -174,7 +174,9 @@ def hold(manifest, project, *, harness=None, note="independent build", acknowled
     hold the claim back). It is released afterwards only when this call took it and no other hold of the same
     session is still using it. An application lease is only verified: the operator claims it, native_build keeps
     re-checking it. Without an identifiable harness session nothing can own a lease, so none is written: a free
-    lease passes (reported as checked-only), a held or stale one refuses."""
+    lease passes (reported as checked-only), a held or stale one refuses. An optional storage_check raises when the
+    caller's pinned storage is unavailable or changed. Check before acquiring or touching release paths and leave
+    their records for the normal recovery path if storage is lost."""
     project = Path(project).resolve()
     needs = lease_requirements(manifest, project)
     report = {"backend": manifest["id"], "recovery": contract(manifest)["lease"].get("recovery"), "leases": []}
@@ -183,8 +185,20 @@ def hold(manifest, project, *, harness=None, note="independent build", acknowled
         return
     env = session.environment(harness)
     registered = []                                  # (holds, path) of every project lease this hold is using
+
+    def may_release():
+        if storage_check is not None:
+            try:
+                storage_check()
+            except Exception as error:
+                report["release_refused"] = str(error)
+                return False
+        return True
+
     try:
         for need in needs:
+            if storage_check is not None:
+                storage_check()
             name, path = need["name"], need["path"]
             if need["scope"] == "application":
                 state, _ = session.lease_state(path, env)
@@ -195,6 +209,8 @@ def hold(manifest, project, *, harness=None, note="independent build", acknowled
             session.refuse_real_state(path)
             holds = _Holds(path) if env.get("pid") else None
             with (holds.locked() if holds else contextlib.nullcontext()):
+                if storage_check is not None:
+                    storage_check()
                 state, _ = session.lease_state(path, env)
                 if state == "mine":
                     if holds and not holds.others():
@@ -222,11 +238,18 @@ def hold(manifest, project, *, harness=None, note="independent build", acknowled
                     registered.append((holds, path))
         yield report
     finally:
+        failed = sys.exc_info()[0] is not None
         for holds, path in reversed(registered):
+            if not may_release():
+                continue
             with holds.locked():
+                if not may_release():
+                    continue
                 if holds.leave():
                     session.release_one(path, env, project)
                 holds.tidy()
+        if not failed and "release_refused" in report:
+            raise LeaseRefused(f"project lease release skipped: {report['release_refused']}; recover after remount")
 
 
 def retention_keeps(project):

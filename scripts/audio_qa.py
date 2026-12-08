@@ -37,6 +37,7 @@ Audio-aware editing additions (2026-11-27, references/audio-aware-editing.md):
 
   audio_qa.py FILE --start 61 --end 66 [--context 8] [--stems DIR] [--out DIR]
   audio_qa.py feedback FILE --start 61 --end 66 --note "their words" [--context 8] [--log PATH]
+  audio_qa.py continuity BEFORE AFTER
 
 Streamed mix measurement (2026-12-03, references/sound-mixing.md): a loudness / true-peak simulation of a mix never
 renders stems. One ffmpeg pass (volume, alimiter, adelay per source -> amix -> master gain/limiter ->
@@ -45,7 +46,7 @@ ebur128=peak=true -> null) measures it and writes nothing; --keep-stems DIR opts
   audio_qa.py mix --source DIA.wav --gain -2 --source MUS.wav --gain -9 --offset 1.5 --limit -6 [--master-limit -2]
   audio_qa.py mix --spec variants.json [--json] [--keep-stems DIR]
 """
-import argparse, datetime, json, math, os, re, shutil, statistics, subprocess, sys, tempfile
+import argparse, datetime, hashlib, json, math, os, re, shutil, statistics, subprocess, sys, tempfile
 from pathlib import Path
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -120,6 +121,80 @@ KIND_INFO = {
 def sh(cmd):
     p = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True)
     return p.returncode, p.stdout.decode(errors="replace"), p.stderr.decode(errors="replace")
+
+
+def audio_continuity_evidence(path):
+    """Hash decoded samples and timestamps and record each stream's playback default."""
+    from storage import sha256_file
+
+    path = Path(path).resolve(strict=True)
+    if not path.is_file():
+        raise ValueError(f"{path.name}: expected a regular file")
+    before = path.stat()
+    digest = sha256_file(path)
+    probe = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a",
+                            "-show_entries", "stream_disposition=default", "-of", "json", str(path)],
+                           capture_output=True, check=True, timeout=60)
+    defaults = [stream.get("disposition", {}).get("default") for stream in json.loads(probe.stdout).get("streams", [])]
+    if any(flag not in (0, 1) for flag in defaults):
+        raise ValueError(f"{path.name}: missing audio playback default disposition")
+    cmd = ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-threads", "1",
+           "-copyts", "-i", str(path), "-map", "0:a", "-c:a", "pcm_f64le",
+           "-bitexact", "-f", "framehash", "-"]
+    result = subprocess.run(cmd, capture_output=True, timeout=600)
+    if result.returncode:
+        detail = result.stderr.decode(errors="replace").strip().splitlines()
+        raise ValueError(f"{path.name}: audio decode failed ({detail[0] if detail else result.returncode})")
+    after = path.stat()
+    if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (
+        after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns
+    ):
+        raise ValueError(f"{path.name}: input changed during comparison")
+
+    # Muxing can interleave independent streams differently. Keep each stream's
+    # frame order, while preserving the original PTS, duration and channel layout.
+    streams = {}
+    headers = []
+    for line in result.stdout.splitlines():
+        if line.startswith(b"#"):
+            headers.append(line)
+            if line.startswith(b"#tb "):
+                index = int(line.split()[1].rstrip(b":"))
+                streams[index] = (hashlib.sha256(), 0)
+        elif line:
+            index = int(line.split(b",", 1)[0])
+            if index not in streams:
+                raise ValueError(f"{path.name}: missing audio time base")
+            hasher, count = streams[index]
+            hasher.update(line + b"\n")
+            streams[index] = hasher, count + 1
+    if not streams or any(count == 0 for _, count in streams.values()):
+        raise ValueError(f"{path.name}: at least one audio stream has no decoded samples")
+    if sorted(streams) != list(range(len(defaults))):
+        raise ValueError(f"{path.name}: playback default evidence does not match the decoded streams")
+    return {
+        "file": path.name,
+        "sha256": digest,
+        "format_sha256": hashlib.sha256(b"\n".join(headers)).hexdigest(),
+        "streams": [{"audio_stream": index, "default": bool(defaults[index]),
+                     "decoded_frames": count, "sha256": hasher.hexdigest()}
+                    for index, (hasher, count) in sorted(streams.items())],
+    }
+
+
+def continuity_cli(argv):
+    parser = argparse.ArgumentParser(description="Compare decoded audio and timestamps after a picture-only edit")
+    parser.add_argument("before", metavar="BEFORE")
+    parser.add_argument("after", metavar="AFTER")
+    args = parser.parse_args(argv)
+    try:
+        before, after = audio_continuity_evidence(args.before), audio_continuity_evidence(args.after)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        parser.exit(2, f"audio continuity check could not complete: {exc}\n")
+    matched = all(before[key] == after[key] for key in ("format_sha256", "streams"))
+    print(json.dumps({"schema": 1, "matched": matched, "before": before, "after": after,
+                      "scope": "exact decoded audio frames, timestamps and playback default disposition"}, indent=2))
+    return 0 if matched else 1
 
 
 def num(s):
@@ -1155,6 +1230,8 @@ def main():
         feedback(sys.argv[2:]); sys.exit(0)
     if len(sys.argv) > 1 and sys.argv[1] == "mix":
         mix_cli(sys.argv[2:]); sys.exit(0)
+    if len(sys.argv) > 1 and sys.argv[1] == "continuity":
+        sys.exit(continuity_cli(sys.argv[2:]))
     a = ap.parse_args()
     if a.self_test:
         sys.exit(0 if self_test() else 1)

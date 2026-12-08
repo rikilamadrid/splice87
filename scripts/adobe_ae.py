@@ -623,7 +623,7 @@ def fixture_lifecycle(package, action):
         if hashlib.sha256((out / 'composition.aep').read_bytes()).hexdigest() != native['project_sha256']:
             raise AdobeError('Fixture file changed before lifecycle dispatch; refused')
 
-    run_script('after-effects', script, out, verify=readback, pre_dispatch=pre_dispatch)
+    run_script('after-effects', script, out, verify=readback, pre_dispatch=pre_dispatch, separate_receipt=True)
     return {'action': action, 'report': checked, 'report_file': report_name,
             'project_sha256': native['project_sha256'], 'scope': 'only the exact clean generated synthetic fixture'}
 
