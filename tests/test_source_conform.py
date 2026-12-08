@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -130,6 +131,37 @@ class PCMCarrier(unittest.TestCase):
                 with self.assertRaises(sc.ConformRefused):
                     self.prepare(source_sha256=digest)
                 self.assertFalse(self.folder.exists())
+
+    def test_riff_timing_and_unknown_chunks_refused_even_when_pinned(self):
+        def chunk(kind, payload):
+            return struct.pack("<4sI", kind, len(payload)) + payload + bytes(len(payload) % 2)
+
+        original = self.source.read_bytes()
+        smpte = struct.pack("<9I", 0, 0, 20833, 60, 0, 30, 0x01020304, 0, 0)
+        ixml = b"<BWFXML><SPEED><TIMESTAMP_SAMPLES_SINCE_MIDNIGHT_LO>172800000</TIMESTAMP_SAMPLES_SINCE_MIDNIGHT_LO></SPEED></BWFXML>"
+        for kind, payload in [(b"smpl", smpte), (b"iXML", ixml), (b"bext", bytes(602)), (b"xxxx", b"unknown"),
+                              (b"LIST", b"INFO"+chunk(b"ICRD", b"2026-12-08\0")),
+                              (b"JUNK", b"unexpected"), (b"data", bytes(4))]:
+            with self.subTest(kind=kind):
+                body = original[8:] + chunk(kind, payload)  # metadata can appear after the full data payload
+                updated = b"RIFF" + struct.pack("<I", len(body)) + body
+                self.source.write_bytes(updated)
+                with self.assertRaises(sc.ConformRefused):
+                    self.prepare(source_sha256=hashlib.sha256(updated).hexdigest())
+                self.assertFalse(self.folder.exists())
+        self.source.write_bytes(original + chunk(b"iXML", ixml))  # beyond the claimed RIFF extent
+        with self.assertRaisesRegex(sc.ConformRefused, "complete RIFF"):
+            self.prepare(source_sha256=hashlib.sha256(self.source.read_bytes()).hexdigest())
+        self.assertFalse(self.folder.exists())
+
+    def test_riff_encoder_and_zero_padding_preserve_pcm(self):
+        original = self.source.read_bytes()
+        # A standard INFO/ISFT string and two legal padding chunk IDs, one with an odd-length payload.
+        body = (original[8:] + b"LIST" + struct.pack("<I", 20) + b"INFOISFT" + struct.pack("<I", 8)
+                + b"Encoder\0" + b"JUNK" + struct.pack("<I", 3) + bytes(4) + b"PAD " + struct.pack("<I", 4) + bytes(4))
+        self.source.write_bytes(b"RIFF" + struct.pack("<I", len(body)) + body)
+        receipt = self.prepare(source_sha256=hashlib.sha256(self.source.read_bytes()).hexdigest())
+        self.assertEqual(receipt["pcm"]["sha256"], hashlib.sha256(self.raw).hexdigest())
 
     def test_corrupt_encoded_pcm_leaves_no_bundle(self):
         real_tool = sc.tool

@@ -40,10 +40,10 @@ import hashlib
 import json
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
-import wave
 from bisect import bisect_right
 from fractions import Fraction
 from pathlib import Path
@@ -942,6 +942,65 @@ def audio_check(evidence, row, source_table, export_table, export, source_path, 
 
 # ---------------------------------------------------------------------------------------------- command line
 
+def carrier_wav_pcm(source):
+    """Read the entire RIFF container, including chunks after data that ffprobe may omit."""
+    pcm = hashlib.sha256()
+    samples = None
+    fmt_seen = encoder_seen = False
+    expected_fmt = struct.pack("<HHIIHH", 1, 2, 48000, 192000, 4, 16)
+    with source.open("rb") as stream:
+        limit = os.fstat(stream.fileno()).st_size
+        header = stream.read(12)
+        if (len(header) != 12 or header[:4] != b"RIFF" or header[8:] != b"WAVE"
+                or int.from_bytes(header[4:8], "little") + 8 != limit):
+            raise ConformRefused("expected one complete RIFF/WAVE container")
+        while stream.tell() < limit:
+            header = stream.read(8)
+            if len(header) != 8:
+                raise ConformRefused("truncated RIFF chunk header")
+            kind, size = struct.unpack("<4sI", header)
+            if stream.tell() + size + size % 2 > limit:
+                raise ConformRefused("RIFF chunk exceeds container length")
+            if kind == b"fmt ":
+                if fmt_seen or size not in (16, 18) or stream.read(size) != expected_fmt + bytes(size - 16):
+                    raise ConformRefused("expected one stereo, 48 kHz, 16-bit integer PCM format chunk")
+                fmt_seen = True
+            elif kind in (b"data", b"JUNK", b"PAD "):
+                if kind == b"data":
+                    if not fmt_seen or samples is not None or not size or size % 4:
+                        raise ConformRefused("expected one aligned PCM data chunk following fmt")
+                    samples = size // 4
+                remaining = size
+                while remaining:
+                    block = stream.read(min(remaining, 65536))
+                    if not block:
+                        raise ConformRefused("truncated RIFF chunk payload")
+                    if kind == b"data":
+                        pcm.update(block)
+                    elif block.count(0) != len(block):
+                        raise ConformRefused("only zero-filled RIFF padding is supported")
+                    remaining -= len(block)
+            elif kind == b"LIST":
+                # Only a single INFO/ISFT encoder string is permitted inside the LIST.
+                if encoder_seen or not 14 <= size <= 268:
+                    raise ConformRefused("unsupported RIFF LIST metadata")
+                payload = stream.read(size)
+                length = int.from_bytes(payload[8:12], "little")
+                terminator = 12 + length - 1
+                if (payload[:8] != b"INFOISFT" or length < 2 or 12 + length + length % 2 != len(payload)
+                        or payload[terminator:] != bytes(1 + length % 2)
+                        or any(c < 32 or c > 126 for c in payload[12:terminator])):
+                    raise ConformRefused("only a printable INFO/ISFT encoder entry is supported")
+                encoder_seen = True
+            else:
+                raise ConformRefused(f"unsupported RIFF chunk {kind!r}; source timing metadata cannot be ruled out")
+            if size % 2 and stream.read(1) != b"\0":
+                raise ConformRefused("invalid RIFF word alignment")
+    if samples is None or samples % 1600:
+        raise ConformRefused("complete source PCM must fill a whole number of 30 fps frames")
+    return samples, pcm.hexdigest()
+
+
 def prepare_pcm_carrier(plan_path, audio_id, folder):
     """Prepare a separate 30 fps movie for one declared audio row. Publish the lineage receipt last."""
     plan_path = Path(plan_path).resolve(strict=True)
@@ -982,6 +1041,7 @@ def prepare_pcm_carrier(plan_path, audio_id, folder):
     def probe(path):
         return json.loads(tool(["ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json", str(path)]))
 
+    samples, pcm_sha = carrier_wav_pcm(source)
     original = probe(source)
     metadata = original["format"]
     streams = original["streams"]
@@ -990,17 +1050,6 @@ def prepare_pcm_carrier(plan_path, audio_id, folder):
             or streams[0].get("sample_rate") != "48000" or streams[0].get("start_pts", 0) != 0
             or streams[0].get("channel_layout", "stereo") != "stereo"):
         raise ConformRefused("expected one zero-origin, stereo 48 kHz PCM16 WAV stream with no timing metadata")
-    pcm = hashlib.sha256()
-    size = 0
-    with wave.open(str(source), "rb") as wav:
-        if (wav.getnchannels(), wav.getsampwidth(), wav.getframerate(), wav.getcomptype()) != (2, 2, 48000, "NONE"):
-            raise ConformRefused("unsupported WAV encoding")
-        while block := wav.readframes(65536):
-            pcm.update(block)
-            size += len(block)
-        samples = wav.getnframes()
-    if not samples or samples % 1600 or size != samples * 4:
-        raise ConformRefused("complete source PCM must fill a whole number of 30 fps frames")
     def frame(value):
         # JSON numbers use the nearest float for repeating frame times such as 1/30.
         if type(value) not in (float, int):
@@ -1038,12 +1087,12 @@ def prepare_pcm_carrier(plan_path, audio_id, folder):
             raise ConformRefused("carrier stream origins, rates or lengths differ")
         digest = tool(["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", str(movie), "-map", "0:a:0",
                        "-c:a", "pcm_s16le", "-f", "hash", "-hash", "sha256", "-"]).strip()
-        if digest != "SHA256=" + pcm.hexdigest() or file_digest(source) != source_sha or plan_path.read_bytes() != raw_plan:
+        if digest != "SHA256=" + pcm_sha or file_digest(source) != source_sha or plan_path.read_bytes() != raw_plan:
             raise ConformRefused("full stereo PCM, source or input plan changed during preparation")
         result = dict(schema="splice87.pcm-carrier/1", plan=str(plan_path), plan_sha256=hashlib.sha256(raw_plan).hexdigest(),
                       audio_id=audio_id, source=dict(path=str(source), sha256=source_sha),
                       carrier=dict(path=str(movie), sha256=file_digest(movie), video_rate="30/1"),
-                      pcm=dict(sha256=pcm.hexdigest(), format="s16le", channels=2, layout="stereo", rate=48000, samples=samples,
+                      pcm=dict(sha256=pcm_sha, format="s16le", channels=2, layout="stereo", rate=48000, samples=samples,
                                source_range_samples=[low * 1600, high * 1600]))
         with pending_path.open("x") as pending:
             json.dump(result, pending, indent=2)
@@ -1123,7 +1172,7 @@ def main(argv=None):
         print(json.dumps({"ok": False, "refused": error.reason, "alternatives": list(error.alternatives),
                           "evidence": error.evidence}, indent=2))
         return 2
-    except (OSError, ValueError, KeyError, wave.Error, subprocess.TimeoutExpired) as error:
+    except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
         print(f"source_conform: {error}", file=sys.stderr)
         return 2
 

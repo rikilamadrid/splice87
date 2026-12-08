@@ -176,7 +176,7 @@ Verify with `get_clips_at_time T+x/2`.
 
 **Standalone WAV source marks.** On a disposable 30 fps sequence, Premiere placed a 48 kHz stereo WAV requested at 0.5–3.5 s one frame early. Its three-second export matched source samples 22400–166399. The same PCM in a 30 fps MOV placed on A1 matched samples 24000–167999, and the native builder removed the companion picture. Keep the four-mark placement check enabled.
 
-To prepare a carrier for an existing audible native audio row, run the following command with its plan and item ID. The row needs a source basename, absolute path and matching full-file `source_sha256`. The command accepts zero-origin stereo PCM16 WAV at 48 kHz on a 30/1 plan with whole-frame media and edit boundaries. It records the input plan hash, row ID, both file hashes, full interleaved PCM hash, sample count and selected sample interval in the new folder’s `lineage.json`.
+To prepare a carrier for an existing audible native audio row, run the following command with its plan and item ID. The row needs a source basename, absolute path and matching full-file `source_sha256`. The command accepts zero-origin stereo PCM16 WAV at 48 kHz on a 30/1 plan with whole-frame media and edit boundaries. It checks the complete RIFF container, permitting only the PCM format and data, zero-filled padding, and an optional encoder string. WAV files with timing metadata or unrecognized chunks are refused. It records the input plan hash, row ID, both file hashes, full interleaved PCM hash, sample count and selected sample interval in the new folder’s `lineage.json`.
 
 ```sh
 python3 scripts/source_conform.py prepare-pcm-carrier --plan "$plan" --audio-id "$audio_id" --folder "$new_folder"
