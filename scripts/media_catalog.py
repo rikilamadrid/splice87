@@ -32,7 +32,7 @@ Commands
             and both are left as they are; never
             downloaded twice). An iCloud or network failure is recorded as fetch_state='error' and retried by the
             next run; nothing is ever marked missing. Never hardlinks into the library package.
-            Exit 0 done; 1 done with errors; 2 storage refused; 3 no Photos access; 4 stopped at the floor.
+            Exit 0 done; 1 done with errors; 2 storage refused or changed; 3 no Photos access; 4 stopped at the floor.
   probe     CATALOG               ffprobe every materialised video not yet probed
   posters   CATALOG --dest DIR    poster frames for assets without a source preview (fs source)
   privacy   CATALOG [--hold-albums A,B] [--hold-words w1,w2] [--hold ID,...] [--release ID,...] [--reason TEXT]
@@ -50,7 +50,7 @@ Commands
 Nothing here writes to a Photos library or a source folder. osxphotos is only run with `query`.
 See references/media-sources.md.
 """
-import argparse, datetime as dt, hashlib, json, math, os, re, shutil, sqlite3, subprocess, sys, time
+import argparse, datetime as dt, hashlib, json, math, os, re, shutil, sqlite3, stat, subprocess, sys, time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -427,6 +427,55 @@ def recheck_done(con, verify_sha):
     return n
 
 
+class FetchCopyChanged(Exception):
+    """The batch must stop before recording an unverified destination or file."""
+
+
+def directory_matches(path, identity):
+    try:
+        return os.path.samestat(identity, path.stat())
+    except OSError:
+        return False
+
+
+def file_identity(info):
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def check_fetch_copy(path, directory, identity):
+    if not directory_matches(path.parent, directory):
+        raise FetchCopyChanged("the import destination disappeared or changed")
+    try:
+        live = path.stat(follow_symlinks=False)
+    except OSError as error:
+        raise FetchCopyChanged(f"{path.name} could not be rechecked") from error
+    if file_identity(live) != file_identity(identity):
+        raise FetchCopyChanged(f"{path.name} changed while it was being verified")
+
+
+def hash_fetch_copy(path, directory, size, read_only_sha=None):
+    """Hash a pinned file and verify that the catalogue path still names those bytes."""
+    try:
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+            before = os.fstat(stream.fileno())
+            if not stat.S_ISREG(before.st_mode) or before.st_size != size or before.st_dev != directory.st_dev:
+                raise FetchCopyChanged(f"{path.name} is no longer the expected regular file")
+            check_fetch_copy(path, directory, before)
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            check_fetch_copy(path, directory, before)
+            if digest == read_only_sha:
+                os.fchmod(stream.fileno(), 0o444)
+                after = os.fstat(stream.fileno())
+                # chmod may advance ctime, but the bytes and file identity must stay unchanged.
+                if file_identity(after)[:-1] != file_identity(before)[:-1]:
+                    raise FetchCopyChanged(f"{path.name} changed while it was being protected")
+                check_fetch_copy(path, directory, after)
+                before = after
+            return digest, before
+    except OSError as error:
+        raise FetchCopyChanged(f"{path.name} could not be verified on the working volume") from error
+
+
 def fetch(con, a):
     import storage as S
     dest = private_out(a.dest)
@@ -443,6 +492,7 @@ def fetch(con, a):
     if a.limit:
         rows = rows[: a.limit]
     plan, adopted, unknown, conflicts = [], 0, 0, 0
+    verified_copies = []
     shas = dict(con.execute("SELECT id, local_sha FROM assets WHERE local_sha IS NOT NULL"))
     for aid, uuid, created, kind, name, pid, size in rows:
         final = stem_for(created, uuid) + Path(name or "").suffix.lower()
@@ -462,9 +512,17 @@ def fetch(con, a):
                 continue
             rec = shas.get(aid)
             if rec and len(rec) == 64:                           # a recorded SHA-256 decides without Photos
-                if PL.sha256_file(target) == rec:                # resumed: the bytes this catalogue recorded
+                try:
+                    directory = dest.stat()
+                    digest, identity = hash_fetch_copy(target, directory, size)
+                except (OSError, FetchCopyChanged) as error:
+                    con.rollback()
+                    log(f"STOPPED: {error}. Reconnect the working volume and rerun fetch.")
+                    return 2
+                if digest == rec:                               # resumed: the bytes this catalogue recorded
                     con.execute("UPDATE assets SET fetch_state='done', local_path=?, fetch_error=NULL, changed=0 "
                                 "WHERE id=?", (str(target), aid))
+                    verified_copies.append((target, directory, identity))
                     adopted += 1
                 else:
                     conflicts += 1
@@ -474,6 +532,13 @@ def fetch(con, a):
                 continue
             x["check"] = True                                    # same size, no trusted hash: compare with Photos
         plan.append(x)
+    try:
+        for copy in verified_copies:
+            check_fetch_copy(*copy)
+    except FetchCopyChanged as error:
+        con.rollback()
+        log(f"STOPPED: {error}. Reconnect the working volume and rerun fetch.")
+        return 2
     con.commit()
     total = sum(x["size"] for x in plan)
     floor = floor_bytes(a)
@@ -511,14 +576,8 @@ def fetch(con, a):
     library = PL.library_path()
     started, done_bytes, stats, code = time.time(), 0, dict(done=0, errors=0, adopted_by_hash=0, conflicts=0), 0
 
-    def destination_current():
-        try:
-            return os.path.samestat(destination, dest.stat())
-        except OSError:
-            return False
-
     for n, x in enumerate(plan, 1):
-        if not destination_current():
+        if not directory_matches(dest, destination):
             code = 2
             break
         # Photos keeps a downloaded iCloud original in its library too: both volumes must stay above the floor
@@ -529,8 +588,11 @@ def fetch(con, a):
             code = 4
             break
         if x["check"]:
-            state = adopt_by_hash(con, exe, x, dest / x["name"], a.timeout, stats, destination_current)
-            if state == "storage-changed":
+            try:
+                state = adopt_by_hash(con, exe, x, dest / x["name"], a.timeout, stats, destination)
+            except FetchCopyChanged as error:
+                con.rollback()
+                log(str(error))
                 code = 2
                 break
             if state == "no-access":
@@ -542,23 +604,31 @@ def fetch(con, a):
             continue
         res = PL.export_original(exe, x["photos_id"], x["size"], dest, x["name"], a.timeout,
                                  directory_stat=destination)
-        if not destination_current():
+        if not directory_matches(dest, destination):
             code = 2
             break
         if res[0] == "no-access":
             log(f"STOPPED: Photos access was lost: {res[1]}")
             code = 3
             break
-        if res[0] == "ok" and os.path.isfile(res[1]) and os.path.getsize(res[1]) == x["size"]:
-            os.chmod(res[1], 0o444)                     # the helper already did; a managed copy stays read-only
+        target = dest / x["name"]
+        if res[0] == "ok" and Path(res[1]) == target:
+            try:
+                digest, identity = hash_fetch_copy(target, destination, x["size"])
+                con.execute("UPDATE assets SET fetch_state='done', local_path=?, local_sha=?, fetch_error=NULL, changed=0 "
+                            "WHERE id=?", (str(target), digest, x["id"]))
+                check_fetch_copy(target, destination, identity)
+            except FetchCopyChanged as error:
+                con.rollback()
+                log(str(error))
+                code = 2
+                break
             stats["done"] += 1
-            con.execute("UPDATE assets SET fetch_state='done', local_path=?, local_sha=?, fetch_error=NULL, changed=0 "
-                        "WHERE id=?", (res[1], PL.sha256_file(res[1]), x["id"]))
             state = "fetched"
         else:
             # iCloud unavailable, network, throttling, a stale id: recorded and retried next run, never "missing"
             stats["errors"] += 1
-            why = res[1] if res[0] != "ok" else "exported file missing or of the wrong size"
+            why = res[1] if res[0] != "ok" else "export returned an unexpected file path"
             con.execute("UPDATE assets SET fetch_state='error', fetch_error=? WHERE id=?",
                         (f"{res[0]}: {why}"[:400], x["id"]))
             state = "error"
@@ -566,17 +636,17 @@ def fetch(con, a):
         done_bytes += x["size"]
         log(f"[{n}/{len(plan)}] {state:7} {gb(done_bytes)} of {gb(total)}  ETA {eta(done_bytes, total, started)}")
     if code == 2:
-        log("STOPPED: the import destination disappeared or changed. Reconnect the working volume and rerun fetch.")
+        log("STOPPED: the working volume or fetched file changed. Restore it and rerun fetch.")
     log_run(con, "fetch", dict(stats, adopted=adopted, dest=str(dest), stopped=code or None))
     print(json.dumps(dict(stats, adopted=adopted, stopped={2: "storage-changed", 3: "no-access", 4: "floor"}.get(code))))
     return code or (1 if stats["errors"] or stats["conflicts"] or conflicts else 0)
 
 
-def adopt_by_hash(con, exe, x, target, timeout, stats, destination_current):
+def adopt_by_hash(con, exe, x, target, timeout, stats, destination):
     """An existing same-size file is adopted only when its SHA-256 equals a fresh stream of the original."""
     res = PL.hash_original(exe, x["photos_id"], x["size"], timeout)
-    if not destination_current():
-        return "storage-changed"
+    if not directory_matches(target.parent, destination):
+        raise FetchCopyChanged("the import destination changed during original verification")
     if res[0] == "no-access":
         log(f"STOPPED: Photos access was lost: {res[1]}")
         return "no-access"
@@ -585,19 +655,12 @@ def adopt_by_hash(con, exe, x, target, timeout, stats, destination_current):
         con.execute("UPDATE assets SET fetch_state='error', fetch_error=? WHERE id=?",
                     (f"{res[0]}: could not verify the existing {target.name}: {res[1]}"[:400], x["id"]))
         return "error"
-    try:
-        have = PL.sha256_file(target)
-    except OSError:
-        if not destination_current():
-            return "storage-changed"
-        raise
-    if not destination_current():
-        return "storage-changed"
+    have, identity = hash_fetch_copy(target, destination, x["size"], read_only_sha=res[1])
     if have == res[1]:
-        os.chmod(target, 0o444)
-        stats["adopted_by_hash"] += 1
         con.execute("UPDATE assets SET fetch_state='done', local_path=?, local_sha=?, fetch_error=NULL, changed=0 "
                     "WHERE id=?", (str(target), have, x["id"]))
+        check_fetch_copy(target, destination, identity)
+        stats["adopted_by_hash"] += 1
         return "adopted"
     stats["conflicts"] += 1
     con.execute("UPDATE assets SET fetch_state='conflict', fetch_error=? WHERE id=?",

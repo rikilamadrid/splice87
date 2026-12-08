@@ -830,6 +830,35 @@ def photos_fetch_stops_after_destination_replacement_and_resumes():
 
 
 @case
+def photos_fetch_does_not_commit_a_copy_replaced_during_hashing():
+    for replace_directory in (True, False):
+        reset_photos()
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t).resolve()
+            cat, dest = root / "c.sqlite", root / "media"
+            ok("media_catalog.py", "discover", cat, "--source", "photos")
+            catalogue = load("media_catalog")
+            real_digest = catalogue.hashlib.file_digest
+
+            def replace_while_open(stream, algorithm):
+                original_path = next(dest.iterdir())
+                original = original_path.read_bytes()
+                if replace_directory:
+                    dest.rename(root / "detached")
+                    dest.mkdir()
+                else:
+                    original_path.rename(root / "detached")
+                original_path.write_bytes(bytes(value ^ 255 for value in original))
+                return real_digest(stream, algorithm)
+
+            with mock.patch.object(catalogue.hashlib, "file_digest", side_effect=replace_while_open), \
+                    mock.patch.object(sys, "path", [str(SCRIPTS), *sys.path]):
+                rc = catalogue.main(["fetch", str(cat), "--dest", str(dest), "--floor-gb", "0", "--limit", "1"])
+            assert rc == 2 and q(cat, "SELECT count(*) FROM assets WHERE local_sha IS NOT NULL") == [(0,)]
+            assert len(list(dest.iterdir())) == 1, "leave the replacement untouched"
+
+
+@case
 def photos_lib_export_contract_and_shared_module():
     pl, pv, pi = load("photos_lib"), load("photos_verify"), load("photos_import")
     reset_photos(export_exit={"BBBB2222/L0/001": 1})
