@@ -721,6 +721,8 @@ def check_lease(project, generation=None):
 def assumed_lease(flag):
     """--assume-lease [FILE], tests against a fake server only: with a FILE the lease counts as lost once the file
     says 'lost' (the fake server writes it after N mutations). Without one nothing is checked."""
+    if os.environ.get("SPLICE87_APP_BOUNDARY") != "fake":
+        raise BuildError("assumed Premiere leases require the isolated fake-connector test boundary", 7)
     if not isinstance(flag, str):
         return None
 
@@ -1005,12 +1007,11 @@ class Builder:
         self.progress = progress or Progress(None, len(vids) + len(auds), every=0, stream=None)
         self.host = {}
         self.repair = bool(getattr(args, "repair", False))
-        self.slot_only = False
         self.repaired = []
+        self.project_path = None
         self.light_active = None                 # None until the first routine check tells whether get_project_info names the active sequence
         self.production = bool(getattr(args, "production", False))   # a real build: verified saves are mandatory
         self.last_save = None                    # the last verified save: {ops, placed, path, bytes, t}
-        self.active_age = 0
         self.active_ops = -1
         self.active_every = max(1, int(getattr(args, "active_every", 5) or 5))
         self.lean = bool(getattr(args, "lean_reads", True))   # verify placements from single-clip reads between syncs
@@ -1038,10 +1039,8 @@ class Builder:
                 # re-checks)
                 if self.active_ops == self.ops:
                     pass                     # verified moments ago and nothing was sent since
-                elif tool not in ID_TARGETED or self.active_age >= self.active_every:
+                elif self.active_ops < 0 or tool not in ID_TARGETED or self.ops - self.active_ops >= self.active_every:
                     self.verify_active()
-                else:
-                    self.active_age += 1
             self.tick()
             self._clips = None
             if tool in GEOMETRY and not self.lean_scope:
@@ -1722,12 +1721,6 @@ class Builder:
         return tracks, unlock
 
     def require_clear_target(self, want, clips):
-        if self.slot_only:                       # a repair: only the item's own slot must be free, later clips stay
-            if any(c["trackType"] == want["trackType"] and c["trackIndex"] == want["trackIndex"]
-                   and c["start"] < want["end"] - READBACK_SECONDS and c["end"] > want["start"] + READBACK_SECONDS
-                   for c in clips):
-                raise self.placement_error(want, "the slot is occupied by a clip this build did not place")
-            return
         # Native overwrite can ignore or clamp source marks before touching the track.
         if any(c["trackType"] == want["trackType"] and c["trackIndex"] == want["trackIndex"]
                and c["end"] > want["start"] + READBACK_SECONDS for c in clips):
@@ -1800,9 +1793,10 @@ class Builder:
                                        f"({', '.join(str(c.get('name')) for c in slot[:3])}); nothing was changed")
         if clip is not None and any(c["clipId"] in self.claimed for c in [clip]):
             raise self.placement_error(want, "repair refused: the clip belongs to another item")
+        # A long overwrite can damage a later neighbour before readback detects it. Check the same lane bound as
+        # a new placement, before removing even the clip we intend to repair.
+        self.require_clear_target(want, [c for c in clips if clip is None or c["clipId"] != clip["clipId"]])
         if self.production or self.a.save:
-            # the slot rule cannot rule out a clamped overwrite eating a neighbour: have the project saved first, so
-            # the pre-repair state is on disk and reopening it undoes any damage
             self.durable_save([])
         n = 1 + sum(1 for r in self.j.records if r.get("ev") == "repair" and r.get("key") == key)
         self.j.append(ev="repair", key=key, was=clip and clip["clipId"], n=n,
@@ -1812,11 +1806,7 @@ class Builder:
             self.call("remove_clip", clipId=clip["clipId"], includeLinked=False)
         self._clips = None
         fresh = self.actual()
-        self.slot_only = True
-        try:
-            res = self.place_checked(f"{key}#r{n}", kind, item, track, node_id, want, {}, fresh, False)
-        finally:
-            self.slot_only = False
+        res = self.place_checked(f"{key}#r{n}", kind, item, track, node_id, want, {}, fresh, False)
         self.j.done(key, clipId=res["clipId"], halves_removed=res.get("halves_removed", 0), repaired=True)
         self.repaired.append(dict(item=item.get("id") or item["src"], was=clip and clip["clipId"], now=res["clipId"]))
         return res
@@ -2033,20 +2023,26 @@ class Builder:
         return cur
 
     def verify_active(self, strong=False):
-        """The active sequence is the one this build owns. The routine check reads the project record (a few bytes:
-        the open project's name and its active sequence's name, unique because duplicates are refused); the strong
-        check reads the sequence itself and compares its ID. Activation and every checkpoint are strong."""
+        """Verify the pinned project path and its active sequence at the mutation boundary. A routine check uses the
+        project record. Activation and checkpoints also read the sequence itself to compare its ID."""
         if self.seqid is None:
             return
-        self.active_age = 0
         self.active_ops = self.ops
-        if not strong and self.light_active is not False:
+        info = {}
+        if self.project_path or (not strong and self.light_active is not False):
             info = self.call("get_project_info") or {}
+        if self.project_path and (info.get("path") != self.project_path
+                                  or any(o.get("path") != self.project_path for o in info.get("openProjects") or [])):
+            self.halted = BuildError("active project changed or another project opened: stop", 7)
+            raise self.halted
+        if not strong and self.light_active is not False:
             live = info.get("activeSequence")
+            live_id = live.get("id") if isinstance(live, dict) else None
             live = live.get("name") if isinstance(live, dict) else live
             if isinstance(live, str):
                 self.light_active = True
-                if live != self.seqname or (self.a.expect_project and info.get("name") != self.a.expect_project):
+                if (live != self.seqname or (live_id is not None and str(live_id) != str(self.seqid))
+                        or (self.a.expect_project and info.get("name") != self.a.expect_project)):
                     self.halted = BuildError(f"active sequence or project changed: now {info.get('name')!r} / "
                                              f"{live!r}, expected {self.a.expect_project!r} / {self.seqname!r}: stop", 2)
                     raise self.halted
@@ -2166,7 +2162,7 @@ class Builder:
 
     def _run(self, vmap, vt, nv, amap, at, na):
         a = self.a
-        check_open_project(self.call, a.expect_project, a.project)
+        self.project_path = check_open_project(self.call, a.expect_project, a.project)["path"]
         existing = self.named_sequence(self.call("get_sequences"), a.name)
         signature = self.build_signature(vmap, amap)
         if not self.resume:
@@ -2244,7 +2240,7 @@ class Builder:
         """Apply the plan diff to a CLONE of an existing sequence (the director's versioning: a new version is a
         clone_sequence of the latest, never an edit in place), touching only the items that changed."""
         a = self.a
-        check_open_project(self.call, a.expect_project, a.project)
+        self.project_path = check_open_project(self.call, a.expect_project, a.project)["path"]
         self.verify_canonical_inputs()
         src_name, target = a.name, a.to or bump_name(a.name)
         explicit = int(getattr(a, "key_guard_frames", 0) or 0)
@@ -2676,8 +2672,7 @@ def main(argv=None):
                     "the plan or in <project>/editing)")
     ap.add_argument("--repair", action="store_true",
                     help="with --resume: re-place only the journaled items whose clip is missing or wrong, refusing any "
-                         "slot that holds a clip this build did not place; every other clip is fingerprinted before and "
-                         "after, so unrelated edits are never overwritten")
+                         "occupied slot or later clip on the same lane that a clamped overwrite could damage")
     ap.add_argument("--redo-unverified", action="store_true",
                     help="with --resume: repeat a step that was started but cannot be read back (an effect, a marker) "
                          "after you checked in Premiere that it did not apply")

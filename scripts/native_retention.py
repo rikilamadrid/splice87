@@ -578,17 +578,20 @@ def snapshot(call, expect_project, root):
     list means the connector said, explicitly, that no sequence is active."""
     seqs = sequence_inventory(call)
     info = nb.check_open_project(call, expect_project, root)
-    names, known = [], False
-    if seqs and all("active" in s for s in seqs):
-        known = True
-        names.extend(s["name"] for s in seqs if s["active"])
+    known = bool(seqs) and all(type(s.get("active")) is bool for s in seqs)
+    names = [s["name"] for s in seqs if s.get("active") is True]
+    identities = {s[k] for s in seqs for k in ("id", "name")}
+
+    def active_tokens(record):
+        return [record[k] for k in ("id", "name") if k in record and record[k] is not None]
+
     act = info.get("activeSequence") if isinstance(info, dict) else None
+    reported = []
     if isinstance(act, dict):
-        names.extend(str(act[k]) for k in ("id", "name") if act.get(k))
-        known = known or bool(names)
-    elif isinstance(act, str) and act:
-        names.append(act)
-        known = True
+        reported = active_tokens(act)
+    elif act is not None:
+        reported = [act]
+    known = known or bool(reported)
     if not known:
         try:
             strong = call("get_active_sequence")
@@ -596,8 +599,10 @@ def snapshot(call, expect_project, root):
             strong = None
         if isinstance(strong, dict) and "name" in strong:        # a name or an explicit null: the connector answered
             known = True
-            names.extend(str(strong[k]) for k in ("id", "name") if strong.get(k))
-    return seqs, (sorted(set(names)) if known else None), info
+            reported = active_tokens(strong)
+    if any(not isinstance(token, str) or token not in identities for token in reported):
+        return seqs, None, info                        # stale or malformed identity must block removals
+    return seqs, (sorted(set(names + reported)) if known else None), info
 
 
 def run(conn, a):

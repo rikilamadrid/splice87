@@ -931,6 +931,25 @@ class ActiveSequenceUnknown(Fake):
         rc, rep, err = self.cli("plan")
         self.assertEqual((rc, rep["active"], rep["blockers"]), (0, [], []), err)
 
+    def test_unmatched_reported_active_identity_blocks_apply(self):
+        state = json.loads(self.state.read_text())
+        state["active"] = "Sequence outside the inventory"
+        self.state.write_text(json.dumps(state))
+        rc, rep, err = self.cli("apply")
+        self.assertEqual((rc, rep["active"], rep["remove"]), (2, None, []), err)
+        self.assertEqual((self.calls("delete_sequence"), self.calls("save_project")), ([], []))
+
+    def test_nullable_inventory_flags_do_not_prove_no_active_sequence(self):
+        seqs = [dict(id="s0", name="Alpha v02", active=None)]
+
+        def call(tool, **args):
+            if tool == "get_active_sequence":
+                raise prc.ClientError("no", 2)
+            return seqs
+
+        with mock.patch.object(NR.nb, "check_open_project", return_value={"path": "/p/x.prproj"}):
+            self.assertIsNone(NR.snapshot(call, "x.prproj", "/p")[1])
+
     def test_the_active_sequence_call_is_the_fallback_when_the_light_sources_are_silent(self):
         seqs = [dict(id="s0", name="Alpha v02"), dict(id="s1", name="Alpha v03")]
         calls = []

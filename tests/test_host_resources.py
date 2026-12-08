@@ -388,9 +388,9 @@ class Repair(tb.Base):
 
     def test_a_shortened_clip_is_replaced_and_its_neighbours_stay_byte_identical(self):
         def shorten(seq):
-            self.clip(seq, "A001.mov")["end"] -= 1
+            self.clip(seq, "B002.mov")["end"] -= 1
         self.edit(shorten)
-        before = {c["clipId"]: dict(c) for c in self.fake()["sequences"][0]["clips"] if c["name"] != "A001.mov"}
+        before = {c["clipId"]: dict(c) for c in self.fake()["sequences"][0]["clips"] if c["name"] != "B002.mov"}
         rc, out, err = self.build("--resume", "--repair")
         self.assertEqual(rc, 0, out + err)
         self.assertEqual(self.timeline("Test v01"), self.want)
@@ -398,6 +398,15 @@ class Repair(tb.Base):
         for cid, c in before.items():
             if c["trackType"] == "video" or c["name"] != "song.wav":
                 self.assertEqual(after[cid], c, "an unrelated clip changed")
+
+    def test_repair_refuses_a_later_neighbour_before_removing_the_damaged_clip(self):
+        self.edit(lambda seq: self.clip(seq, "A001.mov").update(end=3.0))
+        before = self.fake()["sequences"][0]["clips"]
+        rc, out, err = self.build("--resume", "--repair", "--save", FAKE_LONG="A001.mov")
+        self.assertEqual(rc, 2, out + err)
+        self.assertIn("could be overwritten", err)
+        self.assertEqual(self.fake()["sequences"][0]["clips"], before)
+        self.assertFalse(any(r["name"] in ("overwrite_clip", "remove_clip") for r in self.mutations()))
 
     def test_a_slot_taken_by_another_edit_is_refused_and_nothing_is_overwritten(self):
         def swap(seq):
@@ -568,7 +577,16 @@ class RequestOptimization(tb.Base):
         calls.clear()
         for _ in range(12):
             b.call("set_clip_transform", clipId="c1")
-        self.assertEqual(len([c for c in calls if c[0] == "get_project_info"]), 2, "once per 5 ID-targeted calls")
+        self.assertEqual(len([c for c in calls if c[0] == "get_project_info"]), 3, "once per 4 ID-targeted calls")
+
+    def test_interval_one_rechecks_before_each_id_targeted_mutation(self):
+        info = {"name": "P.prproj", "activeSequence": "S v01"}
+        b, calls = bare_builder({"get_project_info": info}, active_every=1)
+        b.call("set_clip_transform", clipId="c1")
+        info["activeSequence"] = "Other"
+        with self.assertRaisesRegex(tb.nb.BuildError, "active sequence or project changed"):
+            b.call("set_clip_transform", clipId="c1")
+        self.assertEqual([tool for tool, _ in calls], ["get_project_info", "set_clip_transform", "get_project_info"])
 
     def test_the_routine_check_still_stops_on_a_switched_sequence_or_project(self):
         for info in ({"name": "P.prproj", "activeSequence": "Other"}, {"name": "Elsewhere.prproj", "activeSequence": "S v01"}):
@@ -578,6 +596,14 @@ class RequestOptimization(tb.Base):
             self.assertNotIn("overwrite_clip", [c[0] for c in calls])
             with self.assertRaises(tb.nb.BuildError):
                 b.call("get_sequences")                      # nothing more is sent once halted
+
+    def test_a_matching_project_and_sequence_name_cannot_hide_a_different_project_path(self):
+        info = {"name": "P.prproj", "path": "/other/P.prproj", "activeSequence": "S v01"}
+        b, calls = bare_builder({"get_project_info": info})
+        b.project_path = "/verified/P.prproj"
+        with self.assertRaisesRegex(tb.nb.BuildError, "active project changed"):
+            b.call("overwrite_clip", nodeId="n")
+        self.assertEqual([tool for tool, _ in calls], ["get_project_info"])
 
 
 

@@ -224,6 +224,12 @@ class Base(unittest.TestCase):
 
 
 class LeaseSafety(Base):
+    def test_assumed_lease_outside_fake_boundary_is_refused_before_any_request(self):
+        rc, out, err = self.build(SPLICE87_APP_BOUNDARY="")
+        self.assertEqual(rc, 7, out + err)
+        self.assertIn("test boundary", err)
+        self.assertFalse(self.last_log.exists())
+
     def test_a_stale_lease_stops_the_build_before_anything_is_sent(self):
         stale = {"holder": holder(DEAD_PID, "x"), "project": str(self.project), "claimed_at": "t", "generation": 3}
         (self.project / ".film-editor").mkdir()
