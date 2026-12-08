@@ -557,7 +557,14 @@ def approval_valid(ctx, point):
     return None, f"{what} changed since it was approved: approve it again"
 
 
-def record_approval(root, point, by, basis):
+def fingerprint(ctx, point):
+    """The first 12 characters of the digest an approval of `point` would be bound to, or None: printed at the stop so the
+    director's `approve --confirm` binds the approval to what they were shown."""
+    digest, _ = subject_of(ctx, point)
+    return digest[:12] if digest else None
+
+
+def record_approval(root, point, by, basis, confirm=None):
     """The director's decision, recorded. The caller says who and quotes the words; this stores them with the exact
     artifact they cover. Not proof of who spoke: a record for the director to audit."""
     import session
@@ -571,6 +578,9 @@ def record_approval(root, point, by, basis):
     digest, what = subject_of(ctx, point)
     if digest is None:
         raise SystemExit(f"nothing to approve yet: {what}")
+    if confirm and not digest.startswith(confirm.strip().lower()):
+        raise SystemExit(f"not recorded: {what} is no longer the artifact you were shown (fingerprint {digest[:12]}, not "
+                         f"{confirm.strip()}); look at it again, then approve with the new fingerprint")
     path = approvals_path(root)
     with session.locked(path):
         doc = load_approvals(root)
@@ -1389,8 +1399,9 @@ def next_action(snap, root):
     if step["evidence"] and step["awaiting"]:
         a = step["awaiting"][0]
         what = f"the {step['label'].lower()} is done and waits for the director's approval of {a['label']}"
-        return (f"{what}: record it with `splice.py approve {a['point']} --by NAME --basis \"their words\" --project {root}` "
-                "(" + a["why"] + ")")
+        fp = fingerprint(ctx, a["point"])
+        return (f"{what}: record it with `splice.py approve {a['point']} --by NAME --basis \"their words\" "
+                + (f"--confirm {fp} " if fp else "") + f"--project {root}` (" + a["why"] + ")")
     resume = [i for i in snap["interrupted"] if i["phase"] == key]
     if resume:
         return f"resume the interrupted {step['label'].lower()} phase from the ledger: splice.py run --project {root}"

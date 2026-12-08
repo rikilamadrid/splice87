@@ -38,6 +38,8 @@ from pathlib import Path
 SKILL = Path(__file__).resolve().parents[1]
 SCRIPTS = SKILL / "scripts"
 STANDIN = SKILL / "tests" / "fixtures" / "melt_standin.py"
+REAL_WRAPPER = SKILL / "tests" / "fixtures" / "melt_real_wrapper.py"
+REAL_MELT = os.environ.get("SPLICE87_E2E_REAL_MELT")          # opt-in: the same story with a real melt (Kdenlive's)
 
 
 def session_main():
@@ -149,6 +151,7 @@ class Session:
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "ffmpeg and ffprobe are needed")
 class Lifecycle(unittest.TestCase):
     maxDiff = None
+    melt, melt_env = STANDIN, {}                     # the stand-in: synthetic picture and tone, MLT is not rendered
 
     def setUp(self):
         t = Path(tempfile.mkdtemp(prefix="fe-handoff-e2e-")).resolve()
@@ -159,7 +162,7 @@ class Lifecycle(unittest.TestCase):
         self.archive = t / "archive"
         apps = t / "apps" / "Kdenlive.app" / "Contents" / "MacOS"
         apps.mkdir(parents=True)
-        (apps / "melt").symlink_to(STANDIN)
+        (apps / "melt").symlink_to(self.melt)
         for d in (self.proj / "footage", self.archive, t / "home"):
             d.mkdir(parents=True)
         for name, hz in (("harbour.mp4", 440), ("market.mp4", 660)):
@@ -168,7 +171,7 @@ class Lifecycle(unittest.TestCase):
         self.originals = {p.name: sha(p) for p in (self.proj / "footage").iterdir()}
         self.env = {**os.environ, "HOME": str(t / "home"), "CODEX_HOME": str(t / "home" / ".codex"),
                     "FILM_EDITOR_HOME": str(self.data), "SPLICE87_OFFLINE": "1", "SPLICE87_APP_BOUNDARY": "fake",
-                    "SPLICE87_HOST": "unknown", "SPLICE87_APP_DIRS": str(t / "apps"), "SPLICE87_MELT": str(STANDIN),
+                    "SPLICE87_HOST": "unknown", "SPLICE87_APP_DIRS": str(t / "apps"), "SPLICE87_MELT": str(self.melt), **self.melt_env,
                     "FILM_EDITOR_STORAGE_POLICY": permissive_storage_policy(), "SPLICE87_VOLUMES_DIR": str(t / "volumes")}
         for k in ("CLAUDE_CONFIG_DIR", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_THREAD_ID"):
             self.env.pop(k, None)
@@ -291,7 +294,12 @@ class Lifecycle(unittest.TestCase):
         # 5. the director's approval of the look, recorded as a decision bound to the exact files
         out = self.sx(s2, "approve", "rough-cut", "--by", "Test Director", "--basis", "synthetic: too early", rc=1)
         self.assertIn("nothing to approve", out)                   # an approval is bound to an artifact that exists
-        self.sx(s2, "approve", "direction", "--by", "Test Director", "--basis", "synthetic: I like this look")
+        fp = re.search(r"--confirm ([0-9a-f]{12})", self.one_next(self.sx(s2, "status"))).group(1)   # printed at the stop
+        out = self.sx(s2, "approve", "direction", "--by", "Test Director", "--basis", "synthetic: I like this look",
+                      "--confirm", "0" * 12, rc=1)
+        self.assertIn("no longer the artifact you were shown", out)
+        self.sx(s2, "approve", "direction", "--by", "Test Director", "--basis", "synthetic: I like this look",
+                "--confirm", fp)
         self.assertEqual(catalogue.stat().st_mtime_ns, catalogue_mtime, "discovery was repeated")
 
         # 6. plan, then build; a session is killed in the middle of the render
@@ -510,6 +518,14 @@ class Lifecycle(unittest.TestCase):
                                                         "approved_by": "Test Director", "at": "2026-12-07"}},
                "stage": "definitive"}
         (ex / "delivery.json").write_text(json.dumps(pkg, indent=1))
+
+
+@unittest.skipUnless(REAL_MELT and os.access(REAL_MELT or "", os.X_OK) and shutil.which("ffmpeg"),
+                     "opt-in: set SPLICE87_E2E_REAL_MELT=/path/to/melt (Kdenlive's bundled melt) to render with real MLT")
+class LifecycleWithRealMelt(Lifecycle):
+    """The same story, rendered by real melt: only the render is different, the interruption hooks are kept by the wrapper.
+    Not part of CI (it needs Kdenlive); run it by hand and say so in the report."""
+    melt, melt_env = REAL_WRAPPER, {"MELT_REAL": REAL_MELT or ""}
 
 
 if __name__ == "__main__":
