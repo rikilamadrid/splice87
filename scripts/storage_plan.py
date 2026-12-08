@@ -864,9 +864,10 @@ def purge(production, plan_id, archive_root=None, yes=False, device_of=_device, 
     Before anything is deleted: the plan and its application are on record; the lease and volume guards pass; the
     archive is a real folder (not a symlink) outside the production; a validated current version exists and every
     current and rollback master of the plan exists and still matches its recorded sha256. Per file: nothing is
-    deleted if a kept version or the delivery package names it now, if the held entry or any part of the archive path
-    below the archive root is a symlink, if the copy is on the production's device or inside the production or the
-    same file, or if the copy's sha256 differs from the held file's (and from the hash recorded at hold time)."""
+    deleted if a kept version, the delivery package or a saved Premiere project names it now, if the held entry or any
+    part of the archive path below the archive root is a symlink, if the copy is on the production's device or inside
+    the production or the same file, or if the copy's sha256 differs from the held file's (and from the hash recorded
+    at hold time)."""
     import cleanup
     import storage
     root = Path(production).resolve(strict=True)
@@ -901,10 +902,18 @@ def purge(production, plan_id, archive_root=None, yes=False, device_of=_device, 
     if holding.is_symlink() or holding.parent.is_symlink() or not manifest.is_file():
         return dict(deleted=0, kept=0, reason='nothing is held', skipped={})
     with cleanup.versions_locked(root), _locked(holding):
+        if problem := delivery_problem(root):
+            raise Refused(problem)
+        project_references = set()
         try:
             for prod in (root, *cleanup.other_productions(root, storage.load_policy(), also_scan)):
-                if any(cleanup.independent_project_artifact(p.relative_to(prod)) for p in cleanup.project_files(prod)):
-                    raise Refused(cleanup.unknown_independent_dependencies(prod.name))
+                for project in cleanup.project_files(prod):
+                    if cleanup.independent_project_artifact(project.relative_to(prod)):
+                        raise Refused(cleanup.unknown_independent_dependencies(prod.name))
+                    references, parsed, error = cleanup.project_refs(project)
+                    if not parsed:
+                        raise Refused(f'cannot read the Premiere project {project} ({error}): its references are unknown')
+                    project_references.update(references)
         except (cleanup.Refused, OSError) as exc:
             raise Refused(f'cannot check project dependencies: {exc}') from exc
         kept = kept_keys(root, state, also_scan=also_scan)
@@ -925,13 +934,16 @@ def purge(production, plan_id, archive_root=None, yes=False, device_of=_device, 
                 rel = None
             role = next((r['role'] for r in state['roles'].get(e.get('film') or '*', []) if r['version'] == e.get('version')), None)
             copy = (real_archive / rel) if rel is not None else None
+            path_keys = cleanup.keys_of(original) | cleanup.keys_of(held) if rel is not None else set()
             if held.is_symlink() or not held.is_file() or os.path.realpath(held) != os.path.join(real_holding, name):
                 why = 'held entry is missing, not a regular file, or a symlink'
             elif rel is None:
                 why = 'the recorded original is outside the production'
             elif role != 'superseded':
                 why = 'its version is no longer superseded (%s)' % role
-            elif kept.hit(cleanup.keys_of(original) | cleanup.keys_of(held)):
+            elif project_references & path_keys:
+                why = 'a saved Premiere project references it now'
+            elif kept.hit(path_keys):
                 why = 'a kept version, creative approval or the delivery package names it now'
             elif any(os.path.islink(real_archive.joinpath(*rel.parts[:i + 1])) for i in range(len(rel.parts))):
                 why = 'a symlink on the archive path'

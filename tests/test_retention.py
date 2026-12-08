@@ -512,6 +512,32 @@ class Hold(Base):
 
 @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg")
 class Purge(Base):
+    def test_purge_keeps_held_media_referenced_by_a_saved_project_since_hold(self):
+        plan = self.hold_all()
+        archive = self.archive_copy(plan)
+        self.write("fixture.prproj", b"<PremiereData><RelativePath>exports/Film v01.mp4</RelativePath></PremiereData>")
+        sibling = self.tmp / "Other film"
+        sibling.mkdir()
+        (sibling / "other.prproj").write_text(
+            "<PremiereData><RelativePath>../Film/exports/Film v02.mp4</RelativePath></PremiereData>")
+
+        result = self.purge(plan, archive, also_scan=(sibling,))
+        self.assertEqual((result["deleted"], result["kept"]), (0, 2))
+        self.assertTrue(all("Premiere project" in reason for reason in result["skipped"].values()))
+        self.assertEqual(SP.restore_held(self.root), {"restored": 2, "blocked": 0})
+
+    def test_purge_refuses_new_unreadable_protection_evidence(self):
+        plan = self.hold_all()
+        archive = self.archive_copy(plan)
+        project = self.write("broken.prproj", b"<PremiereData>")
+        with self.assertRaisesRegex(SP.Refused, "cannot read the Premiere project"):
+            self.purge(plan, archive)
+        project.unlink()
+        self.write("exports/delivery.json", b"{invalid json")
+        with self.assertRaisesRegex(SP.Refused, "delivery package is unreadable"):
+            self.purge(plan, archive)
+        self.assertEqual(len(self.manifest()), len(plan["hold"]))
+
     def test_purge_rechecks_independent_project_artifacts_created_after_a_hold(self):
         plan = self.hold_all()
         archive = self.archive_copy(plan)
