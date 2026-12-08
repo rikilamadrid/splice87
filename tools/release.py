@@ -10,7 +10,7 @@
 
 Gates (all must pass; none is skipped):
   1. The PR is MERGED, and its merge commit is on origin/main (fetched now).
-  2. Every CI check run on that merge commit has concluded successfully (none pending, none failed).
+  2. The current validate.yml attempt for the main push passed all required jobs on the merge commit.
   3. The merge commit contains the release: SKILL.md `version` equals the tag without "v", CHANGELOG.md has a
      "## X.Y.Z" section, and docs/releases/X.Y.Z.md exists.
   4. The tag does not exist locally or on origin, and no GitHub release with that name exists.
@@ -28,6 +28,10 @@ from pathlib import Path
 
 class Gate(Exception):
     pass
+
+
+class PendingCI(Gate):
+    """The matching workflow has not finished or its selection changed during the read."""
 
 
 def run(cmd, repo, check=True):
@@ -87,6 +91,74 @@ def check_runs_ok(runs, required=()):
 RELEASE_CHECKS = {"macos-render", "skill", "secrets"}
 
 
+def actions_rows(repo, endpoint, key):
+    pages = gh_json(repo, "api", "--paginate", "--slurp", endpoint)
+    rows = [row for page in pages for row in page[key]]
+    if not pages or any(page["total_count"] != len(rows) for page in pages):
+        raise Gate("incomplete or changing GitHub Actions listing")
+    return rows
+
+
+def release_ci(repo, slug, sha, *, pr=None):
+    """Check validate.yml for one PR or an exact main push. PendingCI is safe to poll."""
+    event = "pull_request" if pr is not None else "push"
+    workflow = ".github/workflows/validate.yml"
+    query = f"event={event}&head_sha={sha}&per_page=100"
+    if pr is None:
+        query += "&branch=main"
+    endpoint = f"repos/{slug}/actions/workflows/validate.yml/runs?{query}"
+
+    def latest():
+        matches = []
+        for row in actions_rows(repo, endpoint, "workflow_runs"):
+            if row["path"] != workflow or row["event"] != event or row["head_sha"] != sha:
+                raise Gate("GitHub returned a workflow outside the requested path, event or SHA")
+            if pr is None:
+                if row["head_branch"] != "main":
+                    raise Gate("GitHub returned a push outside main")
+            else:
+                links = row["pull_requests"]
+                if not links:
+                    raise Gate(f"cannot identify the PR for workflow run {row['id']}")
+                if not any(link["number"] == pr for link in links):
+                    continue
+                if not any(link["number"] == pr and link["head"]["sha"] == sha
+                           and link["base"]["ref"] == "main" for link in links):
+                    raise Gate(f"PR #{pr} workflow run has mismatched head or base")
+            matches.append(row)
+        if not matches:
+            raise PendingCI(f"awaiting validate.yml {event} for {sha[:12]}")
+        for key in ("workflow_id", "id", "run_number", "run_attempt"):
+            if any(type(r.get(key)) is not int or r[key] <= 0 for r in matches):
+                raise Gate(f"missing or invalid workflow {key}")
+        if (len({r["workflow_id"] for r in matches}) != 1
+                or len({r["run_number"] for r in matches}) != len(matches)
+                or len({r["id"] for r in matches}) != len(matches)):
+            raise Gate("ambiguous validate.yml workflow history")
+        return max(matches, key=lambda r: r["run_number"])
+
+    current = latest()
+    run_id, attempt = current["id"], current["run_attempt"]
+    label = f"validate.yml {event} run {run_id} attempt {attempt}"
+    if current["status"] != "completed":
+        raise PendingCI(f"{label} is {current['status']}")
+    if current["conclusion"] != "success":
+        raise Gate(f"{label} concluded {current['conclusion']}")
+    jobs = actions_rows(repo, f"repos/{slug}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100", "jobs")
+    if any((job.get("run_id"), job.get("run_attempt"), job.get("head_sha")) != (run_id, attempt, sha)
+           for job in jobs):
+        raise Gate(f"job provenance mismatch in {label}")
+    if len({job["name"] for job in jobs}) != len(jobs):
+        raise Gate(f"ambiguous job names in {label}")
+    problems = check_runs_ok(jobs, RELEASE_CHECKS)
+    if problems:
+        raise Gate(f"{label}: " + "; ".join(problems))
+    confirmed = latest()
+    if any(current[key] != confirmed[key] for key in ("workflow_id", "id", "run_attempt", "status", "conclusion")):
+        raise PendingCI(f"{label} changed while verifying jobs")
+    return f"{label} passed on {sha[:12]}"
+
+
 def check_identities(repo, commit_range, *, historical=False):
     import identity_guard
     exceptions = identity_guard.PUBLISHED_EXCEPTIONS if historical else {}
@@ -118,9 +190,8 @@ def promote(tag, pr, head, base, repo):
         raise Gate("the reviewed head must fast-forward the verified main base")
     check_identities(repo, f"{base}..{head}")
     slug = gh_json(repo, "repo", "view", "--json", "nameWithOwner")["nameWithOwner"]
-    runs = gh_json(repo, "api", f"repos/{slug}/commits/{head}/check-runs", "--jq", ".check_runs")
-    problems = check_runs_ok(runs, RELEASE_CHECKS)
-    problems += check_contents(version, file_at(repo, head, "SKILL.md"), file_at(repo, head, "CHANGELOG.md"),
+    release_ci(repo, slug, head, pr=pr)
+    problems = check_contents(version, file_at(repo, head, "SKILL.md"), file_at(repo, head, "CHANGELOG.md"),
                                file_at(repo, head, f"docs/releases/{version}.md") is not None)
     if problems:
         raise Gate("; ".join(problems))
@@ -136,6 +207,8 @@ def check(tag, pr, repo):
     out = []
     git(repo, "fetch", "--quiet", "origin", "--tags")
     info = gh_json(repo, "pr", "view", str(pr), "--json", "state,mergeCommit,baseRefName")
+    if info.get("baseRefName") != "main":
+        raise Gate(f"PR #{pr} must target main")
     if info.get("state") != "MERGED" or not info.get("mergeCommit"):
         raise Gate(f"PR #{pr} is {info.get('state')}, not MERGED: nothing may be tagged")
     sha = info["mergeCommit"]["oid"]
@@ -143,11 +216,7 @@ def check(tag, pr, repo):
         raise Gate(f"merge commit {sha[:9]} is not on origin/main")
     out.append(f"ok  PR #{pr} merged as {sha[:9]}, on origin/main")
     slug = gh_json(repo, "repo", "view", "--json", "nameWithOwner")["nameWithOwner"]
-    runs = gh_json(repo, "api", f"repos/{slug}/commits/{sha}/check-runs", "--jq", ".check_runs")
-    problems = check_runs_ok(runs, RELEASE_CHECKS)
-    if problems:
-        raise Gate("; ".join(problems))
-    out.append(f"ok  {len(runs)} CI check runs green on {sha[:9]}")
+    out.append("ok  " + release_ci(repo, slug, sha))
     prev = run(["git", "describe", "--tags", "--abbrev=0", f"{sha}^"], repo, check=False).stdout.strip()
     check_identities(repo, f"{prev}..{sha}" if prev else sha, historical=True)
     out.append(f"ok  commit identities since {prev or 'the start'}: owner noreply / GitHub only")
