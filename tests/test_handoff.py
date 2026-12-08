@@ -16,6 +16,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 SKILL = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SKILL / "scripts"))
@@ -269,6 +270,53 @@ class Direction(Base):
 
 
 class QaAndReview(Base):
+    def test_early_probe_failures_keep_diagnostics_only_for_the_measured_master(self):
+        import verify_export
+
+        no_video = json.dumps({"streams": [{"codec_type": "audio"}], "format": {"duration": "1"}})
+        cases = (("probe", (1, "", "damaged header"), False),
+                 ("video stream", (0, no_video, ""), False),
+                 ("probe", (1, "", "damaged header"), True))
+        for index, (check, reply, replaced) in enumerate(cases, 1):
+            with self.subTest(check=check, replaced=replaced):
+                master = self.root / "exports" / f"Summer Film v{index:02d}.mp4"
+                write(master, "synthetic master")
+                digest = H.sha_file(master)
+                version = {"n": index, "master": H.rel(self.root, master), "sha256": digest,
+                           "size": master.stat().st_size, "mtime_ns": master.stat().st_mtime_ns}
+                H.update_state(self.root, lambda d: d.update(backend="fablecut", versions=[version]))
+
+                def probe(command):
+                    self.assertEqual(command[0], "ffprobe")
+                    if replaced:
+                        write(master, "replaced during verification")
+                    return reply
+
+                def run_verifier(root, script, *args):
+                    self.assertEqual(script, "verify_export.py")
+                    out = io.StringIO()
+                    with patch.object(sys, "argv", [script, *map(str, args)]), patch.object(verify_export, "sh", probe), \
+                         contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as stopped:
+                        verify_export.main()
+                    report = json.loads((args[1] / f"{master.stem}.qa.json").read_text())
+                    self.assertEqual(report.get("sha256"), None if replaced else digest)
+                    checks = [row["check"] for row in report["results"]]
+                    self.assertEqual(checks, [check, "export identity"] if replaced else [check])
+                    return stopped.exception.code, out.getvalue(), ""
+
+                ctx = self.ctx()
+                qa = H.qa_path(ctx, master)
+                with patch.object(H, "run_tool", run_verifier):
+                    act = H.act_export_qa(ctx)
+                self.assertEqual(act.kind, "blocked")
+                self.assertIsNone(H.ev_export_qa(ctx)[0])
+                if replaced:
+                    self.assertFalse(qa.exists())
+                    self.assertFalse(qa.with_suffix(".md").exists())
+                else:
+                    self.assertEqual(json.loads(qa.read_text())["sha256"], digest)
+                    self.assertIn(f"FAIL: {check}", qa.with_suffix(".md").read_text())
+
     def test_failed_verifier_cannot_relabel_an_old_pass_as_current(self):
         master = self.root / "exports" / "Summer Film v01.mp4"
         write(master, "new synthetic master")
