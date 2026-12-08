@@ -6,16 +6,16 @@ FableCut: own fresh data dir (media copy), project imported through the REST API
 Gate per job: free >= 50 % and no melt/ffmpeg/node-server running (M). Swap used 4743 MB before and after every job (delta 0.0 MB, M, so the machine was already swapping before; unchanged by the jobs). Free disk 3.56 TB.
 
 ## Jobs (run 1 of each; run 2 only for 16:9)
-| job | wall (M) | tree peak RSS (M) | procs at peak | swap delta | output size | passes |
+| job | wall (M) | tree peak RSS (M) | procs at peak | swap delta | output size | observed export jobs or invocations |
 |---|---|---|---|---|---|---|
-| FableCut 16:9 | 17.9 s (export job 14.1 s) | 2885 MB | 17 | 0 MB | 25.77 MB | 1 export job (browser frames + one ffmpeg encode) |
-| Kdenlive 16:9 | 36.3 s | 2707 MB (`time -l` max RSS 2835 MB) | 3 | 0 MB | 12.58 MB | 1 melt pass (one-pass CRF 18) |
-| FableCut 9:16 | 20.0 s (export job 16.1 s) | 2935 MB | 17 | 0 MB | 25.83 MB | 1 |
-| Kdenlive 9:16 | 41.8 s | 2717 MB (`time -l` max RSS 2846 MB) | 3 | 0 MB | 13.47 MB | 1 |
+| FableCut 16:9 | 17.9 s (export job 14.1 s) | 2885 MB | 17 | 0 MB | 25.77 MB | 1 export job |
+| Kdenlive 16:9 | 36.3 s | 2707 MB (`time -l` max RSS 2835 MB) | 3 | 0 MB | 12.58 MB | 1 `melt` invocation |
+| FableCut 9:16 | 20.0 s (export job 16.1 s) | 2935 MB | 17 | 0 MB | 25.83 MB | 1 export job |
+| Kdenlive 9:16 | 41.8 s | 2717 MB (`time -l` max RSS 2846 MB) | 3 | 0 MB | 13.47 MB | 1 `melt` invocation |
 Free memory at start: 65, 66, 66, 65 % (in the order above). Run 2 (16:9): FableCut 22.1 s wall (export job 18.1 s), peak 2936 MB; Kdenlive 40.3 s, peak 2730 MB (M).
 Notes. (1) FableCut peak is the SUM of RSS over server + headless Chrome tree; it double counts shared pages, so it overstates real memory (E). w03 reported 597 MB for the server alone; here the whole tree is about 2.9 GB, close to melt's 2.7-2.8 GB.
 (2) `time -l` around the FableCut job script only sees the script's own children (max RSS 33 MB, useless); the server's own `time -l` file stayed empty because the server was stopped with a signal. So no per-process FableCut `time -l` figure exists (M, gap).
-(3) "Passes" is the engine's own structure (E): neither tool exposes a pass counter; FableCut logs one export job, melt one invocation.
+(3) The last column counts outer jobs or invocations. Internal render passes were unmeasured because neither engine exposed a pass counter in these runs.
 (4) Wall includes server start (3 s sleep) and project import for FableCut. FableCut wall varies 17.9 to 22.1 s across runs (M).
 
 ## Determinism (16:9, run 1 vs run 2)

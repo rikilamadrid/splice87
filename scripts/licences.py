@@ -9,8 +9,8 @@
                                                    the source, licence and provenance of every asset a build would use
 
 `LICENSES/registry.json` is the one machine-readable record of every third-party engine, tool, data set, font and
-asset the skill can use. licence_status says how well each licence is known: `verified` (the upstream licence file
-was read; the evidence says how), `documented` (the repository states it, the upstream file was not re-read) or
+asset the skill can use. licence_status says how well each licence is known: `verified` (the upstream licence or
+agreement was read; the evidence says how), `documented` (the repository states it, the upstream terms were not re-read) or
 `unverified` (no licence fact is recorded, and none is invented). The check keeps the skill independently
 distributable: a backend manifest, a manifest dependency or a shipped asset without an entry fails it.
 

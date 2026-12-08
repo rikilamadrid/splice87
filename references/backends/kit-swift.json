@@ -172,7 +172,7 @@
   "note": "Swift/CoreText only; the Python side and tests run elsewhere but renders skip on Linux"
  },
  "licence_notes": [
-  "Original SPLICE 87 code (MIT). Map data Natural Earth is public domain (geodata.py records SHA-256 and attribution); OSM-derived data needs burned-in attribution."
+  "Original SPLICE 87 code (MIT). Natural Earth is public domain (geodata.py records SHA-256 and attribution). If using OpenStreetMap data, record ODbL 1.0 and follow the OSM Foundation film and video attribution guidance. See LICENSES/registry.json."
  ],
  "validation": {
   "overall": "render-validated"

@@ -24,13 +24,13 @@ import backend_plan as bp  # noqa: E402
 import build_receipt as br  # noqa: E402
 import independent_build as ib  # noqa: E402
 import licences as L  # noqa: E402
+import whisper_local  # noqa: E402
 
 ENV = ModuleEnv.temp_home(prefix="fe-licences-home-")
 ENV.install(globals())
 # Entries whose licence is not known. This set may only shrink: verifying one means updating it here, and adding an
 # unverified entry is a deliberate act that shows up in review.
-UNVERIFIED = {"adobe-after-effects", "adobe-photoshop", "adobe-media-encoder", "apple-system-frameworks",
-              "whisper-models", "local-vlm-server", "openstreetmap-data", "system-fonts"}
+UNVERIFIED = {"whisper-models", "local-vlm-server", "system-fonts"}
 
 
 def registry():
@@ -79,6 +79,27 @@ class TheRegistry(unittest.TestCase):
                 self.assertEqual(by_id[eid]["spdx"], spdx, eid)
         self.assertEqual(by_id["adobe-premiere-pro"]["licence_status"], "documented")
         self.assertIn("not bundled", by_id["adobe-premiere-pro"]["licence"])
+
+    def test_verified_external_licences_do_not_make_vendor_software_or_osm_bundleable(self):
+        by_id = {e["id"]: e for e in registry()["entries"]}
+        for eid in ("adobe-after-effects", "adobe-media-encoder", "adobe-photoshop", "apple-system-frameworks",
+                    "openstreetmap-data"):
+            with self.subTest(entry=eid):
+                entry = by_id[eid]
+                self.assertEqual(entry["licence_status"], "verified")
+                self.assertEqual(entry["distribution"], "not-bundled")
+                self.assertTrue(L.entry_problems(dict(entry, distribution="bundled")))
+        self.assertEqual(by_id["openstreetmap-data"]["spdx"], "ODbL-1.0")
+
+    def test_upstream_model_defaults_and_llama_cpp_are_individually_recorded(self):
+        by_id = {e["id"]: e for e in registry()["entries"]}
+        for eid in ("llama-cpp", "whisper-large-v3-turbo-ggml", "silero-vad-v5.1.2-ggml"):
+            with self.subTest(entry=eid):
+                entry = by_id[eid]
+                self.assertEqual((entry["licence_status"], entry["spdx"], entry["distribution"]),
+                                 ("verified", "MIT", "user-supplied"))
+        self.assertIn(Path(whisper_local.DEFAULT_MODEL).name, by_id["whisper-large-v3-turbo-ggml"]["name"])
+        self.assertIn(Path(whisper_local.DEFAULT_VAD_MODEL).name, by_id["silero-vad-v5.1.2-ggml"]["name"])
 
     def test_kdenlive_is_per_file_gpl_and_mlt_is_lgpl_or_later_with_some_gpl_modules(self):
         by_id = {e["id"]: e for e in registry()["entries"]}
@@ -338,10 +359,10 @@ class PerProduction(unittest.TestCase):
         block = L.build_provenance(PRODUCTION, "premiere-native")
         self.assertEqual(block["summary"]["engines_unverified"], 0)
         reg = registry()
-        reg["backends"]["fablecut"]["uses"].append("adobe-photoshop")
+        reg["backends"]["fablecut"]["uses"].append("local-vlm-server")
         block = L.build_provenance(PRODUCTION, "fablecut", registry=reg)
         self.assertEqual(block["summary"]["engines_unverified"], 1)
-        self.assertTrue(any("Adobe Photoshop" in r for r in L.provenance_refusals(block)))
+        self.assertTrue(any("User-selected vision-language model and server" in r for r in L.provenance_refusals(block)))
 
     def test_an_unknown_backend_is_an_unverified_engine_not_a_crash(self):
         block = L.build_provenance(PRODUCTION, "somewhere-else")

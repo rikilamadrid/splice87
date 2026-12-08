@@ -12,6 +12,8 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 
 - Documentary checkpoints check selected footage windows and record blockers across four discovery channels. The same command can assemble a private, versioned HTML board with the proof and playable source excerpts.
 - A reusable illustrated visit stamp ships with a fictional template and a macOS alpha PNG renderer.
+- Document primary-source licence evidence for optional Adobe apps, Apple system frameworks, OpenStreetMap, llama.cpp and the named upstream Whisper and Silero ggml defaults. Local files of unknown origin and user-selected prerequisites still need individual provenance.
+- Trace which Benchmark 001 measurements support the hybrid backend decision and record the limits of historical call estimates and export-job observations.
 
 ### Changed
 

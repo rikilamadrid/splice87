@@ -1,7 +1,7 @@
 {
  "schema": "splice87.licences/1",
  "checked_on": "2026-12-07",
- "about": "One registry of every third-party engine, tool, data set, font and asset SPLICE 87 can use, with its licence and provenance. `scripts/licences.py check` fails when a backend, a backend dependency or a shipped asset has no entry here. licence_status: verified = the upstream licence file was read (evidence says how); documented = the repository states it and the upstream file was not re-read; unverified = no licence fact is recorded here and none is invented.",
+ "about": "One registry of every third-party engine, tool, data set, font and asset SPLICE 87 can use, with its licence and provenance. `scripts/licences.py check` fails when a backend, a backend dependency or a shipped asset has no entry here. licence_status: verified = the upstream licence or agreement was read (evidence says how); documented = the repository states it and the upstream terms were not re-read; unverified = no licence fact is recorded here. Distribution describes what SPLICE 87 ships or obtains.",
  "bundled_roots": [
   "assets",
   "docs/branding",
@@ -67,13 +67,13 @@
    "kind": "application",
    "distribution": "not-bundled",
    "use": "optional compositing and motion (adobe_ae*.py)",
-   "licence": "unverified",
-   "licence_status": "unverified",
-   "note": "Driven only when the director has it installed; the repository records no licence statement for it (the Premiere manifest states commercial software licensed by the director). Nothing of it is bundled.",
+   "licence": "Proprietary Adobe software under Adobe's applicable terms",
+   "licence_status": "verified",
+   "note": "The published terms describe the Creative Cloud application. The installed version and the user's agreement determine the applicable terms.",
    "evidence": [
-    "scripts/adobe_ae.py (uses the installed application)"
+    "https://www.adobe.com/legal/licenses-terms.html lists After Effects CC under Adobe General Terms of Use; https://www.adobe.com/legal/terms.html §3.1 grants a limited software use licence (read 2026-12-08)"
    ],
-   "source": null,
+   "source": "https://www.adobe.com/legal/licenses-terms.html",
    "provenance": "user-installed application"
   },
   {
@@ -82,13 +82,13 @@
    "kind": "application",
    "distribution": "not-bundled",
    "use": "optional delivery candidates (adobe_ame.py, assets/adobe/ame-uxp panel)",
-   "licence": "unverified",
-   "licence_status": "unverified",
-   "note": "As After Effects: no licence statement is recorded in the repository; nothing is bundled.",
+   "licence": "Proprietary Adobe software under Adobe's applicable terms",
+   "licence_status": "verified",
+   "note": "The user supplies Media Encoder. The panel in assets/adobe/ame-uxp is SPLICE 87 code. The installed version and the user's agreement determine the applicable terms.",
    "evidence": [
-    "scripts/adobe_ame.py (uses the installed application)"
+    "https://www.adobe.com/legal/licenses-terms.html lists Adobe Media Encoder CC under Adobe General Terms of Use; https://www.adobe.com/legal/terms.html §3.1 grants a limited software use licence (read 2026-12-08)"
    ],
-   "source": null,
+   "source": "https://www.adobe.com/legal/licenses-terms.html",
    "provenance": "user-installed application"
   },
   {
@@ -97,13 +97,13 @@
    "kind": "application",
    "distribution": "not-bundled",
    "use": "optional covers and collages (adobe_ps*.py)",
-   "licence": "unverified",
-   "licence_status": "unverified",
-   "note": "As After Effects: no licence statement is recorded in the repository; nothing is bundled.",
+   "licence": "Proprietary Adobe software under Adobe's applicable terms",
+   "licence_status": "verified",
+   "note": "The published terms describe the Creative Cloud application. The installed version and the user's agreement determine the applicable terms.",
    "evidence": [
-    "scripts/adobe_ps.py (uses the installed application)"
+    "https://www.adobe.com/legal/licenses-terms.html lists Photoshop CC under Adobe General Terms of Use; https://www.adobe.com/legal/terms.html §3.1 grants a limited software use licence (read 2026-12-08)"
    ],
-   "source": null,
+   "source": "https://www.adobe.com/legal/licenses-terms.html",
    "provenance": "user-installed application"
   },
   {
@@ -129,13 +129,15 @@
    "kind": "library",
    "distribution": "not-bundled",
    "use": "on-device image, sound and photo-library analysis from the Swift helpers",
-   "licence": "unverified",
-   "licence_status": "unverified",
-   "note": "System frameworks of macOS used through the installed SDK; the licence terms are not recorded in the repository. Nothing is bundled and no Apple model or data file is shipped.",
+   "licence": "Apple macOS Software License Agreement and Xcode and Apple SDKs Agreement, as applicable",
+   "licence_status": "verified",
+   "note": "The Swift helpers use the operating system's frameworks and installed SDK. SPLICE 87 ships no Apple framework, SDK, model or data file.",
    "evidence": [
+    "https://www.apple.com/legal/sla/docs/macOSTahoe.pdf §1 covers macOS software and interfaces, including separately licensed exceptions (read 2026-12-08)",
+    "https://www.apple.com/legal/sla/docs/xcode.pdf §1 defines Apple SDKs, including the macOS SDK (read 2026-12-08)",
     "scripts/*.swift imports"
    ],
-   "source": null,
+   "source": "https://www.apple.com/legal/sla/",
    "provenance": "macOS"
   },
   {
@@ -348,14 +350,30 @@
    "attribution": "Copyright (c) 2026 LemoLab, MIT"
   },
   {
+   "id": "llama-cpp",
+   "name": "llama.cpp (llama-server)",
+   "kind": "tool",
+   "distribution": "user-supplied",
+   "use": "one compatible server for optional scene and attribute description (vlm_client.py)",
+   "licence": "MIT",
+   "spdx": "MIT",
+   "licence_status": "verified",
+   "note": "The licence identifies upstream llama.cpp code. The server and model in use depend on the configured endpoint.",
+   "evidence": [
+    "https://github.com/ggml-org/llama.cpp/blob/master/LICENSE (read 2026-12-08)"
+   ],
+   "source": "https://github.com/ggml-org/llama.cpp",
+   "provenance": "upstream llama.cpp, when supplied by the user"
+  },
+  {
    "id": "local-vlm-server",
-   "name": "Local vision-language model server and model",
+   "name": "User-selected vision-language model and server",
    "kind": "tool",
    "distribution": "user-supplied",
    "use": "optional scene and attribute description (vlm_client.py)",
    "licence": "unverified",
    "licence_status": "unverified",
-   "note": "A llama.cpp server and a vision model chosen and kept by the director in the data home; neither is bundled and their licences are not recorded in the repository.",
+   "note": "The configured OpenAI-compatible endpoint can serve user-selected weights and may use a different server. Identify those releases and their terms separately. The upstream llama.cpp code has its own entry.",
    "evidence": [
     "scripts/vlm_client.py"
    ],
@@ -418,17 +436,20 @@
   },
   {
    "id": "openstreetmap-data",
-   "name": "OpenStreetMap-derived data",
+   "name": "OpenStreetMap database",
    "kind": "data",
    "distribution": "not-bundled",
    "use": "only if a map layer is derived from OSM; none is bundled or fetched by default",
-   "licence": "unverified",
-   "licence_status": "unverified",
-   "note": "references/backends/kit-swift.json says OSM-derived data needs burned-in attribution; the licence itself is not recorded in the repository.",
+   "licence": "Open Data Commons Open Database License 1.0",
+   "spdx": "ODbL-1.0",
+   "licence_status": "verified",
+   "note": "Publicly used map outputs need attribution under ODbL §4.3. Public use of a derivative database or an output made from it also invokes share-alike and access terms under §§4.4–4.6. Check the source terms for third-party tiles and other layers.",
    "evidence": [
-    "references/backends/kit-swift.json licence_notes"
+    "https://www.openstreetmap.org/copyright identifies the ODbL for the OSM database (read 2026-12-08)",
+    "https://opendatacommons.org/licenses/odbl/1-0/ §§4.2–4.6 (read 2026-12-08)",
+    "https://osmfoundation.org/wiki/Licence/Attribution_Guidelines#TV,_film,_or_video_productions"
    ],
-   "source": null,
+   "source": "https://www.openstreetmap.org/copyright",
    "provenance": "none by default"
   },
   {
@@ -578,7 +599,7 @@
    "use": "title fonts a production names by family",
    "licence": "unverified",
    "licence_status": "unverified",
-   "note": "Titles name a family and the renderer uses what is installed (independent_build.py warns when one is missing); the licence of each installed font is the director's and is not recorded here.",
+   "note": "Selecting an installed family does not identify a font file, vendor or release. Check the terms for the exact installed font before redistributing its files.",
    "evidence": [
     "scripts/independent_build.py font_installed"
    ],
@@ -602,18 +623,50 @@
   },
   {
    "id": "whisper-models",
-   "name": "Whisper and VAD model files (ggml)",
+   "name": "User-supplied transcription and VAD model files (ggml)",
    "kind": "data",
    "distribution": "user-supplied",
-   "use": "the transcription and voice-activity models kept in the data home",
+   "use": "transcription and optional voice-activity detection (whisper_local.py)",
    "licence": "unverified",
    "licence_status": "unverified",
-   "note": "Models are downloaded by the director (whisper_local.py); their licences are not recorded in the repository and none is bundled.",
+   "note": "The named upstream default releases are recorded separately. Model paths are configurable. A local file's name alone cannot establish its origin or licence.",
    "evidence": [
     "scripts/whisper_local.py"
    ],
    "source": null,
    "provenance": "downloaded by the director"
+  },
+  {
+   "id": "whisper-large-v3-turbo-ggml",
+   "name": "Whisper large-v3-turbo (ggml-large-v3-turbo.bin)",
+   "kind": "data",
+   "distribution": "user-supplied",
+   "use": "named default transcription model in whisper_local.py",
+   "licence": "MIT",
+   "spdx": "MIT",
+   "licence_status": "verified",
+   "evidence": [
+    "https://github.com/openai/whisper#license explicitly covers model weights under https://github.com/openai/whisper/blob/main/LICENSE (read 2026-12-08)",
+    "https://huggingface.co/ggerganov/whisper.cpp declares MIT for its ggml conversions and its Files tab lists ggml-large-v3-turbo.bin (read 2026-12-08)"
+   ],
+   "source": "https://huggingface.co/ggerganov/whisper.cpp",
+   "provenance": "whisper.cpp's upstream ggml conversion of OpenAI Whisper large-v3-turbo, when supplied by the user"
+  },
+  {
+   "id": "silero-vad-v5.1.2-ggml",
+   "name": "Silero VAD v5.1.2 (ggml-silero-v5.1.2.bin)",
+   "kind": "data",
+   "distribution": "user-supplied",
+   "use": "named default optional voice-activity model in whisper_local.py",
+   "licence": "MIT",
+   "spdx": "MIT",
+   "licence_status": "verified",
+   "evidence": [
+    "https://github.com/snakers4/silero-vad/blob/v5.1.2/LICENSE (read 2026-12-08)",
+    "https://huggingface.co/ggml-org/whisper-vad declares MIT for the ggml conversions and its Files tab lists ggml-silero-v5.1.2.bin (read 2026-12-08)"
+   ],
+   "source": "https://huggingface.co/ggml-org/whisper-vad",
+   "provenance": "whisper.cpp's upstream ggml conversion of Silero VAD v5.1.2, when supplied by the user"
   },
   {
    "id": "yt-dlp",

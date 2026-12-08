@@ -101,8 +101,8 @@ are the two OFL font families under `docs/branding/fonts/` and the style records
 
 | `licence_status` | Meaning |
 |---|---|
-| `verified` | the upstream licence file was read; `evidence` says how and when |
-| `documented` | the repository states it (a manifest, a notice file, a script constant); the upstream file was not re-read |
+| `verified` | the upstream licence or agreement was read; `evidence` says how and when |
+| `documented` | the repository states it (a manifest, a notice file, a script constant); the upstream terms were not re-read |
 | `unverified` | no licence fact is recorded and none is invented; the entry says what is and is not known |
 
 ```sh
@@ -114,10 +114,22 @@ python3 scripts/licences.py assets --production EDIT.json [--backend ID]   # wha
 `check` also refuses to bundle anything it cannot vouch for: an entry with `distribution: bundled` needs a
 `verified` or `documented` licence whose SPDX identifiers (`spdx`) are all on the redistributable list (MIT, Apache-2.0,
 BSD-2/3-Clause, ISC, 0BSD, Zlib, BSL-1.0, Unlicense, OFL-1.1, CC0-1.0, public domain, CC-BY with its `attribution`
-recorded); copyleft, proprietary, non-commercial and unverified licences stay `not-bundled` (the user installs them),
-and an asset the skill ships may not be covered by an entry that says it is not bundled. Kdenlive is recorded as GPL
+recorded). An asset the skill ships must have a `bundled` entry. Kdenlive is recorded as GPL
 per file (REUSE: GPL-2.0-only, GPL-3.0-only, GPL-3.0-or-later) and MLT as LGPL-2.1-or-later with some GPL modules (the
 upstream licence folders and headers, read 2026-12-07); neither is bundled or linked.
+
+`distribution` records what SPLICE 87 ships or how it obtains a dependency. A verified licence can describe an
+external prerequisite, including Adobe's applications and Apple's macOS frameworks and SDK. The published agreements
+identify the terms for those products. The installed release and applicable agreement govern each installation.
+The licence for upstream llama.cpp covers its code. The upstream Whisper large-v3-turbo and Silero VAD v5.1.2 ggml
+releases have their own entries. User-selected VLM servers and weights, local transcription or VAD files of
+unknown origin, and system fonts still need the exact release and its source to identify the applicable licence.
+
+OpenStreetMap's database is covered by ODbL 1.0 and stays outside the bundle. Public map outputs require attribution.
+Public use of a derivative database or an output made from it also invokes share-alike and access obligations.
+Consult the OSM Foundation's film and video attribution guidance and check the terms of any third-party tiles.
+[ODbL 1.0 §§4.2–4.6](https://opendatacommons.org/licenses/odbl/1-0/)
+· [OSM Foundation attribution guidance](https://osmfoundation.org/wiki/Licence/Attribution_Guidelines#TV,_film,_or_video_productions).
 
 `check` fails when: a backend manifest has no entry for what it uses, or one of its `dependencies` is not covered; a
 file under `bundled_roots` (or any font, image, audio or video file anywhere) is covered by no entry, or by two; an
@@ -234,6 +246,9 @@ exit status, child CPU and peak RSS, sampled process-tree memory, pressure and s
 The optional macOS gate checks available resources and conflicting workloads. Reported backend counts and reopening results
 carry their provenance. The wrapper can report surviving processes in its own job group. A detached session or a backend
 server that was already running needs separate evidence. `compare` accepts version 1 and version 2 receipts.
+Absent tool-call and render-pass counts stay `null` with reasons. The
+[Benchmark 001 decision record](../docs/independence/benchmark-001-scoring.md#measurement-gaps) traces the historical
+estimates and the evidence used for the hybrid route.
 
 ## Independent adapters (`scripts/independent_build.py`)
 
