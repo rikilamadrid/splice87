@@ -72,19 +72,26 @@ class Refused(Exception):
 
 
 _CC0_FORMS = re.compile(r"^(cc0( 1\.0( universal)?)?|cc[- ]zero)$")
-_PD_FORMS = re.compile(r"^(public domain|pdm|pd-[a-z0-9-]+)$")
+_PD_FORMS = re.compile(r"^(public domain( mark( 1\.0)?)?|pdm( 1\.0)?|pd-[a-z0-9-]+)$")
 _PD_KEY_FORMS = re.compile(r"^(pd|public domain|pdm|pd-[a-z0-9-]+)$")
 
 
 def classify_licence(short, license_key=None):
     """-> ('cc0' | 'pd' | None, licence_url). Only these two are accepted, and only in their known forms (whole-string
-    match on the short name or the licence key, so "PD but CC-BY" or "CC0 except images" is not CC0 or public domain);
-    anything else returns None."""
+    match, so "PD but CC-BY" or "CC0 except images" is not CC0 or public domain). When the file page gives a short name
+    it decides alone: a short name that is not a known CC0 or public-domain form is refused whatever the licence key says
+    (short "CC BY 4.0" with key "pd-x" is refused). The key is consulted only when there is no short name."""
     s = re.sub(r"\s+", " ", (short or "").strip().lower())
     key = (license_key or "").strip().lower()
-    if _CC0_FORMS.match(s) or key in ("cc0", "cc-zero"):
+    if s:
+        if _CC0_FORMS.match(s):
+            return "cc0", CC0_URL
+        if _PD_FORMS.match(s):
+            return "pd", PD_URL
+        return None, None
+    if key in ("cc0", "cc-zero"):
         return "cc0", CC0_URL
-    if _PD_FORMS.match(s) or _PD_KEY_FORMS.match(key):
+    if _PD_KEY_FORMS.match(key):
         return "pd", PD_URL
     return None, None
 

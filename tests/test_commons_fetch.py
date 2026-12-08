@@ -67,6 +67,18 @@ class Licence(unittest.TestCase):
         with self.assertRaises(cf.Refused):
             cf.file_info("x.webm", api)
 
+    def test_a_short_name_that_is_not_a_known_form_decides_alone_whatever_the_key_says(self):
+        for short, key in (("CC BY 4.0", "pd-x"), ("CC BY-SA 4.0", "pd"), ("CC BY 4.0", "cc0"), ("GFDL", "public domain"), ("Attribution", "pdm")):
+            self.assertIsNone(cf.classify_licence(short, key)[0], f"{short!r} / {key!r}")
+        for short, key in (("Public Domain Mark 1.0", None), ("Public domain mark", "pdm"), ("PDM 1.0", None), ("CC0", "cc-by"), ("Public domain", "cc-by")):
+            self.assertEqual(cf.classify_licence(short, key)[0], "pd" if "ublic" in short or "PDM" in short else "cc0", f"{short!r} / {key!r}")
+        self.assertEqual(cf.classify_licence("", "pd")[0], "pd", "the key is consulted when there is no short name")
+        self.assertEqual(cf.classify_licence(None, "cc0")[0], "cc0")
+        self.assertIsNone(cf.classify_licence("", "cc-by-4.0")[0])
+        api = fake_api({"x.webm": page("x.webm", "CC BY 4.0", "pd-x")})
+        with self.assertRaises(cf.Refused):
+            cf.file_info("x.webm", api)
+
     def test_a_refused_fetch_leaves_no_empty_folder(self):
         api = fake_api({"ok.webm": page("ok.webm")})
         d = Path(tempfile.mkdtemp())

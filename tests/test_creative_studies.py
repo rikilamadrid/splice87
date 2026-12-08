@@ -308,6 +308,25 @@ class HandoffCalm(unittest.TestCase):
         self.assertTrue(base)
         self.assertEqual([round(b * 2, 3) for b in base], [round(d, 3) for d in doubled])
 
+    def test_in_9x16_an_explicit_label_scale_of_one_is_the_same_as_leaving_it_out(self):
+        def area_sizes(scale_opt, scale_by=1.0):
+            style = mk.make_style("clean-editorial", 0, "f")
+            if scale_opt is not None:
+                style["map"]["label_scale"] = scale_opt
+            tag = f"v{scale_opt}"
+            st = WORK["tmp"] / f"{tag}.style.json"
+            st.write_text(json.dumps(style))
+            c = WORK["tmp"] / f"{tag}.json"
+            c.write_text(json.dumps({"map": {**ROUTE, "highlight": ["Andoria"]}, "handoff": {"anchor": "Cuzco-U", "grow_s": 1.2}, "open_at_s": 14.0}))
+            out = WORK["tmp"] / tag
+            mk.render_component("map_window", st, c, out, size=(180, 320), do_preview=False, spec_only=True)
+            spec = json.loads((out / "spec.json").read_text())
+            return [round(al["size"], 4) for L in spec["layers"] for al in L.get("areaLabels") or []]
+        omitted, one, two = area_sizes(None), area_sizes(1.0), area_sizes(2.0)
+        self.assertTrue(omitted)
+        self.assertEqual(one, omitted, "label_scale 1.0 must not change 9:16 output (it used to add the treatment's vertical factor)")
+        self.assertEqual(two, [round(v * 2, 4) for v in omitted], "other values multiply by label_scale alone")
+
     def test_the_iris_follows_the_slide_so_it_stays_on_the_marker_for_the_whole_growth(self):
         w = self.manifest["window"]
         ax, ay = w["anchor"]["frame"][0] * 320, w["anchor"]["frame"][1] * 180
