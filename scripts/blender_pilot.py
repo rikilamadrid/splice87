@@ -15,6 +15,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 import blender_frames
@@ -23,6 +24,7 @@ import host_memory
 import production_roots
 import resource_ledger
 import scratch
+import session
 import storage
 from backends import safety
 
@@ -96,20 +98,26 @@ def build_sha(inputs, scene_sha):
     return hashlib.sha256(data.encode()).hexdigest()
 
 
-def plain_file(path):
+def plain_file(path, device=None):
     """A missing file is allowed. Existing paths must never be links or special files."""
     try:
-        mode = path.lstat().st_mode
+        info = path.lstat()
     except FileNotFoundError:
         return False
-    if not stat.S_ISREG(mode):
+    if not stat.S_ISREG(info.st_mode) or (device is not None and (info.st_dev != device or info.st_nlink != 1)):
         raise Refused(f"expected a regular file at {path.name}")
     return True
 
 
-def directory(path, device):
-    path.mkdir(exist_ok=True)
-    info = path.lstat()
+def directory(path, device, *, create=True):
+    if create:
+        path.mkdir(exist_ok=True)
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        if not create:
+            return None
+        raise
     if not stat.S_ISDIR(info.st_mode) or info.st_dev != device:
         raise Refused(f"{path.name} must be a directory on the pinned production device")
     return info
@@ -139,6 +147,8 @@ def job_lock(path):
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             raise Refused("another invocation is working on this pilot job") from exc
+        if not os.path.samestat(path.lstat(), os.fstat(handle.fileno())):
+            raise Refused("the pilot lock changed identity")
         yield
 
 
@@ -156,6 +166,50 @@ def external_project(raw):
     if not project.is_relative_to(target) or project.stat().st_dev != target.stat().st_dev:
         raise Refused("the project must resolve inside its registered production volume")
     return project, roots
+
+
+def validate_lease_paths(project, device):
+    lease = session.lease_path(project)
+    state = lease.parent
+    if directory(state, device, create=False) is None:
+        return
+    generation = session.gen_file(lease)
+    files = (lease, generation, Path(f"{lease}.lock"), session.retirement_path(project),
+             state / "handoffs.jsonl", state / "storage-pause.json")
+    for path in (*files, *(p.with_suffix(f"{p.suffix}.{os.getpid()}.tmp") for p in (lease, generation))):
+        plain_file(path, device)
+    for folder, pattern in ((session.holds_dir(lease), None), (state / "builds", "*.jsonl")):
+        if directory(folder, device, create=False) is not None:
+            for entry in folder.glob(pattern or "*"):
+                plain_file(entry, device)
+    existing = session.load_lease(lease)
+    if existing is not None and existing.get("project") != str(project):
+        raise Refused("the saved lease belongs to a different project")
+
+
+class LeasedStorage:
+    """Keep the verified mount and the acquired project lease bound to the pilot."""
+
+    def __init__(self, mount, project, device, owner, lease):
+        self.mount, self.project, self.device, self.owner = mount, project, device, owner
+        self.path = session.lease_path(project)
+        self.state_identity = self.path.parent.lstat()
+        self.holds = session.holds_dir(self.path)
+        self.holds_identity = directory(self.holds, device, create=False)
+        if self.holds_identity is None:
+            raise Refused("the pilot lease registration directory is missing")
+        self.generation = lease["generation"]
+
+    def check(self, level):
+        self.mount.check(level)
+        if (not os.path.samestat(self.path.parent.lstat(), self.state_identity)
+                or not os.path.samestat(self.holds.lstat(), self.holds_identity)
+                or not plain_file(self.path, self.device)):
+            raise Refused("the project lease or its state directory disappeared")
+        current = session.load_lease(self.path)
+        if (not current or current.get("project") != str(self.project) or current.get("generation") != self.generation
+                or not session.same_process(current.get("holder"), self.owner)):
+            raise Refused("the pilot no longer holds the verified project lease")
 
 
 def read_checkpoint(path, inputs, job):
@@ -208,6 +262,27 @@ def batches(frames):
         yield batch[0], batch[-1]
 
 
+def frame_operation(operation, args):
+    """Independent decoder entry point used only inside a monitored pilot subprocess."""
+    if operation == "encode":
+        return blender_frames.inspect_plate(*args)
+    if operation == "anchors":
+        return blender_frames.verify_anchors(args[0])
+    if operation != "hash":
+        raise Refused("unknown independent frame operation")
+    tolerance, *paths = args
+    result = {}
+    for raw in paths:
+        path = Path(raw)
+        try:
+            result[path.name] = blender_frames.digest_frame(path)
+        except ValueError:
+            if tolerance != "allow-damaged":
+                raise
+            result[path.name] = None
+    return result
+
+
 def stop_group(process):
     try:
         os.killpg(process.pid, signal.SIGKILL)
@@ -241,13 +316,14 @@ class Pilot:
         self.first_frame_s = None
         self.first_batch_s = None
         self.dirs = {work: work.lstat(), frames: frames.lstat()}
-        self.tools = {path: path.stat(), ADAPTER: ADAPTER.stat()}
+        self.tools = {tool: tool.stat() for tool in (path, ADAPTER, Path(__file__), Path(blender_frames.__file__))}
         self.durations = []
-        self.env = dict(os.environ, BLENDER_USER_RESOURCES=str(work / "blender"), TMPDIR=str(work),
-                        TMP=str(work), TEMP=str(work), XDG_CACHE_HOME=str(work / "cache"),
+        self.env = dict(os.environ, TMPDIR=str(work), TMP=str(work), TEMP=str(work), XDG_CACHE_HOME=str(work / "cache"),
                         XDG_CONFIG_HOME=str(work / "config"), XDG_DATA_HOME=str(work / "data"))
-        for key in ("BLENDER_USER_CONFIG", "BLENDER_USER_SCRIPTS", "BLENDER_USER_DATAFILES", "BLENDER_USER_EXTENSIONS"):
-            self.env.pop(key, None)
+        for key in tuple(self.env):
+            if key.startswith(("BLENDER_USER_", "BLENDER_SYSTEM_", "OCIO_")) or key in {"OCIO", "BLENDER_OCIO"}:
+                self.env.pop(key)
+        self.env["BLENDER_USER_RESOURCES"] = str(work / "blender")
 
     def verify_storage(self, level="send"):
         self.mount.check(level)
@@ -298,6 +374,18 @@ class Pilot:
         with tempfile.TemporaryFile(dir=self.work) as log:
             process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
                                        cwd=self.work, env=self.env, start_new_session=True)
+            expired = threading.Event()
+
+            def kill_at_deadline():
+                expired.set()
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+
+            watchdog = threading.Timer(max(0, self.start + LIMIT_SECONDS - time.monotonic()), kill_at_deadline)
+            watchdog.daemon = True
+            watchdog.start()
             try:
                 while process.poll() is None:
                     if os.fstat(log.fileno()).st_size > 4 * 1024 * 1024:
@@ -306,6 +394,8 @@ class Pilot:
                         self.first_frame_s = round(time.monotonic() - self.start, 3)
                     self.budget(process)
                     time.sleep(0.35)
+                if expired.is_set():
+                    raise Refused("the Phase 1 time budget expired")
                 if build_receipt.process_group(process.pid) != []:
                     raise Refused(f"the {operation} job group still has processes or cannot be verified")
                 self.budget()
@@ -313,6 +403,9 @@ class Pilot:
             except BaseException:
                 stop_group(process)
                 raise
+            finally:
+                watchdog.cancel()
+                watchdog.join()
             log.seek(0, os.SEEK_END)
             end = log.tell()
             log.seek(max(0, end - 1024 * 1024))
@@ -323,22 +416,35 @@ class Pilot:
         return output
 
     def execute(self, operation, scene, expected, *args):
-        command = [str(self.path), "--background", "--factory-startup", "--disable-autoexec",
+        command = [str(self.path), "--background", "--factory-startup", "--disable-autoexec", "--offline-mode",
                    "--python-exit-code", "17", "--threads", "4", "--python", str(ADAPTER), "--",
                    operation, str(scene), *(str(arg) for arg in args)]
         first_output = frame_path(args[2], args[0]) if operation == "render" else None
         output = self.run_process(command, operation, first_output)
         return adapter_result(output, expected)
 
-    def encode_plate(self, frames, rate, staged):
-        script = ("import json, sys; sys.path.insert(0, sys.argv[1]); import blender_frames; "
-                  "print(json.dumps(blender_frames.inspect_plate(*sys.argv[2:])))")
-        command = [sys.executable, "-I", "-c", script, str(Path(blender_frames.__file__).resolve().parent),
-                   str(frames), str(rate), str(staged)]
-        result = json.loads(self.run_process(command, "encode"))
+    def frame_operation(self, operation, *args):
+        script = ("import json, sys; sys.path.insert(0, sys.argv[1]); import blender_pilot; "
+                  "print(json.dumps(blender_pilot.frame_operation(sys.argv[2], sys.argv[3:])))")
+        command = [sys.executable, "-I", "-c", script, str(Path(__file__).resolve().parent), operation,
+                   *(str(arg) for arg in args)]
+        result = json.loads(self.run_process(command, operation))
         if not isinstance(result, dict):
-            raise Refused("the plate verifier did not return verification evidence")
+            raise Refused(f"the {operation} operation did not return verification evidence")
         return result
+
+    def frame_hashes(self, paths, *, tolerates_bad_frames=False):
+        if not paths:
+            return {}
+        mode = "allow-damaged" if tolerates_bad_frames else "strict"
+        result = self.frame_operation("hash", mode, *paths.values())
+        if set(result) != {path.name for path in paths.values()}:
+            raise Refused("frame verifier returned unexpected filenames")
+        hashes = {str(frame): result[path.name] for frame, path in paths.items()}
+        if any(not (tolerates_bad_frames and digest is None)
+               and (not isinstance(digest, str) or not SHA256.fullmatch(digest)) for digest in hashes.values()):
+            raise Refused("frame verifier returned unexpected digests")
+        return hashes
 
     def publish(self, temporary, permanent):
         self.verify_storage("save")
@@ -388,20 +494,12 @@ def native_scene(pilot, checkpoint, state):
 
 
 def render_frames(pilot, scene, folder, checkpoint, state):
-    missing = []
-    expected_paths = {frame_path(folder, frame) for frame in range(1, FRAME_COUNT + 1)}
-    if set(folder.iterdir()) - expected_paths:
+    paths = {frame: frame_path(folder, frame) for frame in range(1, FRAME_COUNT + 1)}
+    if set(folder.iterdir()) - set(paths.values()):
         raise Refused("the checkpoint directory contains unexpected frames")
-    for frame in range(1, FRAME_COUNT + 1):
-        pilot.verify_storage()
-        output = frame_path(folder, frame)
-        if plain_file(output) and str(frame) in state["frames"]:
-            try:
-                if blender_frames.digest_frame(output) == state["frames"][str(frame)]:
-                    continue
-            except (OSError, ValueError):
-                pass
-        missing.append(frame)
+    candidates = {frame: path for frame, path in paths.items() if plain_file(path) and str(frame) in state["frames"]}
+    observed = pilot.frame_hashes(candidates, tolerates_bad_frames=True)
+    missing = [frame for frame in paths if str(frame) not in observed or observed[str(frame)] != state["frames"][str(frame)]]
     reused = FRAME_COUNT - len(missing)
     for start, end in batches(missing):
         stage = pilot.work / f"frames-{start:04d}-{end:04d}"
@@ -409,11 +507,11 @@ def render_frames(pilot, scene, folder, checkpoint, state):
         pilot.execute("render", scene, {"operation": "render", "frames": [start, end]}, start, end, stage)
         if pilot.first_batch_s is None:
             pilot.first_batch_s = round(time.monotonic() - pilot.start, 3)
-        paths = {frame: frame_path(stage, frame) for frame in range(start, end + 1)}
-        if set(stage.iterdir()) != set(paths.values()) or not all(plain_file(path) for path in paths.values()):
+        staged = {frame: frame_path(stage, frame) for frame in range(start, end + 1)}
+        if set(stage.iterdir()) != set(staged.values()) or not all(plain_file(path) for path in staged.values()):
             raise Refused("the Blender chunk did not write the exact requested frames")
-        hashes = {str(frame): blender_frames.digest_frame(path) for frame, path in paths.items()}
-        for frame, path in paths.items():
+        hashes = pilot.frame_hashes(staged)
+        for frame, path in staged.items():
             pilot.publish(path, frame_path(folder, frame))
         state["frames"].update(hashes)
         state.pop("plate", None)
@@ -429,20 +527,45 @@ def run_pilot(path, metadata, project, job_id, rate):
     device = project.stat().st_dev
     mount = production_roots.MountedStorage(project, rs=roots)
     mount.check("save")
+    validate_lease_paths(project, device)
     storage.gate(project, "render", need_gb=1.0, quiet=True)
     if production_roots.storage_pauses(project):
         raise Refused("the project has an unresolved storage pause")
-    with safety.hold(LEASE, project, note="synthetic Blender Phase 1") as lease:
+    owner = session.environment()
+    if not owner.get("pid") or not owner.get("pid_started"):
+        raise Refused("run the pilot from an authorized session that can hold the verified project lease")
+    mount.check("save")
+    state_dir = session.lease_path(project).parent
+    state_identity = directory(state_dir, device)
+    validate_lease_paths(project, device)
+
+    def check_lease_storage():
+        mount.check("save")
+        if not os.path.samestat(state_dir.lstat(), state_identity):
+            raise Refused("the pilot project state directory changed identity")
+
+    with safety.hold(LEASE, project, note="synthetic Blender Phase 1", storage_check=check_lease_storage) as lease:
+        check_lease_storage()
+        lease_path = session.lease_path(project)
+        if not os.path.samestat(lease_path.parent.lstat(), state_identity) or not plain_file(lease_path, device):
+            raise Refused("the pilot could not verify the project lease path")
+        state, record = session.lease_state(lease_path, owner)
+        if state != "mine" or record.get("project") != str(project) or not record.get("generation"):
+            raise Refused("the pilot could not verify its project lease")
+        if not any(row.get("lease") == "project" and row.get("action") in {"claimed", "already-held", "taken-over-stale"}
+                   for row in lease["leases"]):
+            raise Refused("a check-only project lease cannot run the pilot")
+        leased = LeasedStorage(mount, project, device, owner, record)
         token = resource_ledger.reserve("blender-phase1", str(project), LIMIT_BYTES, volume=project,
                                         io_limit=1, expected_device=device)
         try:
             job = project
             for name in (".film-editor", "independent", "blender-phase1", job_id):
-                mount.check("save")
+                leased.check("save")
                 job = job / name
                 identity = directory(job, device)
             with job_lock(job / ".lock"), interruptible():
-                return run_locked(path, metadata, job, mount, identity, lease, rate)
+                return run_locked(path, metadata, job, leased, identity, lease, rate)
         finally:
             resource_ledger.release(token)
 
@@ -455,6 +578,7 @@ def run_locked(path, metadata, job, mount, identity, lease, rate):
     if not runtime["supported"]:
         raise Refused(f"this Phase 1 fixture is pinned to Blender {VERSION}; found {runtime['version']}")
     inputs = {"blender_sha256": file_sha(path), "adapter_sha256": file_sha(ADAPTER),
+              "controller_sha256": file_sha(Path(__file__)), "verification_sha256": file_sha(Path(blender_frames.__file__)),
               "version": runtime["version"], "rate": str(rate), "native_rate": "24", "frame_count": FRAME_COUNT}
     checkpoint = job / "checkpoint.json"
     state = read_checkpoint(checkpoint, inputs, job)
@@ -471,12 +595,12 @@ def run_locked(path, metadata, job, mount, identity, lease, rate):
         scene, observed = native_scene(pilot, checkpoint, state)
         reused = render_frames(pilot, scene, frames, checkpoint, state)
         pilot.budget()
-        anchors = blender_frames.verify_anchors(frames)
+        anchors = pilot.frame_operation("anchors", frames)
         plate = job / "plate.mov"
         recorded = state.get("plate")
         if not (recorded and plain_file(plate) and file_sha(plate) == recorded["sha256"]):
             staged = work / "plate.mov"
-            checks = pilot.encode_plate(frames, rate, staged)
+            checks = pilot.frame_operation("encode", frames, rate, staged)
             pilot.budget()
             recorded = {"sha256": file_sha(staged), "checks": checks}
             pilot.publish(staged, plate)
