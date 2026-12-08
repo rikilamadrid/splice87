@@ -888,32 +888,39 @@ def purge(production, plan_id, archive_root=None, yes=False, device_of=_device, 
         raise Refused('the archive must be outside the production')
     if device_of(real_archive) == device_of(real_root):
         raise Refused('the archive is on the same volume as the production: that is not an independent copy')
-    state = version_state(root, plan.get('keep', 2), None)
-    if not any(m['role'] == 'current' for m in state['masters']):
-        raise Refused('no verified validated current version: nothing is deleted until the film is recoverable from a '
-                      'validated master')
-    for m in plan.get('masters') or []:
-        mp = Path(m['path'])
-        if mp.is_symlink() or not mp.is_file() or digest_file(mp) != m['sha256']:
-            raise Refused('the %s master of %s no longer matches its validated sha256 (%s): nothing deleted'
-                          % (m['role'], cleanup.vlabel(m['version']), m['path']))
     holding = root / HOLDING
     manifest = holding / 'manifest.json'
     if holding.is_symlink() or holding.parent.is_symlink() or not manifest.is_file():
         return dict(deleted=0, kept=0, reason='nothing is held', skipped={})
     with cleanup.versions_locked(root), _locked(holding):
+        if problems := guard(root):
+            raise Refused('; '.join(problems))
+        state = version_state(root, plan.get('keep', 2), None)
+        if not any(m['role'] == 'current' for m in state['masters']):
+            raise Refused('no verified validated current version: nothing is deleted until the film is recoverable from a '
+                          'validated master')
+        for m in plan.get('masters') or []:
+            mp = Path(m['path'])
+            if mp.is_symlink() or not mp.is_file() or digest_file(mp) != m['sha256']:
+                raise Refused('the %s master of %s no longer matches its validated sha256 (%s): nothing deleted'
+                              % (m['role'], cleanup.vlabel(m['version']), m['path']))
         if problem := delivery_problem(root):
             raise Refused(problem)
         project_references = set()
         try:
             for prod in (root, *cleanup.other_productions(root, storage.load_policy(), also_scan)):
-                for project in cleanup.project_files(prod):
+                projects = list(cleanup.project_files(prod, include_linked_projects=True))
+                for project in projects:
                     if cleanup.independent_project_artifact(project.relative_to(prod)):
                         raise Refused(cleanup.unknown_independent_dependencies(prod.name))
+                    if project.is_symlink():
+                        raise Refused(f'symlinked Premiere project {project}: its references are unknown')
                     references, parsed, error = cleanup.project_refs(project)
                     if not parsed:
                         raise Refused(f'cannot read the Premiere project {project} ({error}): its references are unknown')
                     project_references.update(references)
+                if prod == root and not cleanup.project_classes(p.relative_to(root).as_posix() for p in projects)[1]:
+                    raise Refused('no main Premiere project found in the production: its references are unknown')
         except (cleanup.Refused, OSError) as exc:
             raise Refused(f'cannot check project dependencies: {exc}') from exc
         kept = kept_keys(root, state, also_scan=also_scan)

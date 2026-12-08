@@ -512,6 +512,47 @@ class Hold(Base):
 
 @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg")
 class Purge(Base):
+    def test_purge_rechecks_version_approval_after_acquiring_the_version_lock(self):
+        from contextlib import contextmanager
+        from unittest.mock import patch
+
+        plan = self.hold_all()
+        archive = self.archive_copy(plan)
+        lock = R.C.versions_locked
+
+        @contextmanager
+        def lock_after_approval(root):
+            with lock(root):
+                self.reload()
+                self.doc["films"]["*"]["approved"] = "v01"
+                self.save()
+                yield
+
+        with patch.object(R.C, "versions_locked", lock_after_approval):
+            result = self.purge(plan, archive)
+        self.assertEqual((result["deleted"], result["kept"]), (1, 1))
+        self.assertEqual([Path(e["original"]).name for e in self.manifest()], ["Film v01.mp4"])
+
+    def test_purge_refuses_symlinked_saved_projects(self):
+        plan = self.hold_all()
+        archive = self.archive_copy(plan)
+        target = self.tmp / "linked-project.prproj"
+        (self.root / "linked.prproj").symlink_to(target)
+        with self.assertRaisesRegex(SP.Refused, "symlinked Premiere project"):
+            self.purge(plan, archive)
+        self.assertEqual(len(self.manifest()), len(plan["hold"]))
+
+    def test_purge_requires_a_main_project_in_the_production(self):
+        plan = self.hold_all()
+        archive = self.archive_copy(plan)
+        (self.root / "fixture.prproj").rename(self.root / "fixture backup.prproj")
+        sibling = self.tmp / "Other film"
+        sibling.mkdir()
+        (sibling / "other.prproj").write_bytes(b"<PremiereData/>")
+        with self.assertRaisesRegex(SP.Refused, "no main Premiere project"):
+            self.purge(plan, archive, also_scan=(sibling,))
+        self.assertEqual(len(self.manifest()), len(plan["hold"]))
+
     def test_purge_keeps_held_media_referenced_by_a_saved_project_since_hold(self):
         plan = self.hold_all()
         archive = self.archive_copy(plan)

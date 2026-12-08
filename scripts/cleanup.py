@@ -366,18 +366,19 @@ def unknown_independent_dependencies(production=None):
     return f"independent editor project dependencies are unverified{location}"
 
 
-def project_files(folder):
+def project_files(folder, *, include_linked_projects=False):
     """Find Premiere projects and independent artifacts in a related production without following links."""
     for d, dirs, names in os.walk(folder, followlinks=False, onerror=_walk_error):
         for name in dirs:
             path = Path(d) / name
-            if independent_project_artifact(path.relative_to(folder)):
+            if (independent_project_artifact(path.relative_to(folder))
+                    or (include_linked_projects and path.suffix.casefold() == ".prproj" and path.is_symlink())):
                 yield path
         dirs[:] = [x for x in dirs if not os.path.islink(os.path.join(d, x))]
         for n in names:
             path = Path(d) / n
             if (independent_project_artifact(path.relative_to(folder))
-                    or (path.suffix.lower() == ".prproj" and not path.is_symlink())):
+                    or (path.suffix.lower() == ".prproj" and (include_linked_projects or not path.is_symlink()))):
                 yield path
 
 
