@@ -19,7 +19,7 @@ Plan with: 12 clips of one moving source (2 of them with Volume curves reaching 
 |---|---|---|---|---|
 | 1 | Session and lease | `session.py startup --project ROOT --expect-project NAME` | `startup: READY`; second session is refused | lease/project identity |
 | 2 | Media preflight against the application | `media_presence.py preflight --plan PLAN`, then import each quarantine candidate singly with `native_build.py --import-batch 1` | each file's native import result (accepted / rejected) is recorded next to the preflight rule that predicted it | **progressive-JPEG** rejection (and CMYK, truncation) really matches `RULES`; adjust or drop a rule that disagrees |
-| 3 | Connector field names | build with `--full-reads`, keep one raw `get_timeline_clips`, `get_clip_info` and an offline clip's readback | the recorded field names for offline/disabled/linked equal those `clip_is_offline` and `lean_arrivals` read | **offline-media field names**; **lean-read parity** (lean reads equal full reads for every compared field, over the whole build) |
+| 3 | Connector field names | Build with `--full-reads` and capture the all-track inventory, per-ID clip records and an offline clip's readback. Repeat on the lean fixture. Follow §4 for the readback evidence. | The connector names the expected project and sequence on both sides of each capture. Every clip ID and compared field agrees, and the recorded offline/disabled/linked fields match those `clip_is_offline` and `lean_arrivals` read. | **offline-media field names** and **lean-read parity** across the captured timeline |
 | 4 | Clean build | `native_build.py --plan PLAN --disposable --save --checkpoint-every N` | exit 0, `readback_problems: []`, presence check clean, report `cue_audit.differences: []` | end-to-end baseline |
 | 5 | Boundary Volume keys | rebuild the two boundary clips without `--key-guard-frames` | either success (no rejection exists) or a journaled `key-boundary-rejected` followed by automatic `key-guard-auto` and a clean result; record the connector's exact error text | **real wording** for `BOUNDARY_WORDS`; one frame of guard is enough |
 | 6 | Half-configured audio | start from a saved fixture and, with the operator, leave a journaled audio item partially configured before `--resume` and `--resume --repair`. Use a trailing item so a safe re-placement is possible | the clip ends with exactly the planned keys, once, and no other clip changed. `--max-ops` pauses at complete boundaries and does not create an interruption between placement and Volume keys | partial-audio recovery on the real timeline |
@@ -58,8 +58,37 @@ Offline switch, repair and recovery cases reuse the test suites. `CODEX_THREAD_I
 fixture_home=$(mktemp -d)
 env -u CODEX_THREAD_ID FILM_EDITOR_HOME="$fixture_home" SPLICE87_APP_BOUNDARY=fake \
   PYTHONPATH=tests python3 -m unittest test_host_resources.Repair \
-  test_host_resources.RequestOptimization test_acceptance_gaps test_native_retention
+  test_host_resources.RequestOptimization test_acceptance_gaps test_native_retention \
+  test_native_build.Build.test_lean_and_full_reads_refuse_save_with_an_unreported_one_frame_residual
 ```
+
+### Raw field and rounding parity
+
+Only the designated native operator captures data from the authorized disposable project. Pause all timeline edits for the capture. Set `root` to that production's absolute root, `project_file` to the exact expected open project path, and `sequence_name` and `sequence_id` to the known fixture identity. Use a fresh evidence folder for each capture.
+
+```sh
+evidence="$root/.film-editor/native-acceptance/field-parity"
+python3 scripts/run_status.py run --log "$evidence/seed.json" -- \
+  python3 scripts/premiere_client.py --project "$root" --json call \
+  get_timeline_clips '{"trackType":"all"}'
+python3 tests/native_integrity_fixture.py readback-command "$evidence/seed.json" \
+  --project "$root" --log "$evidence/raw-readback.json"
+```
+
+The fixture tool prints one command for the operator to inspect and run. It does not open the connector. The generated command reads the project, active sequence and all-track inventory, requests each clip once by its exact ID, then repeats the inventory and identity reads. Retain the full raw readback and command status. Capture separately for each quiet checkpoint of interest and for the deliberately offline case where the connector can still return those records.
+
+The analysis command reads saved JSON only. Engineers can run it on a disposable capture without consulting Premiere.
+
+```sh
+python3 scripts/run_status.py run --log "$evidence/field-parity.json" -- \
+  python3 tests/native_integrity_fixture.py compare-readback "$evidence/raw-readback.json" \
+  --expect-project "$project_file" --expect-sequence "$sequence_name" \
+  --expect-sequence-id "$sequence_id"
+```
+
+Exit 0 requires matching project path and sequence name and ID, agreement on the compared fields in the opening and closing inventories, and one individual record per clip. The fields checked are clip and project-item IDs, name, track kind and index, and the four numeric timeline and source bounds. Times use exact decimal comparison and the report gives the largest absolute per-field difference in seconds. A numeric discrepancy fails the parity check even if the build would accept it within its placement tolerance. Exit 1 records a mismatch, including missing clip records inside a valid capture. Exit 2 means the capture file was missing, the bracket was incomplete, a call failed or the response format was invalid. The named offline, disabled and linked fields still require inspection of the raw records. The bracketing checks cannot detect a change that occurs and is reverted entirely between two reads.
+
+### Retention evidence
 
 For native steps 14–15, capture `native_retention.py plan --project ROOT --expect-project PROJECT --json` and verify the planned identities and saved project before any deletion. Use `native_retention.py apply --project ROOT --expect-project PROJECT --max-ops 1 --json` for the first authorized apply. Use the same command after reopen to reconcile an interrupted removal. A bounded apply can exit 8 after verifying and saving its batch. Check `native_retention.py recover --project ROOT --run RUN --json` before and after the operator restores a sequence. Preserve the journal and the backup manifest with its digest. The read before `delete_sequence` is a separate request. Stop if the connector cannot protect the candidate if it becomes active between that read and the deletion. Until that is established, the native delete-time case remains open. Version 1.26.0 reports automatically at saved checkpoints in all modes. Observe those triggers before separately authorizing an apply in the disposable fixture.
 

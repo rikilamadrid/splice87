@@ -23,6 +23,7 @@ Behaviour from the environment:
   FAKE_LONG       an item name whose placements ignore source out and run ten seconds longer
   FAKE_SLIP       an item name whose source range starts one frame later without moving its timeline bounds
   FAKE_WRONG_ITEM an item name whose placements report a different project item ID under the same clip name
+  FAKE_RESIDUAL   an item name whose placement leaves an unreported one-frame clip immediately after it
   FAKE_PROJECT_PATH  the open project's path (default /tmp/sandbox.prproj)
   FAKE_OTHER_OPEN  a second open project's name
   FAKE_DUPLICATE  an item name that exists twice (in two bins)
@@ -256,6 +257,10 @@ def overwrite(item, kind, track, start, source_in, source_out):
         else:
             clips().remove(existing)
     clips().append(clip)
+    if item == os.environ.get("FAKE_RESIDUAL"):
+        clips().append(dict(clip, clipId=new_id(), name="residual.mov",
+                            start=tail, end=tail + 1 / fps, sourceIn=0,
+                            projectItemId=state["items"]["A001.mov"]["nodeId"]))
     return clip
 
 

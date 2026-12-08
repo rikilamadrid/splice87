@@ -687,6 +687,30 @@ class Build(unittest.TestCase):
                 self.assertFalse(any(c["name"] in ("unlink_clip", "remove_clip", "trim_clip")
                                      for c in calls[placed_at + 1:]))
 
+    def test_lean_and_full_reads_refuse_save_with_an_unreported_one_frame_residual(self):
+        for mode, flags, diagnostic in (
+            ("lean", (), "unexpected clip"),
+            ("full", ("--full-reads",), "unidentifiable placement"),
+        ):
+            with self.subTest(mode=mode):
+                self.log.unlink(missing_ok=True)
+                state = self.tmp / f"residual-{mode}.json"
+                rc, out, err = self.build("--save", "--retention", "off", "--name", f"Residual {mode} v01", *flags,
+                                          FAKE_STATE=str(state), FAKE_RESIDUAL="portrait.jpg")
+                self.assertEqual(rc, 6, out + err)
+                self.assertIn(diagnostic, err)
+                self.assertFalse(self.calls("save_project"))
+                recorded = json.loads(state.read_text())
+                clips = [c for seq in recorded["sequences"] for c in seq["clips"]]
+                portrait = next(clip for clip in clips if clip["name"] == "portrait.jpg")
+                residual, = [clip for clip in clips if clip["name"] == "residual.mov"]
+                self.assertEqual(residual["start"], portrait["end"])
+                self.assertAlmostEqual(residual["end"] - residual["start"], 1 / FPS)
+                self.assertEqual(residual["trackType"], "video")
+                self.assertEqual(residual["trackIndex"], portrait["trackIndex"])
+                self.assertEqual(residual["projectItemId"], recorded["items"]["A001.mov"]["nodeId"])
+                self.assertNotIn(residual["clipId"], [c["arguments"].get("clipId") for c in self.calls("get_clip_info")])
+
     def test_a_one_frame_overlap_preserves_both_planned_ends(self):
         plan = json.loads(self.plan.read_text())
         plan["video"][1].update(t0=4 - 1 / FPS, sourceOut=2 + 1 / FPS)

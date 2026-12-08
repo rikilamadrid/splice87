@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Prepare generated #53 media/plans or compare current build modes with the fake server."""
+"""Prepare #53 fixtures or compare saved connector readback offline."""
 
 import argparse
+from decimal import Decimal
 import hashlib
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 import time
@@ -14,6 +16,10 @@ import time
 TESTS = Path(__file__).resolve().parent
 BUILD = TESTS.parent / "scripts" / "native_build.py"
 FAKE = TESTS / "fake_premiere_mcp.py"
+READBACK_FIELDS = ("clipId", "projectItemId", "trackType", "trackIndex", "name",
+                   "start", "end", "sourceIn", "sourceOut")
+TIME_FIELDS = ("start", "end", "sourceIn", "sourceOut")
+BRACKET = ("get_project_info", "get_active_sequence", "get_timeline_clips")
 
 
 def write_json(path, record):
@@ -74,12 +80,126 @@ def fake_build(plan, mode):
     return dict(receipt, native_cost=report["native_cost"], report=str(report_path)), clips
 
 
+def read_responses(raw):
+    rows = json.loads(raw)
+    if not isinstance(rows, list) or not rows:
+        raise ValueError("expected the nonempty list from premiere_client.py --json call")
+    responses = []
+    for row in rows:
+        if not isinstance(row, dict) or row.get("is_error") is not False or not isinstance(row.get("text"), str):
+            raise ValueError("a connector response is malformed or reports an error")
+        result = json.loads(row["text"], parse_float=Decimal)
+        if not isinstance(result, dict):
+            raise ValueError(f"{row.get('tool')} did not return a JSON object")
+        responses.append((row.get("tool"), result))
+    return responses
+
+
+def clip_index(records):
+    if not isinstance(records, list) or not records:
+        raise ValueError("expected a nonempty clip inventory")
+    indexed = {}
+    for clip in records:
+        key = clip.get("clipId") if isinstance(clip, dict) else None
+        if type(key) not in (str, int) or key == "" or key in indexed:
+            raise ValueError(f"missing, invalid or repeated clip ID {key!r}")
+        indexed[key] = clip
+    return indexed
+
+
+def readback_command(seed, project, log):
+    rows = read_responses(seed.read_bytes())
+    if [tool for tool, _ in rows] != ["get_timeline_clips"]:
+        raise ValueError("expected a single get_timeline_clips seed response")
+    ids = clip_index(rows[0][1].get("clips"))
+    timeline = json.dumps({"trackType": "all"})
+    cmd = ["python3", str(BUILD.with_name("run_status.py")), "run", "--log", str(log), "--",
+           "python3", str(BUILD.with_name("premiere_client.py")), "--project", str(project), "--json", "call",
+           *BRACKET, timeline]
+    for cid in ids:
+        cmd += ["get_clip_info", json.dumps({"clipId": cid})]
+    cmd += ["get_timeline_clips", timeline, "get_active_sequence", "get_project_info"]
+    return shlex.join(cmd)
+
+
+def compare_readback(raw, project_file, sequence_name, sequence_id):
+    rows = read_responses(raw)
+    tools = tuple(tool for tool, _ in rows)
+    if tools[:3] != BRACKET or tools[-3:] != BRACKET[::-1] or set(tools[3:-3]) != {"get_clip_info"}:
+        raise ValueError("capture must bracket individual clip reads with project, active sequence and timeline reads")
+    problems = []
+    for label, bracket in (("before", rows[:3]), ("after", rows[-3:][::-1])):
+        project, active, timeline = (value for _, value in bracket)
+        reported = project.get("activeSequence")
+        reported_id = reported.get("id") if isinstance(reported, dict) else None
+        reported_name = reported.get("name") if isinstance(reported, dict) else reported
+        if project.get("path") != project_file:
+            problems.append(f"{label}: get_project_info project path disagrees with the expected project")
+        if reported_name != sequence_name or (reported_id is not None and str(reported_id) != sequence_id):
+            problems.append(f"{label}: get_project_info.activeSequence disagrees with the expected sequence")
+        if active.get("name") != sequence_name or str(active.get("id", "")) != sequence_id:
+            problems.append(f"{label}: get_active_sequence name or ID disagrees with the expected sequence")
+        if timeline.get("sequence") != sequence_name:
+            problems.append(f"{label}: get_timeline_clips sequence name disagrees with the expected sequence")
+    full = clip_index(rows[2][1].get("clips"))
+    detail = clip_index([value for _, value in rows[3:-3]])
+    after = clip_index(rows[-3][1].get("clips"))
+    max_delta = dict.fromkeys(TIME_FIELDS, Decimal(0))
+    for label, other in (("individual readback", detail), ("closing inventory", after)):
+        for cid in sorted(full.keys() - other.keys(), key=str):
+            problems.append(f"{label}: missing clip ID {cid!r}")
+        for cid in sorted(other.keys() - full.keys(), key=str):
+            problems.append(f"{label}: unexpected clip ID {cid!r}")
+        for cid in sorted(full.keys() & other.keys(), key=str):
+            for field in READBACK_FIELDS:
+                a, b = full[cid].get(field), other[cid].get(field)
+                if field in TIME_FIELDS:
+                    if all(type(v) in (int, Decimal) and Decimal(v).is_finite() for v in (a, b)):
+                        delta = abs(Decimal(a) - Decimal(b))
+                        if label == "individual readback":
+                            max_delta[field] = max(max_delta[field], delta)
+                        if not delta:
+                            continue
+                elif a is not None and type(a) is type(b) and a == b:
+                    continue
+                problems.append(f"{label}: clip {cid!r} {field} expected {a!s}, got {b!s}")
+    return dict(capture_sha256=hashlib.sha256(raw).hexdigest(),
+                project=project_file, sequence=sequence_name, sequence_id=sequence_id,
+                matched=not problems, clips=len(full), compared_fields=list(READBACK_FIELDS),
+                max_absolute_delta_seconds={key: str(value) for key, value in max_delta.items()},
+                observed_fields={label: sorted(set().union(*(row.keys() for row in clips.values())))
+                                 for label, clips in (("inventory", full), ("individual", detail))},
+                problems=problems)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("prepare", "compare-fake"))
-    parser.add_argument("root", type=Path, help="new fixture directory")
-    parser.add_argument("--sizes", nargs="+", type=int, default=[100, 200, 400, 612])
+    commands = parser.add_subparsers(dest="mode", required=True)
+    for mode in ("prepare", "compare-fake"):
+        command = commands.add_parser(mode, help="prepare media and plans or compare the fake build modes")
+        command.add_argument("root", type=Path, help="new fixture directory")
+        command.add_argument("--sizes", nargs="+", type=int, default=[100, 200, 400, 612])
+    capture = commands.add_parser("readback-command", help="print a read-only command from a saved seed inventory")
+    capture.add_argument("seed", type=Path)
+    capture.add_argument("--project", required=True, type=Path, help="disposable production root")
+    capture.add_argument("--log", required=True, type=Path, help="path for the native operator's raw evidence")
+    compare = commands.add_parser("compare-readback", help="compare a bracketed saved capture offline")
+    compare.add_argument("capture", type=Path)
+    compare.add_argument("--expect-project", required=True, help="exact open .prproj path")
+    compare.add_argument("--expect-sequence", required=True)
+    compare.add_argument("--expect-sequence-id", required=True)
     args = parser.parse_args()
+    try:
+        if args.mode == "readback-command":
+            print(readback_command(args.seed, args.project, args.log))
+            return 0
+        if args.mode == "compare-readback":
+            result = compare_readback(args.capture.read_bytes(), args.expect_project, args.expect_sequence,
+                                      args.expect_sequence_id)
+            print(json.dumps(result, indent=2))
+            return int(not result["matched"])
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
     if len(set(args.sizes)) != len(args.sizes) or any(not 1 <= size <= 612 for size in args.sizes):
         parser.error("sizes must be distinct and between 1 and 612")
     root = args.root.resolve()
@@ -97,7 +217,8 @@ def main():
             if not parity:
                 raise SystemExit(f"Timeline parity failed. See {root / 'comparison.json'}.")
     print(root)
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
