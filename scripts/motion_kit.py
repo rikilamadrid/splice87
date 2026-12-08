@@ -2663,7 +2663,7 @@ def region_layer(k, view, scale, names, color, t, draw_s, labels=None, glow=True
     if glow and not quiet and m.get("glow"):
         k.add({"type": "geo", "view": view, "geojson": countries_path(k, scale), "fill": "#00000000", "stroke": "#00000000", "highlight": admin,
                "highlightColor": "#00000000", "highlightStroke": color, "highlightWidth": 3.0, "z": 1, "sfx": {"cue": "none"},
-               "effects": {"glow": {"color": color, "radius": m.get("glow_radius", 11), "intensity": 1.5}},
+               "effects": {"glow": {"color": color, "radius": m.get("glow_radius", 11), "intensity": m.get("glow_intensity", 1.5)}},
                "animate": {"borderDraw": keys["borderDraw"]}}, base + "-edge")
     L = {"type": "geo", "view": view, "geojson": countries_path(k, scale), "fill": "#00000000", "stroke": "#00000000", "highlight": admin,
          "highlightColor": alpha(color, m.get("highlight_alpha", 0.3) * (0.7 if quiet else 1.0)), "highlightStroke": color,
@@ -2678,6 +2678,9 @@ def region_layer(k, view, scale, names, color, t, draw_s, labels=None, glow=True
 
 def area_label(k, scale, name, t, color=None, size=40):
     rec = geodata.country(name, scale)
+    m = k.st["map"]
+    if m.get("label_scale"):                    # the treatment option scales region names with the place names; 1.0 changes nothing
+        size = size * float(m["label_scale"])
     return {"at": rec["centroid"], "text": rec["admin"].upper(), "f": k.f(t), "dur": k.f(1.4), "size": size, "tracking": 14,
             "color": k.c(color or "ink"), "font": map_label_font(k)}
 
@@ -2786,6 +2789,11 @@ def label_style(k):
         ls = {"role": "label", "size": 40, "case": k.tcase("label"), "tracking": 6, "sub_size": 32}
     if m.get("label_font") and ls["role"] == "label":
         ls["font"] = m["label_font"]
+    if m.get("label_scale"):                             # the treatment option: names and their sub-lines, any orientation
+        ls["size"] *= float(m["label_scale"])
+        ls["sub_size"] *= float(m["label_scale"])
+    if m.get("sub_scale"):                               # the treatment option: only the sub-lines (coordinates, dates), against the names
+        ls["sub_size"] *= float(m["sub_scale"])
     if k.vertical and m.get("vertical"):                 # 9:16 is composed on its own: bigger names, stacked sides first
         ls["vscale"] = float(m["vertical"].get("label_scale", 1.08))
         ls["sides"] = list(m["vertical"].get("sides") or [])
@@ -2952,8 +2960,9 @@ def resolve_places(k, ct):
     return out
 
 
-def timeline_route(k, ct, view, places, route_pts, kind, has_hi, has_counter, n_labels, hold):
-    """Seconds for each beat; the reveal order is base -> highlight -> markers -> route -> labels."""
+def timeline_route(k, ct, view, places, route_pts, kind, has_hi, has_counter, n_labels, hold, has_route=True):
+    """Seconds for each beat; the reveal order is base -> highlight -> markers -> route -> labels. A map with one place
+    (a locator) has no route beat: the labels follow the marker at once."""
     gap = clamp(k.mo.get("arrival_gap_s", 2.0), 1.5, 3.0)
     T = {"base": 0.0, "title": 0.5}
     t = 1.5
@@ -2963,9 +2972,9 @@ def timeline_route(k, ct, view, places, route_pts, kind, has_hi, has_counter, n_
     T["markers"] = t
     t += 0.32 * max(0, len(places) - 1) + 0.9
     lf = route_len_frac(k, view, route_pts)
-    dur = clamp(k.mo.get("draw_s", 3.0) + 2.4 * lf, 2.5, 6.0)
+    dur = clamp(k.mo.get("draw_s", 3.0) + 2.4 * lf, 2.5, 6.0) if has_route else 0.0
     T["route"], T["route_dur"] = t, dur
-    t += dur + 0.3
+    t += dur + (0.3 if has_route else 0.0)
     T["labels"] = t
     t += 0.5 * max(1, n_labels) + 0.7
     T["hold"] = t
@@ -3030,14 +3039,20 @@ def c_route_map(k, ct, freeze_at=None):
     area_names = hi + counter
     n_labels = len(places) + len(area_names)
     hold = float(ct.get("hold_s", 3.0))
-    T = timeline_route(k, ct, view, places, route_pts or [(places[0]["lon"], places[0]["lat"])] * 2, kind, bool(hi), bool(counter), n_labels, hold)
+    T = timeline_route(k, ct, view, places, route_pts or [(places[0]["lon"], places[0]["lat"])] * 2, kind, bool(hi), bool(counter), n_labels, hold,
+                       has_route=bool(route_pts))
     if ct.get("duration_s"):
         hold = max(1.0, float(ct["duration_s"]) - (T["end"] - 0.7 - hold) - 0.7)
-        T = timeline_route(k, ct, view, places, route_pts or [(places[0]["lon"], places[0]["lat"])] * 2, kind, bool(hi), bool(counter), n_labels, hold)
+        T = timeline_route(k, ct, view, places, route_pts or [(places[0]["lon"], places[0]["lat"])] * 2, kind, bool(hi), bool(counter), n_labels, hold,
+                       has_route=bool(route_pts))
         if T["end"] - float(ct["duration_s"]) > 0.05:
             k.warnings.append(f"duration_s {ct['duration_s']} is shorter than the reveal needs ({T['end']:.1f} s); the reveal order is kept")
     map_base(k, view, scale, sl, sa, T["base"])
     ink = k.pal["ink"] if not k.light_ground else k.pal["ink"]
+    dy = ct.get("region_label_dy", 0)
+    if isinstance(dy, bool) or not isinstance(dy, (int, float)) or not math.isfinite(dy) or not -0.3 <= dy <= 0.3:
+        raise KitError(f"region_label_dy must be a number from -0.3 to 0.3 (a fraction of the frame height; positive moves the name down), not {dy!r}")
+    dy = float(dy)
     labels_t = T["labels"]
     li = 0
     for names, color, delay in ((hi, k.c("subject"), 0.0), (counter, k.c("counter"), clamp(k.mo.get("arrival_gap_s", 2.0), 1.5, 3.0))):
@@ -3047,8 +3062,20 @@ def c_route_map(k, ct, freeze_at=None):
         for n in names:
             lab = area_label(k, scale, n, labels_t + 0.5 * li, color="ink", size=34)
             rec = geodata.country(n, scale)
-            aw = text_metrics([{"text": lab["text"], "font": k.font("label"), "size": 34, "tracking": 14}])[0]["width"] + 20
+            aw = text_metrics([{"text": lab["text"], "font": lab.get("font") or k.font("label"), "size": lab["size"], "tracking": 14}])[0]["width"] + 20
             lab["at"] = list(area_label_at(k, view, rec, aw, taken, zoom_max, route_xy))
+            if dy:                       # slide the region name down the frame (fraction of the frame height) to leave room around a marker
+                pr_ = Proj(view, k.W, k.H)
+                x_, y_ = pr_.pt(lab["at"][0], lab["at"][1])
+                lab["at"] = [round(v, 5) for v in pr_.inv(x_, y_ + dy)]
+                own = taken.pop()                                        # area_label_at claimed the unmoved spot: claim the moved one instead
+                box = (x_ * k.wu - aw / 2, (y_ + dy) * k.hu - own[3] / 2, aw, own[3])
+                if box[0] < 0 or box[1] < 0 or box[0] + box[2] > k.wu or box[1] + box[3] > k.hu:
+                    k.warnings.append(f"region_label_dy {dy:g}: the name of {n} now leaves the frame; use a smaller value")
+                hit = [t for t in taken if min(box[0] + box[2], t[0] + t[2]) > max(box[0], t[0]) and min(box[1] + box[3], t[1] + t[3]) > max(box[1], t[1])]
+                if hit:
+                    k.warnings.append(f"region_label_dy {dy:g}: the name of {n} now lands on {len(hit)} other label or marker box(es); try another value")
+                taken.append(box)
             al.append(lab)
             li += 1
         region_layer(k, view, scale, names, color, T["hi"] + delay, 1.6, al, base="highlight" if color == k.c("subject") else "counter", quiet=color != k.c("subject"))
@@ -3245,6 +3272,8 @@ def c_map_window(k, ct):
     else:
         raise KitError("map needs places (a route map) or regions (a region highlight)")
     t_open = float(ct.get("open_at_s", t_still + 0.6))
+    if ct.get("handoff"):
+        return map_handoff(k, ct, inner, wk, t_open, e_in_name="enter")
     t_close = float(ct.get("close_at_s", t_open + 4.5))
     if t_close <= t_open + 1.0:
         raise KitError("close_at_s must be at least 1 s after open_at_s")
@@ -3266,6 +3295,119 @@ def c_map_window(k, ct):
                                   "layers": [{"id": "hole", "type": "rect", "rect": R, "color": "#ffffff", "radius": radius, "z": 0,
                                               "animate": {"scale": keys}}]}}
     k.meta["note"] = "the movie carries a transparent hole where the window is open; put the footage on the track below"
+    return end
+
+
+HANDOFF_EASE = "bezier(0.45,0,0.35,1)"  # an iris that eases in and out; the style's `enter` curve front-loads it
+
+
+def map_handoff(k, ct, inner, window_kind, t_open, e_in_name="enter"):
+    """The map hands the picture to footage of the place it has just shown: a window opens on the place's own marker,
+    grows until it has taken the whole frame, and the map is gone (the movie ends fully transparent over the footage).
+
+    content: `handoff`: true | {"anchor": place name or [lon, lat] (default: the last place), "grow_s": 1.5,
+    "start_radius": 0.05 (fraction of the frame height), "feather_px": 14 (soft edge of the hole),
+    "ease": bezier(0.45,0,0.35,1), "labels_out_s": 0.5, "rim": false, "drift_px": [0, 0]}. The window is a
+    circle centred where the map shows the anchor, never at a fixed rect. The map's text fades out over `labels_out_s`
+    and is gone when the hole opens, so the iris never wipes a word mid-read (0 keeps the text until the iris covers it).
+    `rim` draws a stroked ring on the iris edge; it is off by default because it reads as a magnifier. `drift_px`
+    [dx, dy] slides the whole map slowly from half a second before the hole opens to its full size, the way a held
+    plate breathes; the hole's centre carries the same slide, so the iris stays on the marker for the whole growth.
+    The footage is the editor's: on the track below, the place's own footage from the frame the hole opens (a push-out
+    from 1.06x suits it). Honest limit: without `drift_px` the map is a frozen frame while the window grows."""
+    h = ct["handoff"] if isinstance(ct["handoff"], dict) else {}
+    if "places" not in inner:
+        raise KitError("handoff needs a route map (places): the window opens on one of its places")
+    places = resolve_places(k, inner)
+    anchor = h.get("anchor")
+    if anchor is None:
+        pt = places[-1]
+        lon, lat, name = pt["lon"], pt["lat"], pt["name"]
+    elif isinstance(anchor, (list, tuple)) and len(anchor) == 2:
+        lon, lat, name = float(anchor[0]), float(anchor[1]), None
+    else:
+        found = [p for p in places if p["name"] == anchor]
+        if not found:
+            raise KitError(f"handoff anchor {anchor!r} is not one of the map's places ({', '.join(p['name'] for p in places)})")
+        lon, lat, name = found[0]["lon"], found[0]["lat"], anchor
+    view = k.meta.get("view")
+    if not view:
+        raise KitError("handoff needs the map's view (route_map)")
+    fx, fy = Proj(view, k.W, k.H).pt(lon, lat)
+    if not (0.02 < fx < 0.98 and 0.02 < fy < 0.98):
+        raise KitError(f"handoff anchor falls outside the map frame ({fx:.2f}, {fy:.2f})")
+    grow = float(h.get("grow_s", 1.5))
+    if grow < 0.6:
+        raise KitError("handoff grow_s must be at least 0.6 s: a faster iris reads as a wipe, not an arrival")
+    r0 = float(h.get("start_radius", 0.05)) * k.hu
+    ax, ay = fx * k.wu, fy * k.hu
+    far = max(math.hypot(ax - cx, ay - cy) for cx in (0, k.wu) for cy in (0, k.hu))
+    R = far * 1.04
+    s0 = max(r0 / R, 0.001)
+    t_end_grow = t_open + grow
+    end = t_end_grow + 0.5
+    e_in = h.get("ease") or HANDOFF_EASE
+    if not isinstance(e_in, str) or not e_in.startswith(("bezier(", "in", "out", "linear")):
+        raise KitError(f"handoff ease {e_in!r} is not an easing name or bezier(x1,y1,x2,y2)")
+    keys = [{"f": 0, "v": 0.001}, {"f": k.f(t_open), "v": 0.001}, {"f": k.f(t_open) + 1, "v": s0, "ease": "linear"},
+            {"f": k.f(t_end_grow), "v": 1.0, "ease": e_in}]
+    rect = [round(k.fx(ax - R), 5), round(k.fy(ay - R), 5), round(k.fx(2 * R), 5), round(k.fy(2 * R), 5)]
+    rim_keys = keys + [{"f": k.f(t_end_grow + 0.2), "v": 1.0}]
+    shown = [{"f": 0, "v": 0}, {"f": k.f(t_open), "v": 0}, {"f": k.f(t_open) + 1, "v": 1}]      # nothing at all before the window opens
+    # the map's text goes before the iris does
+    out_s = float(h.get("labels_out_s", 0.5))
+    if out_s < 0 or out_s > max(t_open - 0.5, 0):
+        raise KitError(f"handoff labels_out_s must be between 0 and open_at_s - 0.5 ({max(t_open - 0.5, 0):g} s), not {out_s:g}")
+    faded = []
+    if out_s > 0:
+        f1 = k.f(t_open)
+        f0 = f1 - k.f(out_s)
+        for L in k.layers:
+            if L["type"] != "text":
+                continue
+            fade = L.setdefault("animate", {}).setdefault("fade", [])
+            if any(q["f"] >= f0 for q in fade):
+                fade[:] = [q for q in fade if q["f"] < f0]       # the exit it was given for the end of the clip comes later than this one
+            fade.append({"f": f0, "v": 1.0})
+            fade.append({"f": f1, "v": 0.0, "ease": "inOutCubic"})
+            faded.append(L.get("id"))
+        revealing = sorted({L.get("id") for L in k.layers if L["type"] == "text" and life._arrived_frame(L) > f0})
+        if revealing:
+            k.warnings.append(f"handoff: labels_out_s {out_s:g} starts the labels' fade at {f0 / k.fps:.2f} s, before {', '.join(revealing)} "
+                              f"finish revealing; shorten labels_out_s or open the window later")
+        for L in k.layers:                      # region names are drawn inside the highlight's geo layer: they get the same exit
+            for al in L.get("areaLabels") or []:
+                al["out"], al["outDur"] = f0, f1 - f0
+                faded.append(f"{L.get('id')}:{al.get('text')}")
+    # a slow slide of the whole map; the hole's centre moves with it so the iris stays on the marker
+    drift = h.get("drift_px") or [0, 0]
+    if not (isinstance(drift, (list, tuple)) and len(drift) == 2 and all(isinstance(v, (int, float)) and abs(v) <= 80 for v in drift)):
+        raise KitError("handoff drift_px is [dx, dy] in px at 1080p, each at most 80")
+    hole_anim = {"scale": keys, "opacity": shown}
+    if any(drift):
+        f_a, f_b = max(k.f(t_open) - k.f(0.5), 0), k.f(t_end_grow) + k.f(0.5)
+        for axis, dv in (("x", drift[0]), ("y", drift[1])):
+            if dv:
+                # camera x/y move the picture the other way (y is screen-down); the hole's x/y are picture offsets (y up)
+                k.cam.setdefault(axis, [{"f": 0, "v": 0}])
+                k.cam[axis] += [{"f": f_a, "v": 0}, {"f": f_b, "v": round(float(dv), 3), "ease": "linear"}]
+                hole_anim[axis] = [{"f": 0, "v": 0}, {"f": f_a, "v": 0}, {"f": f_b, "v": round(-float(dv) * (1 if axis == "x" else -1), 3), "ease": "linear"}]
+    rim = bool(h.get("rim", False))
+    if rim:
+        k.add({"type": "rect", "rect": rect, "stroke": alpha(k.pal["ink"], 0.85), "strokeWidth": 3, "radius": R, "z": 1,
+               "effects": k.shadow(18, 4, 0.35), "animate": {"scale": rim_keys, "opacity": shown}, "sfx": {"cue": "none"}}, "window-rim")
+    feather = float(h.get("feather_px", 14))
+    k.meta["window"] = {"kind": "handoff", "shape": window_kind, "anchor": {"place": name, "lon": lon, "lat": lat, "frame": [round(fx, 4), round(fy, 4)]},
+                        "open_at_s": t_open, "full_at_s": round(t_end_grow, 3), "grow_s": grow, "feather_px": feather,
+                        "start_radius_px": round(r0 * k.unit, 1), "rect": rect,
+                        "matte": {"size": [k.W, k.H], "fps": k.fps, "frames": k.f(end), "background": "#000000", "safe": 0.9,
+                                  "layers": [{"id": "hole", "type": "rect", "rect": rect, "color": "#ffffff", "radius": R, "z": 0,
+                                              "animate": hole_anim}]}}
+    k.meta["window"].update({"rim": rim, "labels_faded": faded, "labels_out_s": out_s, "drift_px": [float(v) for v in drift]})
+    k.meta["note"] = ("handoff: the movie is the map with a hole that grows from the place's marker until the frame is footage; put the place's "
+                      "footage on the track below, starting at the first frame of the hole; nothing of the map remains after full_at_s")
+    k.meta["timeline"]["handoff_open"] = round(t_open, 2)
+    k.meta["timeline"]["handoff_full"] = round(t_end_grow, 2)
     return end
 
 
@@ -3383,7 +3525,8 @@ def subject_faces(ct, rep):
     """Face boxes (image fractions): content `faces`, the faces of a vision_dense.swift detections file (`detections`,
     the reframe input), and the faces the subject helper found. Boxes are evidence of where faces are, never of who."""
     faces, src = [], []
-    for f in ct.get("faces") or []:
+    declared_none = ct.get("faces") == "none"
+    for f in ([] if declared_none else ct.get("faces") or []):
         if not (isinstance(f, (list, tuple)) and len(f) >= 4 and all(isinstance(v, (int, float)) for v in f[:4])):
             raise KitError("faces must be [[x, y, w, h], ...] fractions of the image")
         faces.append([float(v) for v in f[:4]])
@@ -3411,6 +3554,8 @@ def subject_faces(ct, rep):
     if rf:
         faces += rf
         src.append("vision")
+    if declared_none and not faces:
+        src.append("declared-none")     # an object subject (a building, a ship): no face region is assumed. Detected faces still count.
     return faces, src
 
 
@@ -3450,10 +3595,10 @@ def depth_layers(k, plan, photo_a, cut_a, end, text_between=None):
     m = (g - 1) / 2
     k.add({"type": "image", "image": cut_a, "rect": [-m, -m, g, g], "z": 1, "sfx": {"cue": "none"},
            "effects": {"shadow": {"blur": 22, "offset": [0, 6], "opacity": 0.3, "color": "#000000"}},
-           # the renderer applies an image layer's x/y to its window and again to the picture: half the offset is written
+           # an image layer's x/y moves the picture inside its fixed window (the renderer used to apply it twice)
            "animate": {"scale": [{"f": f0, "v": round(1 / g, 5)}, {"f": f1, "v": round(sc1 / g, 5), "ease": ease}],
-                       "x": [{"f": f0, "v": 0}, {"f": f1, "v": round(off1[0] / 2, 3), "ease": ease}],
-                       "y": [{"f": f0, "v": 0}, {"f": f1, "v": round(off1[1] / 2, 3), "ease": ease}]}}, "cutout")
+                       "x": [{"f": f0, "v": 0}, {"f": f1, "v": round(off1[0], 3), "ease": ease}],
+                       "y": [{"f": f0, "v": 0}, {"f": f1, "v": round(off1[1], 3), "ease": ease}]}}, "cutout")
     k.meta["parallax"] = {"pivot": [round(v, 4) for v in plan["pivot"]], "photo_scale": [1.0, round(sb1, 4)],
                           "cutout_scale": [1.0, round(sc1, 4)], "depth": round(plan["depth"], 4)}
 
@@ -3585,6 +3730,9 @@ def c_type_behind(k, ct):
     if faces:
         zones = [cov.rect(f, (1.0, 1.0 + push), pad=0.15) for f in faces]
         hon["face_region"] = "faces (" + ", ".join(face_src) + ")"
+    elif "declared-none" in face_src:
+        zones = []
+        hon["face_region"] = 'none: the content declares an object subject ("faces": "none") and no face was detected'
     else:
         x, y, w, h = rep["bbox"]
         zones = [cov.rect([x, y, w, h * 0.25], (1.0, 1.0 + push), pad=0.05)]
@@ -3947,7 +4095,8 @@ COMPONENTS = {
     "route_map": {"fn": c_route_map, "opaque": True, "job": "show a journey or a connection between places", "schema": {
         "places": "[{name, lon?, lat?, label?, sub?, kind?: subject|counter, country?}] coordinates from the content or Natural Earth, never invented",
         "route_kind?": "symbolic (default, dashed) | actual (needs route)", "route_style?": "dashed | solid | solid-glow | beads | double (the family's default; a symbolic route is never solid)", "route?": "[[lon, lat], ...]", "highlight?": "[country names]",
-        "counter?": "[country names in the counter-party colour]", "title?": "small heading", "duration_s?": "total length", "hold_s?": "3"}},
+        "counter?": "[country names in the counter-party colour]", "title?": "small heading", "duration_s?": "total length", "hold_s?": "3",
+        "region_label_dy?": "0: slide a highlighted region's name by a fraction of the frame height, -0.3..0.3 (positive down, negative up); warns if the name leaves the frame or lands on another label or marker"}},
     "globe_zoom": {"fn": c_globe_zoom, "opaque": True, "job": "arrive at a place from space", "schema": {
         "to": "place name (Natural Earth) or {name, lon, lat}", "from?": "[lon, lat, zoom]",
         "region_span_deg?": "24: degrees visible across the frame's long side when the zoom ends (7 = a city and its surroundings; relief softens below about 15)", "highlight?": "[names]; an explicit [] means no country fill and no border emphasis", "country?": "to disambiguate", "hold_s?": "3"}},
@@ -3974,13 +4123,15 @@ COMPONENTS = {
         "gap_s?": "seconds between arrivals (1.5-3)"}},
     "map_window": {"fn": c_map_window, "opaque": True, "job": "open a window in a map onto the footage below", "schema": {
         "map": "route_map content (places) or region_highlight content (regions)", "window?": "circle | rounded", "window_rect?": "[x, y, w, h] fractions",
-        "open_at_s?": "after the map has revealed", "close_at_s?": "open + 4.5"}},
+        "open_at_s?": "after the map has revealed", "close_at_s?": "open + 4.5",
+        "handoff?": "true | {anchor?: place name or [lon, lat] (default the last place), grow_s?: 1.5, start_radius?: 0.05, feather_px?: 14, ease?: bezier(0.45,0,0.35,1)}: instead of a window that closes again, "
+                    "a circle opens on the anchor's own marker and grows until the frame is footage (the movie ends fully transparent)"}},
     "chapter": {"fn": c_chapter, "opaque": True, "job": "start a part of the film", "schema": {
         "title": "text", "number?": "1 or '01'", "sub?": "one line", "duration_s?": "6"}},
     "type_behind": {"fn": c_type_behind, "opaque": True, "job": "set a title behind the subject of a photograph", "schema": {
         "text": "the title (short: two lines at most, three vertical)", "image": "the photograph (Apple Vision isolates its subject unless subject or cutout is given)",
         "subject?": "a subject_mask.py report (photo + cut-out + measurements)", "cutout?": "an RGBA cut-out of image, same pixel size (mask source: supplied)",
-        "faces?": "[[x, y, w, h], ...] image fractions the text must never cover", "detections?": "vision_dense.swift JSONL (the reframe input): the faces of the frame nearest detections_t",
+        "faces?": "[[x, y, w, h], ...] image fractions the text must never cover, or \"none\" for an object subject (a building, a ship): then no face region is assumed (faces the detector finds are still kept)", "detections?": "vision_dense.swift JSONL (the reframe input): the faces of the frame nearest detections_t",
         "detections_t?": "seconds: required when the JSONL has more than one frame", "detections_clip?": "keep only this clip's lines",
         "position?": "auto | upper | middle | lower", "align?": "auto | center | left | right", "text_y?": "fixed block centre (fraction); refused if it covers a face or under 35 % stays readable",
         "depth?": "0.025: extra scale of the cut-out over its photograph (0-0.08)", "push?": "0.04: the photograph's slow push", "reveal?": "mask-up | type | tracking | stagger-words",
@@ -4019,7 +4170,10 @@ def build(component, style, content, size, fps, out, defer_footage=False):
     tname, tchoice = mt.resolve(style, content, name)
     tinfo = None
     if tname:                                            # the map's treatment: palette, labels, texture, lines, tempo; never the geography
-        style, tinfo = mt.apply(style, tname, int(content.get("index", 0) or 0), size[1] > size[0])
+        try:
+            style, tinfo = mt.apply(style, tname, int(content.get("index", 0) or 0), size[1] > size[0], options=content.get("treatment_options"))
+        except mt.TreatmentError as e:
+            raise KitError(str(e))
         if tchoice:
             tinfo["chosen"] = {"reasons": tchoice["reasons"], "alternative": tchoice["alternative"], "inputs": tchoice["inputs"]}
     k = K(style, size[0], size[1], fps, opaque=opaque, name=name)
@@ -4087,14 +4241,24 @@ def run_renderer(spec_path, *args, size=None, check=True):
     return r
 
 
-def merge_window(map_png_or_mov, matte, out, still=False):
-    """Alpha = inverted matte: the hole is where the matte is white."""
-    fg = "[1:v]format=gray,negate[m];[0:v]format=rgba[a];[a][m]alphamerge[o]"
+def merge_window(map_png_or_mov, matte, out, still=False, feather_px=0):
+    """Alpha = inverted matte: the hole is where the matte is white. feather_px softens the hole's edge (gaussian sigma)."""
+    soft = f",gblur=sigma={float(feather_px) / 2:g}:steps=2" if feather_px and float(feather_px) > 0 else ""
+    fg = f"[1:v]format=gray{soft},negate[m];[0:v]format=rgba[a];[a][m]alphamerge[o]"
     if still:
         ff("-i", map_png_or_mov, "-i", matte, "-filter_complex", fg, "-map", "[o]", "-frames:v", "1", out)
     else:
         ff("-i", map_png_or_mov, "-i", matte, "-filter_complex", fg, "-map", "[o]", "-c:v", "prores_ks", "-profile:v", "4444",
            "-qscale:v", "8", "-pix_fmt", "yuva444p10le", "-vendor", "apl0", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", out)
+
+
+def _window_feather(out_dir):
+    """The soft edge a rendered window recorded in its manifest (0 for a plain window or before the manifest exists)."""
+    man = Path(out_dir) / "manifest.json"
+    try:
+        return float((json.loads(man.read_text()).get("window") or {}).get("feather_px") or 0)
+    except (OSError, ValueError):
+        return 0.0
 
 
 def render_still(out_dir, spec_name, frame, size, dest_dir):
@@ -4111,7 +4275,7 @@ def render_still(out_dir, spec_name, frame, size, dest_dir):
         r2 = run_renderer(mp, "--still", frame, "--png", sub / "matte", size=size)
         matte = Path(r2.stdout.strip().splitlines()[-1])
         merged = sub / "merged.png"
-        merge_window(png, matte, merged, still=True)
+        merge_window(png, matte, merged, still=True, feather_px=_window_feather(out_dir))
         return merged
     return png
 
@@ -4261,7 +4425,7 @@ def render_component(component, style_path, content_path, out, size=(1920, 1080)
                         a, b = Path(td) / "map.mov", Path(td) / "matte.mov"
                         run_renderer(out / "spec.json", "--mov", a, size=size)
                         run_renderer(out / "window.spec.json", "--mov", b, size=size)
-                        merge_window(a, b, mov)
+                        merge_window(a, b, mov, feather_px=win.get("feather_px", 0))
                 else:
                     run_renderer(out / "spec.json", "--mov", mov, size=size)
         rm = json.loads(rman.read_text()) if rman.is_file() else {}
@@ -4380,11 +4544,26 @@ def cmd_style(a):
         else:
             mt.get(a.map_treatment)
             st["map"]["treatment"] = a.map_treatment
-    h = check_history(st, a.allow_same)
+    if a.map_option:
+        opts = {}
+        for item in a.map_option:
+            key, sep, raw = item.partition("=")
+            if not sep:
+                raise KitError(f"--map-option needs key=value, not {item!r}")
+            try:
+                opts[key] = json.loads(raw)
+            except ValueError:
+                opts[key] = raw
+        try:
+            st["map"]["options"] = mt.check_options(opts)
+        except mt.TreatmentError as e:
+            raise KitError(str(e))
+    h = style_hash(st) if a.no_history else check_history(st, a.allow_same)
     out = Path(a.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(st, indent=2) + "\n")
-    record_history(st, a.project)
+    if not a.no_history:
+        record_history(st, a.project)
     print(f"{out}: family {st['family']}, seed {st['seed']}, style hash {h[:12]}; ink/ground contrast {contrast(st['palette']['ink'], st['palette']['ground']):.1f}:1")
     return 0
 
@@ -4422,9 +4601,13 @@ def main(argv=None):
     s.add_argument("--name", help="the film's name (recorded in the style and the history)")
     s.add_argument("--project")
     s.add_argument("--allow-same", action="store_true")
+    s.add_argument("--no-history", action="store_true",
+                   help="neither read nor append the style history (style-history.jsonl in the data home, normally recorded on every run): for tests, studies and anything that must not touch the data home")
     s.add_argument("--map-treatment", help="a treatment name, auto (chosen from family, --film-type and --tone) or none (the family's own map)")
     s.add_argument("--film-type")
     s.add_argument("--tone")
+    s.add_argument("--map-option", action="append", metavar="KEY=VALUE",
+                   help="a treatment option kept in the style (highlight_alpha=0.12, glow=false, relief_brightness=-0.1 ...; see map_treatments.OPTIONS); repeatable")
     s.add_argument("--out", required=True)
     s.set_defaults(fn=cmd_style)
     r = sub.add_parser("render")

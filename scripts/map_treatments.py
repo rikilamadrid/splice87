@@ -226,14 +226,67 @@ def palette(name, fam):
     return p
 
 
-def apply(style, name, index=0, vertical=False):
+# Knobs a film may turn on its treatment (style `map.options`, one graphic's content `treatment_options`). They change
+# how loud the map is, never what it says: views, borders' positions, names, places and routes are untouched.
+# key -> (type, low, high). A value outside its range, an unknown key or a knob the treatment cannot use is refused.
+OPTIONS = {"highlight_alpha": (float, 0.0, 1.0), "highlight_width": (float, 0.0, 8.0), "border_alpha": (float, 0.0, 1.0),
+           "glow": (bool, None, None), "glow_radius": (float, 0.0, 40.0), "glow_intensity": (float, 0.0, 2.0), "label_scale": (float, 0.5, 3.0), "sub_scale": (float, 0.4, 1.5), "graticule": (bool, None, None),
+           "graticule_alpha": (float, 0.0, 1.0), "relief_brightness": (float, -0.5, 0.5), "relief_contrast": (float, 0.5, 2.0),
+           "relief_saturation": (float, 0.0, 2.0), "relief_tint": (str, None, None), "relief_steps": (int, 3, 12)}
+
+
+def check_options(options):
+    """The options as a clean dict, or TreatmentError naming the problem."""
+    out = {}
+    for key, val in (options or {}).items():
+        if key not in OPTIONS:
+            raise TreatmentError(f"unknown treatment option {key!r}; one of {', '.join(OPTIONS)}")
+        kind, lo, hi = OPTIONS[key]
+        if kind is bool:
+            if not isinstance(val, bool):
+                raise TreatmentError(f"treatment option {key} must be true or false")
+        elif kind is str:
+            if not (isinstance(val, str) and len(val) == 7 and val.startswith("#") and all(c in "0123456789abcdefABCDEF" for c in val[1:])):
+                raise TreatmentError(f"treatment option {key} must be a #rrggbb colour")
+        else:
+            if isinstance(val, bool) or not isinstance(val, (int, float)):
+                raise TreatmentError(f"treatment option {key} must be a number")
+            if not lo <= val <= hi:
+                raise TreatmentError(f"treatment option {key} must be between {lo:g} and {hi:g}, not {val:g}")
+            val = int(val) if kind is int else float(val)
+        out[key] = val
+    return out
+
+
+def apply_options(m, options, name):
+    """Apply checked options to the (already treatment-built) map dict in place; returns what was applied."""
+    applied = {}
+    ra = m.setdefault("rasterAdjust", {"saturation": 1.0, "brightness": 0.0, "contrast": 1.0, "tint": "#ffffff"})
+    for key, val in options.items():
+        if key == "relief_steps":
+            if "derive" not in m:
+                raise TreatmentError(f"relief_steps applies to a derived relief (topographic), not to {name}")
+            m["derive"] = {**m["derive"], "steps": val}
+        elif key.startswith("relief_"):
+            if m.get("relief", "none") == "none":
+                raise TreatmentError(f"{key} needs a treatment with a relief raster; {name} draws flat land")
+            ra[{"relief_brightness": "brightness", "relief_contrast": "contrast", "relief_saturation": "saturation", "relief_tint": "tint"}[key]] = val
+        else:
+            m[key] = val
+        applied[key] = val
+    return applied
+
+
+def apply(style, name, index=0, vertical=False, options=None):
     """A copy of the style with the treatment applied to its map, palette, texture, kit and motion. Content is never
-    touched: the geography a graphic shows does not depend on the treatment."""
+    touched: the geography a graphic shows does not depend on the treatment. `options` (see OPTIONS) turn the
+    treatment's loudness up or down after it is built; the style's own `map.options` apply first, then these."""
     import copy
     t = get(name)
     st = copy.deepcopy(style)
     var = dict(t["vary"][int(index) % len(t["vary"])])
-    m = {k: v for k, v in st.get("map", {}).items() if k in ("treatment", "treatment_reasons")}
+    own_options = (st.get("map") or {}).get("options")
+    m = {k: v for k, v in st.get("map", {}).items() if k in ("treatment", "treatment_reasons", "options")}
     m.update(copy.deepcopy(t["map"]))
     m.setdefault("rasterAdjust", {"saturation": 1.0, "brightness": 0.0, "contrast": 1.0, "tint": "#ffffff"})
     for key in ("hatch", "deckle_seed", "glow_radius", "graticule_step_mult"):
@@ -243,6 +296,7 @@ def apply(style, name, index=0, vertical=False):
         m["rasterAdjust"]["tint"] = var["tint"]
     m["treatment_applied"] = name
     m["vertical"] = dict(t["vertical"]) if vertical else None
+    applied = apply_options(m, check_options({**(own_options or {}), **(options or {})}), name)
     st["map"] = m
     st["palette"] = palette(name, style["palette"])
     st["texture"] = dict(t["texture"])
@@ -260,7 +314,7 @@ def apply(style, name, index=0, vertical=False):
         mo["step"] = 0
     st["motion"] = mo
     return st, {"name": name, "variant": int(index) % len(t["vary"]), "vary": var, "attribution": attribution(name),
-                "about": t["about"]}
+                "about": t["about"], "options": applied}
 
 
 def attribution(name):

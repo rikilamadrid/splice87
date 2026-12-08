@@ -219,6 +219,11 @@ def apply_hold(layer, hold, f_from, f_to):
         raise LifecycleError(f"unknown hold {hold!r} ({', '.join(HOLDS)})")
 
 
+TAIL_F = 4              # at least this many frames of opacity tail at the end of a masked or moving exit
+TAIL_SHARE = 0.5        # ... or this share of the exit, if that is more
+TAIL_CLEAR_SHARE = 0.3  # the tail reaches zero this share of the exit (at least 3 frames) before the exit's end
+
+
 def apply_exit(layer, life, f_end, fps=30):
     """Write a text layer's exit so it is completely gone at frame f_end. Returns the exit's first frame."""
     a = layer.setdefault("animate", {})
@@ -228,6 +233,16 @@ def apply_exit(layer, life, f_end, fps=30):
     ease = life.get("ease") or "outCubic"
     size = float(layer.get("size", 60))
     gone = [{"f": f_end - 1, "v": 1}, {"f": f_end, "v": 0}]
+    # A masked or moving exit leaves its last pixels (letter crumbs: the dots and bars the eased travel has not yet cleared)
+    # for as many frames as the ease's slow end takes. The text is therefore faded out BEFORE the exit ends, not at its last
+    # frame: an opacity tail of max(TAIL_F, 50 % of the exit) frames that reaches zero TAIL_CLEAR_SHARE (30 %, at least 3
+    # frames) of the exit before f_end, then holds at zero. (A tail that reached zero exactly at f_end still showed crumbs at
+    # a quarter to half opacity for about five frames on a full-resolution render.) Exits of TAIL_F frames or fewer keep the
+    # one-frame cut.
+    clear_f = max(3, int(round(exit_f * TAIL_CLEAR_SHARE)))
+    tail_f = max(TAIL_F, int(round(exit_f * TAIL_SHARE)))
+    t_end = f_end - clear_f
+    tail = [{"f": max(f0, t_end - tail_f), "v": 1}, {"f": t_end, "v": 0, "ease": "linear"}, {"f": f_end, "v": 0}] if exit_f > TAIL_F + clear_f else gone
     if ex == "fade":
         _append(a, "fade", [{"f": f0, "v": 1}, {"f": f_end, "v": 0, "ease": ease}])
         return f0
@@ -248,7 +263,7 @@ def apply_exit(layer, life, f_end, fps=30):
         a["exitY"] = [{"f": f0, "v": 0}, {"f": f0 + move_f, "v": round(travel, 2), "ease": ease}]
         if not masked or ex == "scatter":
             a["exitOpacity"] = [{"f": f0, "v": 1}, {"f": f0 + move_f, "v": 0, "ease": "linear" if ex == "scatter" else ease}]
-        _append(a, "fade", gone)
+        _append(a, "fade", tail)
         return f0
     if ex == "tracking-out":
         tr = _value_at(a.get("tracking"), f0, float(layer.get("tracking", 0) or 0))
@@ -263,7 +278,7 @@ def apply_exit(layer, life, f_end, fps=30):
         return f_end - span
     if ex == "sweep-out":
         _append(a, "reveal", [{"f": f0, "v": 1}, {"f": f_end, "v": 0, "ease": "inOutCubic"}])
-        _append(a, "fade", gone)
+        _append(a, "fade", tail)
         return f0
     raise LifecycleError(f"unknown exit {ex!r} ({', '.join(EXITS)})")
 
@@ -282,12 +297,15 @@ def apply_rule_exit(layer, relation, f_end, exit_f, ease):
     """A drawn line retracts: pass-through pulls it away in its drawing direction, mirror un-draws it."""
     a = layer.setdefault("animate", {})
     f0 = f_end - max(2, exit_f)
+    # a retracting line ends as a round-capped dot of a few pixels for the slow end of its ease; it is faded out over two
+    # frames, TAIL_CLEAR_SHARE of the exit (at least 3 frames) before the line is fully retracted
+    gone_f = max(f0 + 1, f_end - max(3, int(round(max(2, exit_f) * TAIL_CLEAR_SHARE))))
     if relation == "pass-through":
         _append(a, "start", [{"f": f0, "v": 0}, {"f": f_end, "v": 1, "ease": ease}])
-        _append(a, "opacity", [{"f": f_end - 1, "v": 1}, {"f": f_end, "v": 0}])
+        _append(a, "opacity", [{"f": gone_f - 1, "v": 1}, {"f": gone_f, "v": 0}])
     elif relation == "mirror":
         _append(a, "draw", [{"f": f0, "v": 1}, {"f": f_end, "v": 0, "ease": ease}])
-        _append(a, "opacity", [{"f": f_end - 1, "v": 1}, {"f": f_end, "v": 0}])
+        _append(a, "opacity", [{"f": gone_f - 1, "v": 1}, {"f": gone_f, "v": 0}])
     elif relation == "hard":
         _append(a, "opacity", [{"f": f_end - 1, "v": 1}, {"f": f_end, "v": 0}])
     else:

@@ -350,9 +350,9 @@ class Components(unittest.TestCase):
         par = k.meta["parallax"]
         cov = mk.Cover(k, 480, 320)
         px, py = cov.to_frame(*par["pivot"])
-        # the pivot stays registered: written offset = half of pivot * (photo scale - cut-out scale) (renderer applies it twice)
-        self.assertAlmostEqual(cut["animate"]["x"][-1]["v"], round((px - k.wu / 2) * (1.03 - 1.08) / 2, 3), places=2)
-        self.assertAlmostEqual(cut["animate"]["y"][-1]["v"], round((py - k.hu / 2) * (1.03 - 1.08) / 2, 3), places=2)
+        # the pivot stays registered: the written offset is pivot * (photo scale - cut-out scale), applied once by the renderer
+        self.assertAlmostEqual(cut["animate"]["x"][-1]["v"], round((px - k.wu / 2) * (1.03 - 1.08), 3), places=2)
+        self.assertAlmostEqual(cut["animate"]["y"][-1]["v"], round((py - k.hu / 2) * (1.03 - 1.08), 3), places=2)
 
     def test_text_never_covers_a_given_face(self):
         k0, _ = build("type_behind", self.content())
@@ -375,6 +375,16 @@ class Components(unittest.TestCase):
         with self.assertRaises(mk.KitError) as e:          # pinning the text onto the face is refused
             build("type_behind", self.content(faces=[face], text_y=face_frame_y, align="center"))
         self.assertIn("face", str(e.exception))
+
+    def test_an_object_subject_declared_without_faces_gets_no_assumed_face_region(self):
+        k0, _ = build("type_behind", self.content())
+        self.assertIn("assumed", k0.meta["honesty"]["subject"]["face_region"], "by default the top quarter of the subject box is protected")
+        y0 = k0.meta["text_block"]["y"]
+        k, spec = build("type_behind", self.content(faces="none", text_y=y0, align="center"))     # pinned where the assumed zone would refuse
+        h = k.meta["honesty"]["subject"]
+        self.assertIn("declared-none", h["face_source"])
+        self.assertIn("object subject", h["face_region"])
+        self.assertEqual(h["faces"], 0)
 
     def test_faces_from_a_detections_file(self):
         det = WORK["tmp"] / "dets.jsonl"

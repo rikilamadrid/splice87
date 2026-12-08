@@ -27,6 +27,7 @@ jobs:
           python3 splice87/tests/test_motion_lifecycle.py
           python3 splice87/tests/test_photo_compositions.py
           python3 splice87/tests/test_subject_mask.py
+          python3 splice87/tests/test_creative_studies.py
   skill:
     runs-on: ubuntu-latest
     steps:
@@ -104,6 +105,12 @@ jobs:
           python3 splice87/tests/test_av_timeline.py
           python3 splice87/tests/test_web_render.py
           python3 splice87/tests/test_footage_compositions.py
+          python3 splice87/tests/test_creative_studies.py
+      - name: "Creative studies: licence-checked Commons fetch, dialogue ducking automation, study composer (synthetic media)"
+        run: |
+          python3 splice87/tests/test_commons_fetch.py
+          python3 splice87/tests/test_audio_duck.py
+          python3 splice87/tests/test_study_compose.py
       - name: Premiere client and connector preflight (fake MCP server, no Premiere)
         run: |
           python3 splice87/tests/test_premiere_client.py

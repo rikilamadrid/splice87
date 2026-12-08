@@ -36,7 +36,7 @@
 //               texture (kind: paper | grain | vignette | image; color, amount, size, softness)
 //               geo   (geojson, view:[lon,lat,zoom], fill, stroke, highlight:[names], highlightColor, route:[[lon,lat]...],
 //                      curve, routeColor, width, dash, markers:[{at,label,sub,f,align}], labelFont, labelSize;
-//                      projection equirect|ortho, sphere, graticule, raster, routes, areaLabels;
+//                      projection equirect|ortho, sphere, graticule, raster, routes, areaLabels (each: at, text, f, dur, size, tracking, color, font, and out/outDur = frame it starts to fade and its length);
 //                      highlightGlow, routeGlow, rasterAdjust; animate cx, cy, zoom (camera), draw/draw2.. (routes 0..1), hi, borderDraw, rasterOpacity, opacity)
 // Every layer: id, opacity, rotation (animate "rot"), blend (normal|multiply|screen|overlay|softLight),
 //   z (camera depth, default 1; 0 = fixed overlay; textures default 0), sfx {event, cue, gain, on},
@@ -64,7 +64,7 @@ struct Shadow: Decodable { let blur: Double?; let offset: [Double]?; let opacity
 struct Box: Decodable { let color: String?; let padding: [Double]?; let radius: Double?; let revealFrom: String? }
 struct Sfx: Decodable { let event: String?; let cue: String?; let gain: Double?; let on: String? }
 struct Route: Decodable { let points: [[Double]]; let color: String?; let dash: [Double]?; let curve: Double?; let width: Double?; let drawKey: String?; let kind: String? }
-struct AreaLabel: Decodable { let at: [Double]; let text: String; let f: Double?; let dur: Double?; let size: Double?; let tracking: Double?; let color: String?; let font: String? }
+struct AreaLabel: Decodable { let at: [Double]; let text: String; let f: Double?; let dur: Double?; let size: Double?; let tracking: Double?; let color: String?; let font: String?; let out: Double?; let outDur: Double? }
 struct Raster: Decodable { let image: String; let bounds: [Double]; let opacity: Double? }
 struct Graticule: Decodable { let step: Double?; let color: String?; let width: Double?; let over: Bool? }
 struct Sphere: Decodable { let fill: String?; let stroke: String?; let width: Double? }
@@ -516,12 +516,12 @@ func drawLine(_ l: Layer, _ ctx: CGContext, _ frame: Double) {
     ctx.strokePath()
 }
 
-func layerRect(_ l: Layer, _ frame: Double, scaled: Bool = true) -> CGRect {
+func layerRect(_ l: Layer, _ frame: Double, scaled: Bool = true, shifted: Bool = true) -> CGRect {
     guard let r = l.rect, r.count == 4 else { fail("\(l.type) needs rect:[x,y,w,h]") }
     let s = scaled ? value(l, "scale", frame, 1) : 1
     let w = r[2] * fW * s, h = r[3] * fH * s
-    let cx = (r[0] + r[2] / 2) * fW + value(l, "x", frame, 0) * unit
-    let cy = fH * (1 - (r[1] + r[3] / 2)) - value(l, "y", frame, 0) * unit
+    let cx = (r[0] + r[2] / 2) * fW + (shifted ? value(l, "x", frame, 0) * unit : 0)
+    let cy = fH * (1 - (r[1] + r[3] / 2)) - (shifted ? value(l, "y", frame, 0) * unit : 0)
     return CGRect(x: cx - w / 2, y: cy - h / 2, width: w, height: h)
 }
 
@@ -548,9 +548,10 @@ func drawRect(_ l: Layer, _ ctx: CGContext, _ frame: Double) {
 
 func drawImage(_ l: Layer, _ ctx: CGContext, _ frame: Double) {
     guard let name = l.image else { fail("image layer needs image") }
-    let img = loadImage(name), frameRect = layerRect(l, frame, scaled: false)
+    // The rect is a fixed window (x and y never move it); the picture fills it and moves or scales inside it (a slow
+    // push or drift). The window used to be shifted by x/y as well, so a drift was applied twice.
+    let img = loadImage(name), frameRect = layerRect(l, frame, scaled: false, shifted: false)
     rotateAbout(ctx, rotOf(l, frame), CGPoint(x: frameRect.midX, y: frameRect.midY))
-    // The rect is a fixed window; the picture fills it and moves or scales inside it (a slow push or drift).
     let s = max(frameRect.width / CGFloat(img.width), frameRect.height / CGFloat(img.height)) * value(l, "scale", frame, 1)
     let w = CGFloat(img.width) * s, h = CGFloat(img.height) * s
     ctx.saveGState(); ctx.clip(to: frameRect); ctx.setAlpha(opacityOf(l, frame)); ctx.interpolationQuality = .high
@@ -1192,7 +1193,9 @@ func drawGeo(_ l: Layer, _ ctx: CGContext, _ frame: Double) {
         let t = min(1, max(0, (frame - (a.f ?? 0)) / max(1, a.dur ?? 24))); if t <= 0 { continue }
         let (p, vis) = v.project(a.at[0], a.at[1]); if !vis { continue }
         let e = ease("outCubic", t), tr = (a.tracking ?? 14) * unit * (1 + 0.35 * (1 - e))
-        drawText1(a.text, a.font ?? l.labelFont, (a.size ?? 30) * unit, tr, color(a.color ?? l.color, alpha: e), centre: CGPoint(x: p.x, y: p.y + 10 * unit * (1 - e)), ctx)
+        // optional exit: `out` is the frame it starts to fade, `outDur` the frames it takes (default 15)
+        let fo = a.out.map { 1 - min(1, max(0, (frame - $0) / max(1, a.outDur ?? 15))) } ?? 1; if fo <= 0 { continue }
+        drawText1(a.text, a.font ?? l.labelFont, (a.size ?? 30) * unit, tr, color(a.color ?? l.color, alpha: e * fo), centre: CGPoint(x: p.x, y: p.y + 10 * unit * (1 - e)), ctx)
     }
     ctx.restoreGState()
     // CTLineDraw moves the text position, which is not part of the graphics state: reset it so later text

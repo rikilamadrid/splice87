@@ -82,10 +82,27 @@ class Keys(unittest.TestCase):
         self.assertEqual(L["exitOrder"], "reverse")
         self.assertGreater(a["exitY"][-1]["v"], 100)          # sinks below a 100 px baseline, hidden by the mask
         self.assertNotIn("exitOpacity", a)                     # the mask hides it; no fade needed
-        self.assertEqual(a["fade"][-1], {"f": 120, "v": 0})
+        self.assertEqual(a["fade"][-1]["f"], 120)
+        self.assertEqual(a["fade"][-1]["v"], 0)
         last_unit_end = a["exitY"][-1]["f"] + L["exitStagger"] * 1
         self.assertLessEqual(last_unit_end, 120)
         self.assertLess(f0, 120)
+
+    def test_a_masked_exit_ends_in_an_opacity_tail_not_a_hard_cut(self):
+        for ex_text, mk_kw in ((["Across the", "Pyrenees"], {"mask": True}), (["Oulu"], {})):
+            L = text_layer(ex_text, **mk_kw)
+            f0 = life.apply_exit(L, life.choose("rise", "calm"), 120)
+            fade = L["animate"]["fade"]
+            exit_f = 120 - f0
+            clear_f = max(3, round(exit_f * 0.3))
+            n = max(4, round(exit_f * 0.5))
+            self.assertGreaterEqual(n, 4)
+            self.assertEqual([(k["f"], k["v"]) for k in fade[-3:]], [(max(f0, 120 - clear_f - n), 1), (120 - clear_f, 0), (120, 0)],
+                             "letters the mask leaves behind are gone clear_f frames before the exit ends, then held at zero")
+            self.assertEqual(life._gone_frame(L), 120 - clear_f)
+        short = text_layer(["Oulu"])
+        life.apply_exit(short, {"exit": "drop", "exit_s": 3 / 30, "relation": "mirror", "order": "reverse", "ease": "outCubic"}, 120)
+        self.assertEqual([(k["f"], k["v"]) for k in short["animate"]["fade"][-2:]], [(119, 1), (120, 0)], "an exit of four frames or fewer keeps the one-frame cut")
 
     def test_unwrite_deletes_characters(self):
         L = text_layer(["Lisbon"])
@@ -124,7 +141,8 @@ class Keys(unittest.TestCase):
         for rel, prop in (("pass-through", "start"), ("mirror", "draw")):
             L = {"type": "path", "animate": {"draw": [{"f": 0, "v": 0}, {"f": 20, "v": 1}]}}
             life.apply_rule_exit(L, rel, 100, 12, "outCubic")
-            self.assertEqual(L["animate"]["opacity"][-1], {"f": 100, "v": 0})
+            self.assertEqual(L["animate"]["opacity"][-2:], [{"f": 95, "v": 1}, {"f": 96, "v": 0}],
+                             "the line's round-capped end dot is faded out 4 frames (30 % of the exit, at least 3) before the line is fully retracted")
             self.assertIn(prop, L["animate"])
 
 
