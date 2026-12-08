@@ -43,6 +43,7 @@ Rules (the defaults; POLICY.json may change tiers, models and limits):
 import argparse
 import contextlib
 import datetime as dt
+import hashlib
 import io
 import json
 import os
@@ -75,7 +76,7 @@ def session_module():
 UNKNOWN_ROUTE = ("unknown", "unknown")
 
 
-def make_route(routing=None, harness=None, model=None, effort=None):
+def make_route(routing=None, harness=None, model=None, effort=None, digest=None):
     """route(profile) -> (model, effort) by session.phase_route, the one routing authority. Without discovered options
     (routing=None) both are "unknown": nothing is invented here."""
     if not routing and not (model or effort):
@@ -84,7 +85,7 @@ def make_route(routing=None, harness=None, model=None, effort=None):
     name = harness or session.environment()["harness"]
 
     def route(profile):
-        ns = argparse.Namespace(routing=routing, model=model, effort=effort, profile=profile)
+        ns = argparse.Namespace(routing=routing, model=model, effort=effort, profile=profile, routing_sha256=digest)
         try:
             got = session.phase_route(ns, name)
         except (ValueError, OSError) as e:
@@ -357,7 +358,9 @@ def status(state):
             continue
         run = item.get("run") or {}
         activity = run.get("activity") or {}
-        if run.get("reserved"):
+        if foreign_run(run, state["host"], state.get("workstation")):
+            check.append(dict(id=tid, reason="confirm worker state with the originating harness on its recorded workstation"))
+        elif run.get("reserved"):
             check.append(dict(id=tid, reason="reservation has no attached worker identity; reconcile with the host before launching"))
         elif activity.get("process_state") in {"absent", "reused", "zombie"}:
             check.append(dict(id=tid, reason="recorded subprocess exited; check exit and artifact evidence"))
@@ -368,7 +371,8 @@ def status(state):
                             requested_model=run.get("requested_model", "unknown"),
                             requested_effort=run.get("requested_effort", "unknown"),
                             routing_substitution=run.get("routing_substitution"),
-                            prompt=item.get("prompt") if run.get("reserved") else None,
+                            prompt=item.get("prompt") if run.get("reserved") and run.get("harness") == state["host"]
+                            and not foreign_run(run, state["host"], state.get("workstation")) else None,
                             progress_note=run.get("progress_note"), activity=activity))
     ready = runnable(state)
     inline = next((tid for tid in ready if items[tid]["mode"] == "inline"), None)
@@ -427,6 +431,10 @@ def uses_plan_route(pl, host, workstation):
     return host == (pl.get("routing_harness") or pl["host"]) and (not sender or sender == workstation)
 
 
+def foreign_run(run, host, workstation):
+    return (run.get("harness") and run["harness"] != host) or (run.get("workstation") and run["workstation"] != workstation)
+
+
 def live(pl, harness=None):
     """The plan joined with the session records: statuses and the worker cap are read, never stored."""
     from session_checkpoint import current_allowance
@@ -457,7 +465,10 @@ def live(pl, harness=None):
         if run:
             item["mode"] = "inline" if run["mechanism"] == "inline" else "delegate"
             if item["mode"] == "delegate":
-                refresh_prompt(item, run.get("requested_model", "unknown"), run.get("requested_effort", "unknown"))
+                if not run.get("harness") or foreign_run(run, host, state["workstation"]):
+                    item["prompt"] = None
+                else:
+                    refresh_prompt(item, run.get("requested_model", "unknown"), run.get("requested_effort", "unknown"))
         elif not uses_plan_route(pl, host, state["workstation"]) and item["mode"] == "delegate":
             refresh_prompt(item, "unknown", "unknown")
     if any(i.get("needs_premiere") for i in state["items"].values()):
@@ -546,10 +557,13 @@ def start_item(pl, tid, worker_id=None, harness=None, *, reserve=False, retry=Fa
         argv += ["--reserve"]
     if item.get("needs_premiere"):
         argv += ["--needs-premiere"]
+    digest = None
     if routing is None and uses_plan_route(pl, state["host"], state["workstation"]):
         routing, model, effort = pl.get("routing"), model or pl.get("model"), effort or pl.get("effort")
+        digest = pl.get("routing_sha256")
     if delegated:
         argv += ["--routing", str(Path(routing).resolve())] if routing else []
+        argv += ["--routing-sha256", digest] if digest else []
         if substitution:
             argv += ["--fallback-model", fallback_model, "--routing-reason", routing_reason,
                      "--preferred-harness", preferred["harness"], "--model", preferred["model"], "--effort", preferred["effort"]]
@@ -695,7 +709,8 @@ def main(argv=None):
             return 0
         if a.cmd == "dispatch":
             routing = str(Path(a.routing).resolve()) if a.routing else None
-            route = make_route(routing, a.harness, a.model, a.effort)
+            digest = hashlib.sha256(Path(routing).read_bytes()).hexdigest() if routing else None
+            route = make_route(routing, a.harness, a.model, a.effort, digest)
             st = dispatch(json.loads(Path(a.tasks).read_text()), a.host, pol=pol, route=route, phase=a.phase)
             guard = session_module()
             project = str(guard.project_dir(a.project))
@@ -705,7 +720,7 @@ def main(argv=None):
             if not guard.TASK_ID.fullmatch(a.phase):
                 raise PlanError("phase must be a short slug")
             st.update(project=project, phase=a.phase, routing=routing, model=a.model, effort=a.effort,
-                      routing_harness=env.get("harness"), routing_workstation=env.get("workstation"))
+                      routing_harness=env.get("harness"), routing_workstation=env.get("workstation"), routing_sha256=digest)
             workers = max(1, min(st["max_concurrent"], a.max_workers) if a.max_workers else st["max_concurrent"])
             path = Path(a.state) if a.state else plan_file_default(project, a.phase)
             with guard.locked(path):

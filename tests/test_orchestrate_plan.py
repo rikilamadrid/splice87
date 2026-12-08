@@ -308,6 +308,15 @@ class Recorded(unittest.TestCase):
         self.dispatch_items = json.loads(self.state.read_text())["items"]
         self.assertEqual(self.dispatch_items["a"]["model"], "unknown")
 
+    def test_a_changed_saved_catalog_cannot_silently_change_the_planned_default(self):
+        self.dispatch(None, "--routing", str(self.routing))
+        self.routing.write_text(json.dumps(dict(ROUTING, default_model="observed-b")))
+        self.assertEqual(self.st("next")[0]["model"], "observed-a")
+        self.assertIn("saved routing snapshot changed", self.st("start", "a", "--reserve", ok=2))
+        self.assertFalse(self.runs())
+        report = self.st("start", "a", "--reserve", "--routing", str(self.routing))
+        self.assertEqual(report["running"][0]["requested_model"], "observed-b")
+
     def test_a_model_the_harness_did_not_discover_is_refused_not_invented(self):
         self.dispatch(None, "--model", "made-up", ok=2)
         self.dispatch(None, "--routing", str(self.routing), "--model", "made-up", ok=2)
@@ -532,6 +541,43 @@ class Recorded(unittest.TestCase):
         self.st("start", "work", "--retry", "--reserve", *flags, "--fallback-effort", "medium")
         self.assertEqual(self.runs()["run1.work"], before)
         self.assertEqual(self.runs()["run1.work:2"]["routing_substitution"]["preferred"]["effort"], "high")
+
+    def test_a_replacement_harness_cannot_attach_or_observe_an_existing_reservation(self):
+        claude = {**self.env, "harness": "claude-code", "workstation": "fixture-workstation"}
+        codex = {**self.env, "pid": 11, "pid_started": "later", "workstation": claude["workstation"]}
+        with mock.patch.object(session, "environment", return_value=claude):
+            self.dispatch(None, "--host", "claude-code")
+            self.st("start", "a", "--reserve")
+            self.st("start", "b", "--worker-id", "claude-attached")
+        original = self.runs()["run1.a"]
+        ledger = session.tasks_path(self.project)
+        old = json.loads(ledger.read_text())
+        legacy = old["tasks"]["run1"]["phase"]["runs"]["run1.b"]
+        legacy.pop("workstation")
+        legacy["process"] = {"pid": 1234, "pid_started": "origin-process"}
+        ledger.write_text(json.dumps(old))
+        with mock.patch.object(session, "environment", return_value=codex), \
+                mock.patch.object(session, "gone", return_value="old process exited"), \
+                mock.patch.object(session, "proc_status", side_effect=AssertionError("foreign process probe")):
+            rc, output = op.session_task(self.project, "reclaim", "--id", "run1")
+            self.assertEqual(rc, 0, output)
+            self.assertIsNone(self.st("status")["running"][0]["prompt"])
+            self.assertIn("originating harness", self.st("attach", "a", "--worker-id", "codex-worker", "--pid", "1234", ok=2))
+            self.assertIn("originating harness", self.st("inspect", "a", "--pid", "1234", ok=2))
+            self.work("a")
+            self.assertIn("originating harness", self.st("done", "a", ok=2))
+            self.assertIn("reconciled failure", self.st("fail", "a", "--summary", "exited", ok=2))
+            self.assertIn("process provenance is unknown", self.st("fail", "b", "--reconciled", "--summary", "exited", ok=2))
+            self.assertEqual((self.runs()["run1.a"], self.runs()["run1.b"]), (original, legacy))
+            self.st("fail", "a", "--reconciled", "--summary", "originating harness confirms no worker was launched")
+            self.st("start", "a", "--retry", "--reserve", "--routing", str(self.routing),
+                    "--fallback-model", "observed-b", "--routing-reason", "quota")
+        old_run, new_run = self.runs()["run1.a"], self.runs()["run1.a:2"]
+        for key in ("worker_id", "reserved", "harness", "mechanism", "requested_model", "requested_effort"):
+            self.assertEqual(old_run[key], original[key])
+        self.assertEqual((old_run["status"], old_run["actual_model"], old_run["reconciled_by"]["harness"]),
+                         ("failed", "unknown", "codex"))
+        self.assertEqual(new_run["harness"], "codex")
 
     def test_unattached_reservation_requires_reconciliation_before_retry(self):
         self.dispatch()

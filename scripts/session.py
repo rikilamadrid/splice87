@@ -1745,13 +1745,17 @@ def phase_route(a, harness, workstation=None):
     alternative_effort = getattr(a, "fallback_effort", None)
     reason = getattr(a, "routing_reason", None)
     preferred_harness = getattr(a, "preferred_harness", None)
+    expected_digest = getattr(a, "routing_sha256", None)
     if any((fallback, alternative_effort, reason, preferred_harness)) and not (fallback and reason and a.routing):
         raise ValueError("a model substitution needs a discovered routing snapshot, fallback model and reason")
     if not a.routing:
-        if a.model or a.effort:
+        if a.model or a.effort or expected_digest:
             raise ValueError("a requested model or effort needs the harness's discovered options")
         return {"requested_model": "unknown", "requested_effort": "unknown"}
     snapshot = Path(a.routing).read_bytes()
+    digest = hashlib.sha256(snapshot).hexdigest()
+    if expected_digest and digest != expected_digest:
+        raise ValueError("the saved routing snapshot changed; supply a fresh --routing snapshot explicitly")
     routing = json.loads(snapshot)
     if not isinstance(routing, dict) or routing.get("harness") != harness or not isinstance(routing.get("models"), dict):
         raise ValueError("routing must list model IDs and available efforts for this harness")
@@ -1774,7 +1778,7 @@ def phase_route(a, harness, workstation=None):
             raise ValueError("the selected fallback is the preferred route; choose a different model or effort")
         return {"requested_model": model, "requested_effort": selected,
                 "routing_substitution": {"preferred": preferred, "reason": reason, "reason_source": "operator-reported",
-                                         "discovery_sha256": hashlib.sha256(snapshot).hexdigest()}}
+                                         "discovery_sha256": digest}}
     if a.effort and a.effort not in efforts:
         raise ValueError("requested effort is absent from the discovered options")
     return {"requested_model": model, "requested_effort": a.effort or (desired if desired in efforts else "unknown")}
@@ -1884,6 +1888,16 @@ def phase_worker(project, a, env, task, tasks):
             raise ValueError("no active worker matches the supplied worker and run IDs")
         if run.get("workstation") and run["workstation"] != env.get("workstation"):
             raise ValueError("reconcile the run on its recorded workstation before changing its record")
+        foreign_harness = run.get("harness") != env["harness"]
+        if foreign_harness:
+            if not (run.get("harness") and run.get("workstation")):
+                raise ValueError("the originating harness must reconcile this run; its local process provenance is unknown")
+            if not (a.action == "complete-worker" and a.outcome in {"failed", "cancelled"}
+                    and a.reconciled and (a.note or "").strip()):
+                raise ValueError("only the originating harness can attach, observe or complete this run successfully; "
+                                 "confirm it stopped or never started, then record a reconciled failure or cancellation")
+            if a.pid is not None or a.evidence or a.reuse_evidence or a.actual_model or a.actual_effort or a.observed_tokens is not None:
+                raise ValueError("cross-harness reconciliation records a stopped attempt and reason only")
         if a.action == "attach-worker":
             if not run.get("reserved") or any(r["worker_id"] == a.worker_id and r["status"] == "running"
                                                for other in tasks.values() for r in (other.get("phase") or {}).get("runs", {}).values()):
@@ -1925,10 +1939,15 @@ def phase_worker(project, a, env, task, tasks):
         if a.outcome == "done" and not a.reuse_evidence and any(run["baseline"].get(p) == digest for p, digest in evidence.items()):
             raise ValueError("worker evidence predates dispatch; record intentional reuse explicitly")
         over_budget = run["budget_tokens"] != "unknown" and a.observed_tokens is not None and a.observed_tokens > run["budget_tokens"]
-        run.update(status=a.outcome, finished_at=now(), evidence=evidence, reuse_evidence=a.reuse_evidence,
-                   note=a.note or "", over_budget=over_budget,
-                   actual_model=a.actual_model or "unknown", actual_effort=a.actual_effort or "unknown",
-                   observed_tokens=a.observed_tokens if a.observed_tokens is not None else "unknown")
+        run.update(status=a.outcome, finished_at=now(), evidence=evidence, reuse_evidence=a.reuse_evidence, note=a.note or "")
+        if foreign_harness:
+            run["reconciled_by"] = {**owner_of(env), "workstation": env["workstation"]}
+            for key, default in (("actual_model", "unknown"), ("actual_effort", "unknown"),
+                                 ("observed_tokens", "unknown"), ("over_budget", False)):
+                run.setdefault(key, default)
+        else:
+            run.update(over_budget=over_budget, actual_model=a.actual_model or "unknown", actual_effort=a.actual_effort or "unknown",
+                       observed_tokens=a.observed_tokens if a.observed_tokens is not None else "unknown")
     task["updated_at"] = now()
 
 
@@ -2441,6 +2460,7 @@ def main(argv=None):
     s.add_argument("--mechanism")
     s.add_argument("--profile", choices=["mechanical", "standard", "complex"], default="standard")
     s.add_argument("--routing", help="JSON from harness discovery with harness, models, and default_model")
+    s.add_argument("--routing-sha256", help="require the exact saved discovery snapshot digest")
     s.add_argument("--model")
     s.add_argument("--effort")
     s.add_argument("--fallback-model", help="explicit discovered substitute model for a new delegated run")
