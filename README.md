@@ -66,4 +66,4 @@ Keep a production and its working media on a named storage root. When a register
 - A 220-second hybrid workflow re-opened a relocated FableCut project, transferred a saved title revision and rendered the updated master from hash-verified originals. [Hybrid acceptance record](https://github.com/rikilamadrid/splice87/issues/72#issuecomment-7445979612)
 - The independent guided workflow reached verified delivery and archive with real MLT. Tests also cover an interrupted render, resume and stale approvals. The disposable Premiere campaign still has outstanding checks for sequence retention, connector readback and memory use. [Release evidence](docs/releases/1.25.0.md) · [Native acceptance plan](references/native-acceptance-plan.md)
 
-[Architecture](docs/architecture.md) · [Production workflows](docs/workflows.md) · [Contributing](CONTRIBUTING.md) · [MIT licence](LICENSE)
+[Architecture](docs/architecture.md) · [Production workflows](docs/workflows.md) · [YouTube archive and remastering](docs/youtube-archive.md) · [Contributing](CONTRIBUTING.md) · [MIT licence](LICENSE)
