@@ -17,6 +17,14 @@ Give the reviewer exactly this, and nothing else:
 
 Do not give it `decisions.md`, the editor's reasoning, or earlier measurement folders. It should react to the film, not to the intentions.
 
+## Review scenes before assembly and presentation
+
+Before full assembly, review rendered picture-and-sound studies for the opening, one demanding story relationship, each signature technique and a late scene. Record the setup, action, point of view and payoff as separate source intervals. Check direction of movement, eyelines, hand and prop continuity, and cause and effect. For an excerpt from an existing edit, inspect the first and last included frame and the adjacent frames when authorized. Keep privacy exclusions in the production's restricted requirements ledger.
+
+Compare trims from the same take for replayed actions or gestures. Verify a separate high-speed take visually and preserve the intended cadence of location sound across retiming. Keep music, dialogue, location, ambience and effects editable. Compare meaningful events at the same narrative moment across versions. A location event that drops below its preceding graphic can need a listening check even when integrated loudness passes.
+
+Before presentation, review chapters sampled throughout each rendered edition. Check the opening promise, the payoff, changes in energy, geographic orientation, title holds, and whether photographs and live motion each serve the scene. Evaluate portrait framing and timing in the portrait render. Record exact approved study and export revisions, source clocks, checked times, and who watched or listened. Keep creative notes distinct from decoder measurements and model-inferred observations.
+
 ## What the reviewer can actually perceive
 
 State this at the top of every review, because it limits every judgement below it.

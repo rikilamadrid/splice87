@@ -50,13 +50,13 @@
 <body>
 <main>
   <header>
-    <span class="label">SPLICE87 · Identity · Reel 01</span>
+    <span class="label">Cold Splice · SPLICE87 identity</span>
     <button id="theme" type="button">Toggle light / dark</button>
   </header>
 
   <section>
     <h2>Wordmark</h2>
-    <div class="tile"><img class="show-light" src="wordmark.svg" alt="SPLICE87 wordmark" width="597"><img class="show-dark" src="wordmark-dark.svg" alt="SPLICE87 wordmark" width="597">
+    <div class="tile"><img class="show-light" src="wordmark.svg" alt="SPLICE87 wordmark" width="428"><img class="show-dark" src="wordmark-dark.svg" alt="SPLICE87 wordmark" width="428">
       <p class="tag">Cut from a different frame.</p></div>
   </section>
 
@@ -88,10 +88,10 @@
   <section class="type">
     <h2>Type</h2>
     <div class="grid" style="grid-template-columns:1fr">
-      <div class="tile"><p class="t-display">SPLICE87</p><p class="label">Display · Barlow Condensed Bold 700 · caps · +0.035em</p></div>
-      <div class="tile"><p class="t-head">Cut from a different frame.</p><p class="label">Headline · Barlow Condensed SemiBold 600</p></div>
-      <div class="tile"><p>An autonomous creative studio, as an open-source Agent Skill: film, editing, art direction, graphic design, motion, photography, maps, music and sound.</p><p class="label">Text · Barlow Regular 400</p></div>
-      <div class="tile"><p class="t-mono">TC 01:00:00:00 · KN S87 0087+00 · REEL 01</p><p class="label">Timecode and labels · IBM Plex Mono 400 / 500</p></div>
+      <div class="tile"><p class="t-display">SPLICE87</p><p class="label">Display · Helvetica Neue Bold 700 · −0.025em</p></div>
+      <div class="tile"><p class="t-head">Cut from a different frame.</p><p class="label">Headline · Helvetica Neue Semibold 600</p></div>
+      <div class="tile"><p>An autonomous creative studio, as an open-source Agent Skill: film, editing, art direction, graphic design, motion, photography, maps, music and sound.</p><p class="label">Text · Helvetica Neue Regular 400</p></div>
+      <div class="tile"><p class="t-mono">TC 01:00:00:00 · KN S87 0087+00 · REEL 01</p><p class="label">Timecode and labels · Menlo 400 / 500</p></div>
     </div>
   </section>
 
@@ -105,22 +105,15 @@
     </div>
   </section>
 
-  <section>
-    <h2>Studies (not in use)</h2>
-    <div class="grid">
-      <div class="tile light"><img src="studies/edge-code.svg" alt="Study B, edge code" width="480"><p class="label">B · Edge code</p></div>
-      <div class="tile light"><img src="studies/mag-label.svg" alt="Study C, magnetic media label" width="480"><p class="label">C · Mag-media label</p></div>
-    </div>
-  </section>
 </main>
 <script>
   var colors = [
-    ["Darkroom", "--s87-darkroom", "#15130F"], ["Film base", "--s87-film-base", "#24211C"],
-    ["Archive paper", "--s87-archive-paper", "#F1ECE1"], ["Paper shade", "--s87-paper-shade", "#E4DDCF"],
-    ["Safelight", "--s87-safelight", "#BD3D27"], ["Safelight lit", "--s87-safelight-lit", "#E0654A"],
-    ["Graphite", "--s87-graphite", "#6E695F"], ["Edge print", "--s87-edge-print", "#8F897D"],
-    ["Cyan leader", "--s87-cyan-leader", "#2F6A6C"], ["Cyan leader lit", "--s87-cyan-leader-lit", "#4B8A8C"],
-    ["Splice tape", "--s87-splice-tape", "#D9A441"]
+    ["Darkroom", "--s87-darkroom", "#171614"], ["Film base", "--s87-film-base", "#30261F"],
+    ["Archive paper", "--s87-archive-paper", "#F2E8D9"], ["Paper shade", "--s87-paper-shade", "#EDE3D7"],
+    ["Safelight", "--s87-safelight", "#94482F"], ["Safelight lit", "--s87-safelight-lit", "#D78E67"],
+    ["Graphite", "--s87-graphite", "#66584C"], ["Edge print", "--s87-edge-print", "#B9A99A"],
+    ["Secondary ink", "--s87-cyan-leader", "#6D5140"], ["Secondary copper", "--s87-cyan-leader-lit", "#C4A68F"],
+    ["Splice tape", "--s87-splice-tape", "#D2A46E"]
   ];
   var pal = document.getElementById("palette");
   colors.forEach(function (c) {

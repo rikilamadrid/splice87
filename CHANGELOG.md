@@ -8,6 +8,17 @@ All notable changes to SPLICE87 (formerly Film Editor), by Lamadrid Labs. The fo
 
 ## Unreleased
 
+## 1.26.1 — 2026-12-08
+
+### Changed
+
+- Adopt the Cold Splice identity across the README, brand guide, studio catalogue and portable creative checkpoint boards.
+- Review picture-and-sound studies before full assembly and sample chapters in each rendered edition before picture lock.
+
+### Fixed
+
+- Premiere final readback keeps strict digest verification for sources that declare a digest. In noncanonical plans, path-only inputs can be verified against their exact online path in the same build.
+
 ## 1.26.0 — 2026-12-08
 
 ### Added

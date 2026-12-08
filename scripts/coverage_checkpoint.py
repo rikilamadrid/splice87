@@ -125,14 +125,23 @@ def write_board(root, output, proof, entries, reports):
             details = f"{start:g}–{end:g} s · {escape(entry['source_basis'])}"
             details += player(media_path(root, entry["media"]), report["window"])
         cards.append(f"<li><h3>{label}</h3>{details}</li>")
+    brand = Path(__file__).resolve().parents[1] / "docs" / "branding"
+    tokens = (brand / "tokens.css").read_text(encoding="utf-8")
+    inline_tokens = "\n".join(line for line in tokens.splitlines() if not line.startswith("@font-face"))
+    mark = (brand / "symbol.svg").read_text(encoding="utf-8")
     document = (
         '<!doctype html><html lang="en"><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
         '<title>Creative checkpoint · SPLICE87</title>'
-        '<style>body{margin:0 auto;padding:2rem 1rem;max-width:60rem;font:1rem/1.5 system-ui;'
-        'color:#15130f;background:#f1ece1}h1,h2,h3{line-height:1.15}video{display:block;width:100%;'
-        'max-height:65vh;background:#15130f;margin:.75rem 0}li{padding-bottom:1rem}</style>'
-        '<main><p>SPLICE87</p><h1>Creative checkpoint</h1>'
+        '<style>' + inline_tokens +
+        'body{margin:0 auto;padding:2rem 1rem;max-width:60rem;font:1rem/1.5 var(--s87-font-text);'
+        'color:var(--s87-text);background:var(--s87-bg)}h1,h2,h3{line-height:1.15}'
+        'header{display:flex;align-items:center;gap:.75rem;font:1rem var(--s87-font-mono)}'
+        'header svg{width:3rem;height:3rem}a{color:var(--s87-accent-text)}'
+        'video{display:block;width:100%;max-height:65vh;background:var(--s87-darkroom);'
+        'margin:.75rem 0}li{padding-bottom:1rem}</style>'
+        '<main><header><span aria-hidden="true">' + mark + '</span>SPLICE87</header>'
+        '<h1>Creative checkpoint</h1>'
         '<p>Review story, picture, titles and sound in the proof. Source windows and retrieval blockers follow.</p>'
         + player(proof)
         + '<h2>Footage evidence</h2><ul>' + "".join(cards) + '</ul></main></html>\n'

@@ -1,4 +1,4 @@
-/* SPLICE87 design tokens. Shared by the brand showcase and the future SPLICE87 Studio catalogue. */
+/* SPLICE87 design tokens. Shared by the brand showcase and SPLICE87 Studio. */
 @font-face { font-family: "Barlow Condensed"; font-weight: 700; src: url("fonts/barlow/BarlowCondensed-Bold.ttf") format("truetype"); font-display: swap; }
 @font-face { font-family: "Barlow Condensed"; font-weight: 600; src: url("fonts/barlow/BarlowCondensed-SemiBold.ttf") format("truetype"); font-display: swap; }
 @font-face { font-family: "Barlow"; font-weight: 400; src: url("fonts/barlow/Barlow-Regular.ttf") format("truetype"); font-display: swap; }
@@ -7,23 +7,23 @@
 
 :root {
   /* palette */
-  --s87-darkroom: #15130F;
-  --s87-film-base: #24211C;
-  --s87-archive-paper: #F1ECE1;
-  --s87-paper-shade: #E4DDCF;
-  --s87-safelight: #BD3D27;
-  --s87-safelight-lit: #E0654A;
-  --s87-graphite: #6E695F;
-  --s87-edge-print: #8F897D;
-  --s87-cyan-leader: #2F6A6C;
-  --s87-cyan-leader-lit: #4B8A8C;
-  --s87-splice-tape: #D9A441;
+  --s87-darkroom: #171614;
+  --s87-film-base: #30261F;
+  --s87-archive-paper: #F2E8D9;
+  --s87-paper-shade: #EDE3D7;
+  --s87-safelight: #94482F;
+  --s87-safelight-lit: #D78E67;
+  --s87-graphite: #66584C;
+  --s87-edge-print: #B9A99A;
+  --s87-cyan-leader: #6D5140;
+  --s87-cyan-leader-lit: #C4A68F;
+  --s87-splice-tape: #D2A46E;
 
   /* type */
-  --s87-font-display: "Barlow Condensed", "Arial Narrow", sans-serif;
-  --s87-font-text: "Barlow", "Helvetica Neue", Arial, sans-serif;
-  --s87-font-mono: "IBM Plex Mono", ui-monospace, Menlo, monospace;
-  --s87-track-display: 0.035em;
+  --s87-font-display: "Helvetica Neue", "Barlow Condensed", "Arial Narrow", sans-serif;
+  --s87-font-text: "Helvetica Neue", "Barlow", Arial, sans-serif;
+  --s87-font-mono: Menlo, "IBM Plex Mono", ui-monospace, monospace;
+  --s87-track-display: -0.025em;
   --s87-track-label: 0.08em;
   --s87-radius: 3px;
   --s87-space: 8px;
