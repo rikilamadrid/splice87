@@ -349,9 +349,9 @@ Commands:
   model (a poor match then proves nothing), or a title, overlay or transition covers every picture of it. Camera-sound clips must correlate with the
   source audio envelope within the stated tolerance (default one timeline frame; `source_conform.py verify
   --audio-tolerance-ms`, 1 ms resolution); windows that are too quiet or mixed with music or SFX are `unverified`.
-  A `failed` boundary or an audio offset beyond tolerance fails the build: exit 1, status `failed`, `render.ok` false
+  A `failed` boundary or an audio offset beyond tolerance fails the build: exit 1, outcome `failed` (status `implemented`; the render receipt is restamped `implemented`), `render.ok` false
   (so `intent.py` no longer reads the render as successful) and `--master` is not run. Unverified boundaries do not fail
-  the build, but `render.conform_check` lists them (`unverified_count`, per-clip statuses) and the status is
+  the build, but `render.conform_check` lists them (`unverified_count`, per-clip statuses) and the outcome and status are
   `synthetic-tested` instead of `render-validated` until nothing is unverified; `intent.py`'s receipt note names the
   unverified count instead of calling such a render successful. Measured on generated media through the
   real MLT 7.43 render: the raw route's last picture of a VFR clip was the next shot's first picture; the conformed route

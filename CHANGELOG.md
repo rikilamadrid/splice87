@@ -46,6 +46,7 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 ### Compatibility
 
 - `plan --json` and `backend_plan.plan()` name the status word `status` (per element and for the primary). The old `validation` key is kept as a deprecated alias for one release and then removed; manifests keep `validation` on disk.
+- Independent build records: `status` now carries the status vocabulary word (capped by the backend manifest), and the source-conform outcome labels (`failed`, `synthetic-tested`, `render-validated`) live in `outcome`. A failed conform readback records outcome `failed`, status `implemented`.
 
 ## 1.24.0 — 2026-12-07
 

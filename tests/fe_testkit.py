@@ -53,6 +53,8 @@ def authorise_ambient(home):
     if not env.get("pid"):
         return None
     register = os.path.join(str(home), "environments.json")
+    import splice_home
+    splice_home.refuse_real_state(register)      # a test never rewrites the real authorisation register
     with open(register, "w") as f:
         json.dump({"environments": [{"harness": env["harness"], "config_dir": str(env["config_dir"]),
                                      "account": env["account"], "label": "unit tests", "basis": "scratch test"}]}, f)
