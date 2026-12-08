@@ -183,8 +183,22 @@ func export(_ args: [String]) {
     let name = option(args, "--name") ?? r.originalFilename
     let fm = FileManager.default
     let dir = URL(fileURLWithPath: outDir)
-    do { try fm.createDirectory(at: dir, withIntermediateDirectories: true) } catch {
-        fail("error: cannot create \(outDir): \(error.localizedDescription)", 1)
+    let expectedDevice = option(args, "--out-device")
+    let expectedInode = option(args, "--out-inode")
+    func verifyDirectory() {
+        var current = stat()
+        guard lstat(dir.path, &current) == 0,
+              (current.st_mode & S_IFMT) == S_IFDIR,
+              expectedDevice == String(current.st_dev), expectedInode == String(current.st_ino) else {
+            fail("error: the export directory disappeared or changed; reconnect the working volume", 1)
+        }
+    }
+    if expectedDevice != nil || expectedInode != nil {
+        verifyDirectory()
+    } else {
+        do { try fm.createDirectory(at: dir, withIntermediateDirectories: true) } catch {
+            fail("error: cannot create \(outDir): \(error.localizedDescription)", 1)
+        }
     }
     let final = dir.appendingPathComponent(name)
     var st = stat()
@@ -205,6 +219,7 @@ func export(_ args: [String]) {
         sem.wait()
     }
     if let e = done.error { _ = try? fm.removeItem(at: tmp); fail("error: \(e.localizedDescription)", 1) }
+    if expectedDevice != nil { verifyDirectory() }
     let got = ((try? fm.attributesOfItem(atPath: tmp.path))?[.size] as? NSNumber)?.int64Value ?? -1
     if got != want { _ = try? fm.removeItem(at: tmp); fail("error: wrote \(got) bytes, expected \(want)", 1) }
     if chmod(tmp.path, 0o444) != 0 {

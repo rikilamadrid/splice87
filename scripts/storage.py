@@ -206,7 +206,7 @@ def gate(target, job, need_gb=0.0, override=False, policy=None, internal=None, q
     elif not internal_target and need_gb and after < pol["external_min_free_gb"]:
         why = (f"{job} needs {need_gb:.1f} GB on {p} and would leave {after:.1f} GB, below the external minimum "
                f"({pol['external_min_free_gb']} GB)")
-    res = {"job": job, "target": str(p), "internal": internal_target, "tier": tier, "free_gb": round(d["free_gb"], 1),
+    res = {"job": job, "target": str(p), "device": d["device"], "internal": internal_target, "tier": tier, "free_gb": round(d["free_gb"], 1),
            "need_gb": need_gb or 0, "refused": bool(why), "why": why, "override": bool(why and override)}
     if why and not override:
         raise StorageRefused(f"storage: REFUSED — {why}. Recover space (`storage.py relocate-plan`, `plan`, "

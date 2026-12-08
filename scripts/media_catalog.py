@@ -487,7 +487,7 @@ def fetch(con, a):
         log_run(con, "fetch", dict(done=0, adopted=adopted, errors=0, dest=str(dest)))
         return 0
     try:
-        S.gate(dest, "import", total / S.GB, override=a.storage_override)
+        gate = S.gate(dest, "import", total / S.GB, override=a.storage_override)
     except S.StorageRefused as e:
         log(str(e))
         return 2
@@ -498,10 +498,29 @@ def fetch(con, a):
     if not auth["access"]:
         log("STOPPED: " + PL.auth_message(auth))
         return 3
-    dest.mkdir(parents=True, exist_ok=True)
+    try:
+        # Recheck the registered root after Photos authorization, before creating anything.
+        S.gate(dest, "import", total / S.GB, override=a.storage_override, quiet=True)
+        dest.mkdir(parents=True, exist_ok=True)
+        destination = dest.stat()
+        if destination.st_dev != gate["device"]:
+            raise S.StorageRefused("the import destination changed volumes during setup")
+    except (OSError, S.StorageRefused) as e:
+        log(f"STOPPED: {e}. Reconnect the working volume and rerun fetch.")
+        return 2
     library = PL.library_path()
     started, done_bytes, stats, code = time.time(), 0, dict(done=0, errors=0, adopted_by_hash=0, conflicts=0), 0
+
+    def destination_current():
+        try:
+            return os.path.samestat(destination, dest.stat())
+        except OSError:
+            return False
+
     for n, x in enumerate(plan, 1):
+        if not destination_current():
+            code = 2
+            break
         # Photos keeps a downloaded iCloud original in its library too: both volumes must stay above the floor
         free = min(free_bytes(dest), free_bytes(library if library.exists() else Path.home()))
         if free - x["size"] < floor:
@@ -510,7 +529,10 @@ def fetch(con, a):
             code = 4
             break
         if x["check"]:
-            state = adopt_by_hash(con, exe, x, dest / x["name"], a.timeout, stats)
+            state = adopt_by_hash(con, exe, x, dest / x["name"], a.timeout, stats, destination_current)
+            if state == "storage-changed":
+                code = 2
+                break
             if state == "no-access":
                 code = 3
                 break
@@ -518,7 +540,11 @@ def fetch(con, a):
             done_bytes += x["size"]
             log(f"[{n}/{len(plan)}] {state:7} {gb(done_bytes)} of {gb(total)}  ETA {eta(done_bytes, total, started)}")
             continue
-        res = PL.export_original(exe, x["photos_id"], x["size"], dest, x["name"], a.timeout)
+        res = PL.export_original(exe, x["photos_id"], x["size"], dest, x["name"], a.timeout,
+                                 directory_stat=destination)
+        if not destination_current():
+            code = 2
+            break
         if res[0] == "no-access":
             log(f"STOPPED: Photos access was lost: {res[1]}")
             code = 3
@@ -539,14 +565,18 @@ def fetch(con, a):
         con.commit()
         done_bytes += x["size"]
         log(f"[{n}/{len(plan)}] {state:7} {gb(done_bytes)} of {gb(total)}  ETA {eta(done_bytes, total, started)}")
+    if code == 2:
+        log("STOPPED: the import destination disappeared or changed. Reconnect the working volume and rerun fetch.")
     log_run(con, "fetch", dict(stats, adopted=adopted, dest=str(dest), stopped=code or None))
-    print(json.dumps(dict(stats, adopted=adopted, stopped={3: "no-access", 4: "floor"}.get(code))))
+    print(json.dumps(dict(stats, adopted=adopted, stopped={2: "storage-changed", 3: "no-access", 4: "floor"}.get(code))))
     return code or (1 if stats["errors"] or stats["conflicts"] or conflicts else 0)
 
 
-def adopt_by_hash(con, exe, x, target, timeout, stats):
+def adopt_by_hash(con, exe, x, target, timeout, stats, destination_current):
     """An existing same-size file is adopted only when its SHA-256 equals a fresh stream of the original."""
     res = PL.hash_original(exe, x["photos_id"], x["size"], timeout)
+    if not destination_current():
+        return "storage-changed"
     if res[0] == "no-access":
         log(f"STOPPED: Photos access was lost: {res[1]}")
         return "no-access"
@@ -555,7 +585,14 @@ def adopt_by_hash(con, exe, x, target, timeout, stats):
         con.execute("UPDATE assets SET fetch_state='error', fetch_error=? WHERE id=?",
                     (f"{res[0]}: could not verify the existing {target.name}: {res[1]}"[:400], x["id"]))
         return "error"
-    have = PL.sha256_file(target)
+    try:
+        have = PL.sha256_file(target)
+    except OSError:
+        if not destination_current():
+            return "storage-changed"
+        raise
+    if not destination_current():
+        return "storage-changed"
     if have == res[1]:
         os.chmod(target, 0o444)
         stats["adopted_by_hash"] += 1

@@ -12,6 +12,8 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 
 - Documentary checkpoints check selected footage windows and record blockers across four discovery channels. The same command can assemble a private, versioned HTML board with the proof and playable source excerpts.
 - A reusable illustrated visit stamp ships with a fictional template and a macOS alpha PNG renderer.
+- Map and footage hand-offs bind to a verified marker and can return to it after holding the footage. The transition selector requires matching verified place names.
+- The guided studio hand-off checks structured brief requirements against the current plan and binds approvals to the checked inputs.
 - Document primary-source licence evidence for optional Adobe apps, Apple system frameworks, OpenStreetMap, llama.cpp and the named upstream Whisper and Silero ggml defaults. Local files of unknown origin and user-selected prerequisites still need individual provenance.
 - Trace which Benchmark 001 measurements support the hybrid backend decision and record the limits of historical call estimates and export-job observations.
 
@@ -23,6 +25,7 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 ### Fixed
 
 - Source conform readback treats neutral transform values as absent: scale 1 (or 100 %), offset, position, rotation and crop 0, opacity 100 %, however written (a number, a percentage string, a list or an x/y mapping). A clip with only neutral values is verified instead of being downgraded to `unverified` for "declaring" a transform. A zero scale or opacity is a real change and still counts, and `offset` and `rotation` are now recognised as transform keys.
+- Catalogue-managed Photos fetches stop when the destination directory changes or disappears. The same batch can resume after the working volume is restored.
 
 ## 1.25.0 — 2026-12-08
 

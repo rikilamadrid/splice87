@@ -328,13 +328,15 @@ def hash_original(exe, photos_id, size, timeout=0, run=None):
     return ("error", msg or f"exit {r.returncode}")
 
 
-def export_original(exe, photos_id, size, out_dir, name, timeout=0, run=None):
+def export_original(exe, photos_id, size, out_dir, name, timeout=0, run=None, *, directory_stat=None):
     """Export ONE original resource through photos_kit (network allowed: iCloud-only originals are downloaded).
     The helper writes a temporary name, checks the size, makes the file read-only and publishes it exclusively
-    (link(2)): an existing name is never replaced or accepted (an 'error'); verify such a file with hash_original.
+    by rename: an existing name is never replaced or accepted (an 'error'); verify it with hash_original.
     Returns ('ok', path, bytes) | ('error', reason) | ('not-found', reason) | ('no-access', reason)."""
     out_dir = refuse_photos_library(out_dir)
     cmd = [exe, "export", "--id", photos_id, "--size", str(int(size)), "--out", str(out_dir), "--name", name]
+    if directory_stat is not None:
+        cmd += ["--out-device", str(directory_stat.st_dev), "--out-inode", str(directory_stat.st_ino)]
     if timeout:
         cmd += ["--timeout", str(int(timeout))]
     try:

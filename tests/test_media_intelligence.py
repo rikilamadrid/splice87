@@ -798,6 +798,38 @@ def photos_fetch_guards_storage_access_and_photos_library():
 
 
 @case
+def photos_fetch_stops_after_destination_replacement_and_resumes():
+    reset_photos()
+    with tempfile.TemporaryDirectory() as t:
+        root = Path(t).resolve()
+        cat = root / "c.sqlite"
+        dest, detached = root / "media", root / "detached"
+        ok("media_catalog.py", "discover", cat, "--source", "photos")
+        catalogue = load("media_catalog")
+
+        def detach(exe, photos_id, size, out_dir, name, timeout, *, directory_stat=None):
+            assert os.path.samestat(directory_stat, dest.stat())
+            dest.rename(detached)
+            dest.mkdir()
+            return ("error", "drive disappeared")
+
+        with mock.patch.object(catalogue.PL, "export_original", side_effect=detach) as export, \
+                mock.patch.object(sys, "path", [str(SCRIPTS), *sys.path]):
+            rc = catalogue.main(["fetch", str(cat), "--dest", str(dest), "--floor-gb", "0"])
+        assert rc == 2 and export.call_count == 1
+        assert not list(dest.iterdir())
+        assert q(cat, "SELECT count(*) FROM assets WHERE fetch_state='done'")[0][0] == 0
+
+        dest.rmdir()
+        detached.rename(dest)
+        rc, out = run("media_catalog.py", "fetch", cat, "--dest", dest, "--floor-gb", "0")
+        assert rc == 0 and last_json(out)["done"] == 4, out
+        for call in kit_calls("export"):
+            assert call[call.index("--out-device") + 1] == str(dest.stat().st_dev)
+            assert call[call.index("--out-inode") + 1] == str(dest.stat().st_ino)
+
+
+@case
 def photos_lib_export_contract_and_shared_module():
     pl, pv, pi = load("photos_lib"), load("photos_verify"), load("photos_import")
     reset_photos(export_exit={"BBBB2222/L0/001": 1})
