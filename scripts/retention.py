@@ -118,7 +118,7 @@ def native_edition(root, master, digest, version, film):
     return ratio, {"project": project_rel, "sequence_id": info["sequence_id"], "name": info["name"]}
 
 
-def validate(root, film, version, master, by, now=None):
+def validate(root, film, version, master, by, now=None, *, auto_hold=True):
     root = Path(root).resolve()
     master = Path(master)
     if not master.is_file() or master.is_symlink() or master.stat().st_size == 0:
@@ -152,7 +152,7 @@ def validate(root, film, version, master, by, now=None):
             os.fsync(f.fileno())
         os.replace(tmp, p)
     rec = dict(rec, auto=None)
-    if (doc.get("retention") or {}).get("auto") == "hold":       # automatic: validation supersedes older versions
+    if auto_hold and (doc.get("retention") or {}).get("auto") == "hold":
         rec["auto"] = hold_superseded(root, film, now)
     return rec
 

@@ -118,6 +118,48 @@ class NativeRoute(Base):
         label, note, subject = H.ev_build(ctx)
         self.assertIsNone(label)
         self.assertIn("not handled by the hand-off", note)
+
+    def test_native_brief_check_uses_explicit_offline_plan_and_stales_on_inventory_edit(self):
+        self.brief({"complete": True, "mode": "expert", "authentic_audio": "required"})
+        write(self.root / "editing" / "paper-edit.md", "# Paper edit\n\nSynthetic edit")
+        self.assertIn("editing/plan.json is needed", H.act_plan(self.ctx()).message)
+        write(self.root / "editing" / "plan.json", json.dumps({
+            "video": [{"src": "shot.mp4", "kind": "clip"}], "audio": [{"src": "shot.mp4", "role": "sync"}]}))
+        inventory = self.root / "editing" / "source-inventory.json"
+        write(inventory, json.dumps({"sources": [{"src": "shot.mp4", "kind": "video", "has_audio": True}]}))
+        self.assertEqual(H.act_plan(self.ctx()).kind, "done")
+        self.assertIn("brief check passed", H.ev_plan(self.ctx())[0])
+        before = H.fingerprint(self.ctx(), "paper-edit")
+        self.assertIsNotNone(before)
+        write(inventory, json.dumps({"sources": [{"src": "shot.mp4", "kind": "video", "has_audio": False}]}))
+        self.assertIsNone(H.fingerprint(self.ctx(), "paper-edit"))
+        self.assertIn("no source carries usable sound", H.act_plan(self.ctx()).message)
+        self.assertIsNone(H.ev_plan(self.ctx())[0])
+
+    def test_legacy_and_empty_onboarding_briefs_need_no_machine_plan(self):
+        write(self.root / "editing" / "paper-edit.md", "# Paper edit\n\nSynthetic edit")
+        for fields in ({}, {"experiences": {"include": [], "exclude": []}, "protagonists": []}):
+            self.brief(dict(fields, complete=True, mode="autopilot"))
+            self.assertEqual(H.act_plan(self.ctx()).kind, "done")
+            self.assertEqual(H.ev_plan(self.ctx())[0], "editing/paper-edit.md")
+
+    def test_brief_failure_is_independent_of_approval_mode(self):
+        write(self.root / "editing" / "paper-edit.md", "# Paper edit\n\nSynthetic edit")
+        write(self.root / "editing" / "plan.json", '{"video": [{"experience": "excluded"}]}')
+        for mode in ("autopilot", "director", "expert"):
+            self.brief({"complete": True, "mode": mode, "experiences": {"exclude": ["excluded"]}})
+            act = H.act_plan(self.ctx())
+            self.assertEqual(act.kind, "agent", mode)
+            self.assertIn("experience 'excluded' was excluded", act.message)
+
+    def test_legacy_director_answers_are_checkable_without_rewriting_the_brief(self):
+        write(self.root / "editing" / "paper-edit.md", "# Paper edit\n\nSynthetic edit")
+        write(self.root / "editing" / "plan.json", '{"video": [{"experience": "excluded"}]}')
+        self.brief({"complete": True, "mode": "director",
+                    "answers": {"exclusions": {"value": "Excluded", "source": "user"}}})
+        before = (self.root / "editing" / "brief.json").read_bytes()
+        self.assertIn("experience 'excluded' was excluded", H.act_plan(self.ctx()).message)
+        self.assertEqual((self.root / "editing" / "brief.json").read_bytes(), before)
         row = self.row("build")
         self.assertFalse(row["done"])
         self.assertTrue(all(not r["done"] for r in self.snap()["phases"][4:]))
@@ -303,15 +345,19 @@ class ModeDowngrade(Base):
         H.update_state(self.root, lambda d: d.update(strictest_mode="director"))
         self.brief({"complete": True, "mode": "autopilot", "answers": {}})
         self.assertEqual(native_retention.resolve_mode(self.root, "auto"), "apply")           # the raw brief says apply
-        recorded = []
-        real = H.retention_checkpoint
+        recorded, validations = [], []
         import retention
         orig_cp, orig_val = retention.checkpoint, retention.validate
-        retention.validate = lambda *a, **k: None
+        retention.validate = lambda *a, **k: validations.append(k["auto_hold"])
         retention.checkpoint = lambda root, apply, limit=100: recorded.append(apply) or {"candidates": 0, "held": 0}
         self.addCleanup(lambda: (setattr(retention, "checkpoint", orig_cp), setattr(retention, "validate", orig_val)))
         rec = H.retention_checkpoint(self.ctx(), {"n": 1}, self.root / "m.mp4")
         self.assertEqual((rec["mode"], recorded), ("report", [False]))
+        H.update_state(self.root, lambda d: d.update(strictest_mode="autopilot", backend="kdenlive-mlt"))
+        rec = H.retention_checkpoint(self.ctx(), {"n": 2}, self.root / "m.mp4")
+        self.assertEqual((rec["requested_mode"], rec["mode"], recorded), ("apply", "report", [False, False]))
+        self.assertIn("requires verified project dependencies", rec["blockers"][0])
+        self.assertEqual(validations, [False, False])
 
 
 class ArchiveCheck(Base):

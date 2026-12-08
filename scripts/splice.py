@@ -721,17 +721,35 @@ def split_semis(v):
 NOTHING = {"nothing", "none", "no", "nothing excluded"}
 
 
-def derive(doc):
-    """brief_check.py inputs, from the director's own answers only (never from defaults)."""
+def brief_tags(doc):
+    """Derive checkable editorial tags from recorded answers, preserving matching participant confirmations."""
     raw = answer_value(doc, "people") or ""
     people = [p.strip() for p in re.split(r"[;\n]" if re.search(r"[;\n]", raw) else ",", raw) if p.strip()]
     events = split_list(answer_value(doc, "events"))
     excl = [e for e in split_semis(answer_value(doc, "exclusions")) if e.casefold() not in NOTHING]
-    doc["protagonists"] = [{"name": re.split(r"\s*[,(:]\s*|\s+-\s+", p)[0], "required": True, "confirmed_by": "",
-                            "reference": ""} for p in people if p]
+    old_people = doc.get("protagonists")
+    previous = {}
+    if isinstance(old_people, list):
+        previous = {p["name"]: p for p in old_people if isinstance(p, dict) and isinstance(p.get("name"), str)}
+    names = [re.split(r"\s*[,(:]\s*|\s+-\s+", p)[0] for p in people]
+    protagonists = [dict({"name": name, "required": True, "confirmed_by": "", "reference": ""},
+                         **previous.get(name, {})) for name in names]
+    experiences = {"include": [{"id": slug(e), "label": e} for e in events], "exclude": [slug(e) for e in excl]}
+    return protagonists, experiences, excl
+
+
+def structured_brief(doc):
+    """A read-only check view for older briefs whose answers precede the derived fields."""
+    if "protagonists" in doc and "experiences" in doc:
+        return doc
+    people, experiences, _ = brief_tags(doc)
+    return {"protagonists": people, "experiences": experiences, **doc}
+
+
+def derive(doc):
+    """brief_check.py inputs, from the director's own answers only (never from defaults)."""
+    doc["protagonists"], doc["experiences"], excl = brief_tags(doc)
     doc["exclusions"] = [{"id": slug(e), "label": e} for e in excl]
-    doc["experiences"] = {"include": [{"id": slug(e), "label": e} for e in events],
-                          "exclude": [x["id"] for x in doc["exclusions"]]}
     doc["gates"] = gates(doc["mode"])
     doc["film_type"] = {"value": film_type(answer_value(doc, "what") or ""), "source": "inferred from 'what'"}
     doc["complete"] = next_question(doc) is None
@@ -867,6 +885,8 @@ def cmd_answer(a, skip=False):
             rec["proposals"] = propose_styles(doc)
         if a.key == "mode":
             doc["mode"] = rec["value"]
+        if a.key == "people" and (not old or (old["value"], old["source"]) != (rec["value"], rec["source"])):
+            doc.pop("protagonists", None)
         doc["answers"][a.key] = out["rec"] = rec
     doc = update_brief(root, change)
     rec = out["rec"]
@@ -1329,8 +1349,7 @@ def cmd_status(a):
               f"validated version and one rollback per format (dry run: {ret['command']}; applied with the director's "
               "approval or at a validated checkpoint in autopilot)")
     elif ret.get("blockers") and ret.get("files_last") and all("no Premiere project" in b for b in ret["blockers"]):
-        print("retention: the Premiere-reference check does not apply to an independent-route production; "
-              "the file retention checkpoint below is its record")
+        print("retention: the storage engine requires verified project references; see the file checkpoint below")
     elif ret.get("blockers"):
         print("retention: kept everything (" + "; ".join(ret["blockers"][:2]) + ")")
     elif ret.get("available"):

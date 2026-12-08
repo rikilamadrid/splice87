@@ -259,7 +259,7 @@ class Lifecycle(unittest.TestCase):
         # 1. idea -> brief: the interview, one answer at a time, in plain words
         self.sx(s1, "start", "--mode", "director", "a short film of the summer trip for the family")
         for key, value in (("sources", "yes"), ("story", "we wander the harbour and the market and end up happy"),
-                           ("people", "Ana, my sister"), ("events", "the harbour at dawn"), ("exclusions", "nothing"),
+                           ("people", "Ana (my sister)"), ("events", "the harbour at dawn"), ("exclusions", "nothing"),
                            ("direction", "propose it"), ("platforms", "YouTube")):
             self.sx(s1, "answer", key, "--", value)
         brief = json.loads((self.proj / "editing" / "brief.json").read_text())
@@ -319,6 +319,21 @@ class Lifecycle(unittest.TestCase):
         self.sx(s2, "approve", "direction", "--by", "Test Director", "--basis", "synthetic: I like this look",
                 "--confirm", fp)
         self.assertEqual(catalogue.stat().st_mtime_ns, catalogue_mtime, "discovery was repeated")
+
+        brief_path = self.proj / "editing" / "brief.json"
+        brief = json.loads(brief_path.read_text())
+        brief["chapters"] = [{"id": "opening", "required": True}]
+        brief["protagonists"][0].update(confirmed_by="Test Director", reference="synthetic fixture")
+        brief_path.write_text(json.dumps(brief))
+        refused = self.js(s2, "run")
+        self.assertEqual(refused["stopped"], "agent")
+        self.assertIn("required chapter 'opening'", refused["message"])
+        self.assertNotIn("handoff-build", self.ledger())
+        self.assertIn("brief check failed", self.js(s2, "resume")["next"])
+        production_path = self.proj / "editing" / "production.json"
+        production = json.loads(production_path.read_text())
+        production["clips"][0].update(chapter="opening", people=["Ana"], experience="the-harbour-at-dawn")
+        production_path.write_text(json.dumps(production))
 
         # 6. plan, then build; a session is killed in the middle of the render
         mark = self.tmp / "melt.started"
@@ -417,8 +432,8 @@ class Lifecycle(unittest.TestCase):
         self.assertEqual((last["trigger"], last["version"], last["mode"]), ("export-qa", 2, "report"))
         status = self.sx(s3, "status")
         self.assertIn("file retention (last checkpoint: export-qa v2", status)
-        self.assertIn("kept everything: no Premiere project found", status)   # the #67 guard holds files it cannot trace
-        self.assertIn("retention: the Premiere-reference check does not apply", status)
+        self.assertIn("kept everything: independent retention requires verified project dependencies", status)
+        self.assertIn("retention: the storage engine requires verified project references", status)
         self.assertNotIn("choose a look", status)
         self.assertIn("delivery", self.one_next(status))
         self.assert_no_done_phase_without_evidence()

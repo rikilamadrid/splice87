@@ -42,6 +42,49 @@ GRAPHIC_ROLES = {"title", "caption", "lower-third", "lower_third", "graphic", "o
 AMBIENT_ROLES = {"ambient", "native", "sync", "nat", "atmos", "room-tone", "wildtrack"}
 DESIGN_ROLES = ("sfx", "design", "foley", "riser", "whoosh", "impact", "hit", "stinger")
 MAP_ROLES = {"map", "route"}
+CHECK_FIELDS = ("chapters", "protagonists", "experiences", "media_types", "moving_footage", "geography",
+                "authentic_audio", "variation", "features")
+EDITORIAL_TAGS = frozenset({"chapter", "experience", "people", "place", "techniques", "features", "transition",
+                            "treatment"})
+
+
+def requirements(brief):
+    """The structured requirements. Empty onboarding defaults do not require a separate plan."""
+    fields = {key: brief[key] for key in CHECK_FIELDS if key in brief and brief[key] not in (None, [], {}, False, "")}
+    if fields.get("experiences") == {"include": [], "exclude": []}:
+        del fields["experiences"]
+    return fields
+
+
+def production_plan(production, inventory=None):
+    """Read the default edit the independent hand-off will build, using its resolved timeline times."""
+    import production_model as pm
+    plan = {"video": [], "audio": []}
+    media = {row["id"]: row for row in production.get("media", [])}
+    with_audio = {row.get("src") for row in (inventory or {}).get("sources", []) if row.get("has_audio")}
+    transitions = {row["to"]: row["type"] for row in production.get("transitions", [])}
+    for row in pm.elements(production, "default"):
+        element, section = row["element"], row["section"]
+        item = {tag: element[tag] for tag in EDITORIAL_TAGS if tag in element}
+        start = element.get("start") or 0
+        item.update(t0=start, t1=start + (element.get("duration") or 0))
+        if section == "clips":
+            asset = media[element["media"]]
+            kind = asset["kind"]
+            item.update(src=asset["file"], kind="clip" if kind == "video" else "still")
+            if element.get("role"):
+                item["role"] = element["role"]
+            if row["id"] in transitions:
+                item["transition"] = transitions[row["id"]]
+            plan["audio" if kind == "audio" else "video"].append(item)
+            if asset["file"] in with_audio and pm.clip_sound(element, kind):
+                plan["audio"].append({"src": asset["file"], "role": "sync"})
+        elif section in ("titles", "shapes", "maps"):
+            role = {"titles": "title", "shapes": "graphic", "maps": "map"}[section]
+            plan["video"].append(dict(item, kind="mov", role=element.get("role") or role))
+        elif section in ("sfx", "music"):
+            plan["audio"].append(dict(item, src=media[element["media"]]["file"], role=element.get("role") or section))
+    return plan
 
 
 def f(code, severity, message, **extra):

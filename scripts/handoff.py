@@ -227,7 +227,7 @@ def effective_mode(root, doc, state):
     asked = mode_of(doc)
     strict = state.get("strictest_mode")
     if strict in MODE_RANK and asked in MODE_RANK and MODE_RANK[strict] > MODE_RANK[asked]:
-        digest = brief_digest(doc) if doc else None
+        digest = brief_approval_digest(doc) if doc else None
         if not any(a.get("point") == "brief" and a.get("subject_sha256") == digest for a in load_approvals(root)["approvals"]):
             return strict, asked
     return asked, None
@@ -235,6 +235,13 @@ def effective_mode(root, doc, state):
 
 def brief_digest(doc):
     return sha_text(json.dumps({"answers": doc.get("answers"), "mode": doc.get("mode")}, sort_keys=True))
+
+
+def brief_approval_digest(doc):
+    from brief_check import requirements
+    fields = requirements(sp().structured_brief(doc))
+    digest = brief_digest(doc)
+    return sha_text(digest + json.dumps(fields, sort_keys=True)) if fields else digest
 
 
 def production_path(ctx):
@@ -302,6 +309,54 @@ def production_problems(ctx):
     return list(res["errors"])
 
 
+def brief_check_inputs(ctx):
+    import brief_check
+    requirements = brief_check.requirements(sp().structured_brief(ctx.doc))
+    if not requirements:
+        return requirements, None, None, None
+    plan = production_path(ctx) if ctx.route == "independent" else ctx.root / "editing" / "plan.json"
+    inventory = ctx.root / "editing" / "source-inventory.json"
+    if not inventory.exists() and not inventory.is_symlink():
+        inventory = None
+    if not plan.is_file():
+        raise ValueError(f"{plan.relative_to(ctx.root)} is needed to check the brief")
+    digest = sha_text(json.dumps({"route": ctx.route, "requirements": requirements, "plan": sha_file(plan),
+                                  "inventory": sha_file(inventory) if inventory else None}, sort_keys=True))
+    return requirements, plan, inventory, digest
+
+
+def brief_check_message(report):
+    failures = [row["message"] for row in report.get("findings", []) if row["severity"] == "fail"]
+    return ("brief check failed: " + " | ".join(failures[:3]) +
+            ". See .film-editor/handoff/evidence/brief-check.json, then correct the plan or record the director's updated brief")
+
+
+def check_plan_brief(ctx):
+    import brief_check
+    try:
+        requirements, plan, inventory_path, digest = brief_check_inputs(ctx)
+        if not requirements:
+            return None
+        inventory = None
+        if inventory_path:
+            inventory = jload(inventory_path)
+            if not isinstance(inventory, dict) or not isinstance(inventory.get("sources"), list) or not all(
+                    isinstance(row, dict) and isinstance(row.get("src"), str) for row in inventory["sources"]):
+                raise ValueError("editing/source-inventory.json needs a sources list with a src path for every item")
+        document = jload(plan)
+        if not isinstance(document, dict):
+            raise ValueError(f"{plan.relative_to(ctx.root)} is not a JSON object")
+        if ctx.route == "independent":
+            document = brief_check.production_plan(document, inventory)
+        elif not isinstance(document.get("video"), list) or ("audio" in document and not isinstance(document["audio"], list)):
+            raise ValueError("editing/plan.json needs a video list and an optional audio list")
+        report = brief_check.check(requirements, document, inventory)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+        return f"brief check could not read its inputs: {e}"
+    jsave(evidence_path(ctx.root, "brief-check"), dict(report, input_sha256=digest, at=now()))
+    return None if report["ok"] else brief_check_message(report)
+
+
 def ev_plan(ctx):
     """The paper edit is filled and, on the independent route, the production the backend accepted is still the one
     `act_plan` negotiated (its hash is in the plan evidence): a changed production is a plan to check again."""
@@ -309,16 +364,35 @@ def ev_plan(ctx):
     if not got:
         return None, None, None
     pe = ctx.root / "editing" / "paper-edit.md"
+    paper_sha = sha_file(pe)
+    try:
+        _, _, _, brief_sha = brief_check_inputs(ctx)
+    except (ValueError, OSError) as e:
+        return None, f"brief check could not read its inputs: {e}", None
+    note = None
+    if brief_sha:
+        check = jload(evidence_path(ctx.root, "brief-check"))
+        if not isinstance(check, dict) or check.get("input_sha256") != brief_sha:
+            return None, "the current brief, plan and source inventory need a brief check: splice.py run", None
+        if check.get("ok") is not True:
+            return None, brief_check_message(check), None
+        warnings = sum(row["severity"] == "warn" for row in check["findings"])
+        if warnings or check["skipped"]:
+            note = f"brief check: {warnings} warning(s), {len(check['skipped'])} skipped; see .film-editor/handoff/evidence/brief-check.json"
+        got += "; brief check passed"
     if ctx.route != "independent":
-        return got, None, sha_file(pe)
-    rec = jload(evidence_path(ctx.root, "plan"))
+        return got, note, sha_text(paper_sha + brief_sha) if brief_sha else paper_sha
+    rec = jload(evidence_path(ctx.root, "plan-check")) or jload(evidence_path(ctx.root, "plan"))
     prod = production_path(ctx)
     if not prod.is_file():
         return None, "editing/production.json is missing", None
-    if not rec or rec.get("production_sha256") != sha_file(prod) or rec.get("paper_edit_sha256") != sha_file(pe):
+    if not rec or rec.get("production_sha256") != sha_file(prod) or rec.get("paper_edit_sha256") != paper_sha:
         return None, ("the production or the paper edit changed since the plan was checked: `splice.py run` checks it again"
                       if rec else None), None
-    return rec.get("evidence") or got, None, sha_text(rec["production_sha256"] + rec["paper_edit_sha256"])
+    label = rec.get("evidence") or got
+    if brief_sha and rec.get("evidence"):
+        label += "; brief check passed"
+    return label, note, sha_text(rec["production_sha256"] + paper_sha + (brief_sha or ""))
 
 
 NATIVE_BUILD = ("the native Premiere build is not handled by the hand-off: it needs the Premiere lease and the native build "
@@ -524,7 +598,7 @@ def subject_of(ctx, point):
     root = ctx.root
     v = current_version(ctx)
     if point == "brief":
-        return (brief_digest(ctx.doc), "the brief's answers") if ctx.doc and ctx.doc.get("complete") else (None, "the brief is not complete")
+        return (brief_approval_digest(ctx.doc), "the brief's answers and requirements") if ctx.doc and ctx.doc.get("complete") else (None, "the brief is not complete")
     if point in ("direction", "treatment", "music"):
         cd, art = root / "editing" / "creative-direction.md", root / "editing" / "art-direction.json"
         if not (cd.is_file() and art.is_file()):
@@ -532,6 +606,11 @@ def subject_of(ctx, point):
         return sha_text(sha_file(cd) + sha_file(art)), "editing/creative-direction.md and art-direction.json"
     if point == "paper-edit":
         pe = root / "editing" / "paper-edit.md"
+        if ctx.doc:
+            from brief_check import requirements
+            if requirements(sp().structured_brief(ctx.doc)):
+                _, note, digest = ev_plan(ctx)
+                return digest, "the paper edit and its checked plan" if digest else (note or "the plan is not ready")
         return (sha_file(pe), "editing/paper-edit.md") if pe.is_file() else (None, "there is no paper edit yet")
     if point in ("rough-cut", "fine-cut", "colour-sound"):
         mv, p = master_ok(ctx)
@@ -1141,6 +1220,8 @@ def act_plan(ctx):
     if not sp().filled(root, "editing/paper-edit.md", "paper-edit.md"):
         return Act("agent", "write the paper edit (stage 6, references/workflow.md): editing/paper-edit.md",
                    made=made)
+    if problem := check_plan_brief(ctx):
+        return Act("agent", problem, made=made)
     if ctx.route == "independent":
         cargs = ["check", "--production", prod, "--sources", root, "--project", root, "--backend", ctx.backend, "--json"]
         if ctx.state.get("conform_spec"):
@@ -1155,7 +1236,7 @@ def act_plan(ctx):
         facts = dict(production_sha256=sha_file(prod), paper_edit_sha256=sha_file(pe),
                      evidence=f"paper edit and a production {ctx.backend} accepts ({report['native']} native elements; source conform: "
                              f"{(report.get('conform') or {}).get('needs_conform', 0)} clip(s) conformed)")
-        jsave(evidence_path(root, "plan"), dict(facts, key="plan", at=now()))   # the record the phase is read back from
+        jsave(evidence_path(root, "plan-check"), dict(facts, at=now()))
         return Act("done", "plan ready", made=made, **facts)
     return Act("done", "plan ready", made=made)
 
@@ -1372,9 +1453,14 @@ def retention_checkpoint(ctx, v, master):
     try:
         mode = native_retention.resolve_mode(ctx.root, "apply" if getattr(ctx, "mode", None) == "autopilot"
                                              else "report" if getattr(ctx, "mode", None) else "auto")
-        retention.validate(ctx.root, None, f"v{v['n']:02d}", master, "splice.py run")
-        res = retention.checkpoint(ctx.root, mode == "apply", limit=100)
-        out.update(res, mode=mode)
+        retention.validate(ctx.root, None, f"v{v['n']:02d}", master, "splice.py run", auto_hold=False)
+        independent = getattr(ctx, "route", None) == "independent"
+        res = retention.checkpoint(ctx.root, mode == "apply" and not independent, limit=100)
+        out.update(res, mode="report" if independent else mode)
+        if independent:
+            out["requested_mode"] = mode
+            out["blockers"] = ["independent retention requires verified project dependencies",
+                               *out.get("blockers", [])]
     except Exception as e:                                           # noqa: BLE001  a checkpoint never ends the phase
         out.update(mode="report", refused=f"{type(e).__name__}: {e}", candidates=0, held=0)
     jsave(ctx.root / ".film-editor" / "retention" / "files-last.json", out)
@@ -1516,7 +1602,8 @@ def next_action(snap, root):
                 + (f"--confirm {fp} " if fp else "") + f"--project {root}` (" + a["why"] + ")")
     resume = [i for i in snap["interrupted"] if i["phase"] == key]
     if resume:
-        return f"resume the interrupted {step['label'].lower()} phase from the ledger: splice.py run --project {root}"
+        return (f"resume the interrupted {step['label'].lower()} phase from the ledger: splice.py run --project {root}"
+                + (f" ({step['note']})" if step["note"] else ""))
     if key == "preflight" and ctx.backend is None:
         return (f"choose the editor: `splice.py run --backend kdenlive-mlt --project {root}` (or fablecut; "
                 f"`python3 scripts/backend_plan.py plan --production editing/production.json` shows what is installed)")

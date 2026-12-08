@@ -11,6 +11,7 @@ import backend_plan
 from backend_plan import read_choice
 import backends
 from backends import Unsupported, audio
+from brief_check import EDITORIAL_TAGS
 from storage_plan import digest_file
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -28,8 +29,7 @@ FIELDS = {
     "sfx": {"media", "in", "gain_db", "cue", "anchor_t", "anchor_event", "relation", "offset_ms"},
 }
 SKIPPED = {"markers": "an editorial marker: the MLT route renders and keeps no editable timeline for it"}
-METADATA = {"id", "track", "provenance", "backend", "editability", "role", "editable_source", "source_audio",
-            "people"}
+METADATA = {"id", "track", "provenance", "backend", "editability", "role", "editable_source", "source_audio"} | EDITORIAL_TAGS
 TIMING = {"start", "duration", "start_frame", "duration_frames", "in_frame", "out_frame", "fade_in_frames",
           "fade_out_frames"}
 
