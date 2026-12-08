@@ -8,6 +8,17 @@ All notable changes to SPLICE87 (formerly Film Editor), by Lamadrid Labs. The fo
 
 ## Unreleased
 
+## 1.27.0 — 2026-12-08
+
+### Added
+
+- Reserve pending delegated work or retry a settled attempt with an explicitly chosen model from the current Codex or Claude Code routing snapshot. The ledger records the preferred route, substitution reason and requested settings separately from observed settings.
+- Prepare and compare captured Premiere clip readback offline for disposable native acceptance. The fake connector now covers an unreported one-frame residual after still placement.
+
+### Fixed
+
+- Before purging held media, recheck current version approvals, delivery records and references in saved Premiere projects. A missing main project or unreadable dependencies block purge.
+
 ## 1.26.1 — 2026-12-08
 
 ### Changed
