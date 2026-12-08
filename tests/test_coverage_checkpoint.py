@@ -69,6 +69,26 @@ class CoverageCheckpointTests(unittest.TestCase):
             self.assertEqual(result.returncode, 2, result.stderr)
             self.assertEqual(board.read_text(), html)
 
+            (root / "broken.mp4").write_bytes(b"not a video")
+            command[command.index("--board") + 1] = "review/broken.html"
+            command[-1] = "broken.mp4"
+            result = subprocess.run(command, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn("could not decode the proof picture", result.stderr)
+            self.assertFalse((root / "review" / "broken.html").exists())
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "requires ffmpeg")
+    def test_selects_a_displayed_picture_inside_a_hold(self):
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / "hold.mp4"
+            subprocess.run(
+                ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=64x36:r=1:d=1",
+                 "-c:v", "libx264", str(path)], check=True,
+            )
+            window = coverage.video_window(path, 0.2, 0.8)
+            self.assertEqual(window["first_picture"]["index"], 0)
+            self.assertEqual(window["last_picture"]["index"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

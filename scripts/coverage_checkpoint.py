@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Check named proof evidence against current media and explicit retrieval blockers."""
 import argparse
+from fractions import Fraction
+from functools import lru_cache, partial
 from html import escape
 import json
 import math
@@ -9,6 +11,9 @@ from pathlib import Path
 import subprocess
 import sys
 from urllib.parse import quote
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from analyze_footage import picture_table, window_report
 
 CHANNELS = frozenset({"photo_library", "camera_archive", "published_archive", "prior_index"})
 
@@ -26,33 +31,40 @@ def has_text(value):
     return isinstance(value, str) and bool(value.strip())
 
 
-def video_window(path, start, end):
+def source_video(path):
     probe = subprocess.run(
-        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
-         "format=duration:stream=width,height,duration", "-of", "json", str(path)],
+        ["ffprobe", "-v", "error", "-select_streams", "V:0", "-show_entries",
+         "stream=width,height", "-of", "json", str(path)],
         capture_output=True, text=True, timeout=30, check=True,
     )
-    facts = json.loads(probe.stdout)
-    stream = facts["streams"][0]
-    duration = stream.get("duration")
-    duration = float(facts["format"]["duration"] if duration in (None, "N/A") else duration)
-    if not (0 <= start < end <= duration and stream["width"] > 0 and stream["height"] > 0):
-        raise ValueError(f"{start}–{end} s lies outside the {duration:g} s picture")
-    # Decode both edges. A catalogue entry, partial file or zero-frame exit cannot satisfy this check.
-    for time in dict.fromkeys((start, max(start, end - 0.1))):
-        sample = subprocess.run(
-            ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-ss", str(time), "-i",
-             str(path), "-frames:v", "1", "-vf", "scale=32:18", "-pix_fmt", "gray",
-             "-f", "rawvideo", "-"],
-            capture_output=True, timeout=30, check=True,
-        )
-        if len(sample.stdout) != 32 * 18:
-            raise ValueError(f"no decodable picture at {time:g} s")
-    return {"duration": duration, "size": [stream["width"], stream["height"]]}
+    stream = json.loads(probe.stdout)["streams"][0]
+    if stream["width"] <= 0 or stream["height"] <= 0:
+        raise ValueError("the video stream has no usable dimensions")
+    return picture_table(path), [stream["width"], stream["height"]]
 
 
-def check(root, entries, decode=video_window):
+def video_window(path, start, end, probe=source_video):
+    table, size = probe(path)
+    window = window_report(table, Fraction(str(start)), Fraction(str(end)))
+    return {"duration": float(table["video_end"]) if table["video_end"] is not None else None,
+            "size": size, "first_picture": window["first"], "last_picture": window["last"]}
+
+
+def verify_proof(path):
+    sample = subprocess.run(
+        ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", str(path),
+         "-map", "0:V:0", "-frames:v", "1", "-vf", "scale=32:18", "-pix_fmt", "gray",
+         "-f", "rawvideo", "-"],
+        capture_output=True, timeout=30, check=True,
+    )
+    if len(sample.stdout) != 32 * 18:
+        raise ValueError("the proof has no decodable picture")
+
+
+def check(root, entries, decode=None):
     root = root.resolve(strict=True)
+    if decode is None:
+        decode = partial(video_window, probe=lru_cache(maxsize=2)(source_video))
     reports = []
     ids = set()
     for entry in entries:
@@ -151,7 +163,11 @@ def main():
         return 2
     if args.board:
         try:
-            write_board(root, root / args.board, media_path(root, args.proof), entries, reports)
+            proof = media_path(root, args.proof)
+            verify_proof(proof)
+            write_board(root, root / args.board, proof, entries, reports)
+        except subprocess.SubprocessError:
+            parser.error("could not decode the proof picture")
         except (OSError, ValueError) as error:
             parser.error(str(error))
     return 1 if any(row["status"] == "blocked" for row in reports) else 0
