@@ -599,6 +599,38 @@ class ReadbackThroughTheFit(unittest.TestCase):
         self.assertEqual(self.statuses(report), ["unverified", "unverified"])
         self.assertIn("covered", report["unverified"][0]["reason"])
 
+    def test_neutral_transform_values_are_not_a_declared_transform(self):
+        for key, value in (("scale", 1), ("scale", 1.0), ("scale", "100%"), ("scale", 100), ("scale", [1, 1]),
+                           ("scale", {"x": 1, "y": 1}), ("opacity", 100), ("opacity", 1), ("opacity", "100%"),
+                           ("crop", 0), ("crop", {"left": 0, "top": 0, "right": 0, "bottom": 0}), ("offset", 0),
+                           ("offset", [0, 0]), ("position", {"x": 0, "y": 0}), ("rotation", 0), ("rotation", 0.0),
+                           ("transform", {"scale": 1, "rotation": 0, "offset": [0, 0]}), ("grade", None),
+                           ("effects", [])):
+            with self.subTest(neutral=(key, value)):
+                self.assertTrue(sc.neutral(key, value))
+                self.assertIsNone(sc.declared_transform({key: value}))
+        for key, value in (("scale", 0.5), ("scale", 0), ("opacity", 0), ("opacity", 50), ("opacity", "99%"),
+                           ("crop", 4), ("crop", {"left": 0, "top": 8}), ("offset", [0, 12]), ("rotation", 5),
+                           ("position", {"x": 0, "y": 3}), ("transform", {"scale": 1.2}), ("grade", "warm"),
+                           ("effects", ["blur"]), ("scale", "big")):
+            with self.subTest(real=(key, value)):
+                self.assertFalse(sc.neutral(key, value))
+                self.assertEqual(sc.declared_transform({key: value}), key)
+
+    def test_a_clip_with_only_neutral_transforms_is_verified_not_downgraded(self):
+        export = export_from(SOURCES["cfr30"], "null", self.work / "plain.mp4")
+        neutral = dict(scale=1, opacity=100, crop=0, offset=[0, 0], rotation=0)
+        report = self.verify(self.production("cfr30.mp4", **neutral), export)
+        self.assertTrue(report["ok"], report["problems"])
+        self.assertEqual(self.statuses(report), ["verified", "verified"])
+        self.assertEqual(report["unverified"], [])
+        # one real value among the neutral ones still declares the transform
+        for real in ({"opacity": 0}, {"scale": 0.8}, {"rotation": 3}):
+            with self.subTest(real=real):
+                report = self.verify(self.production("cfr30.mp4", **{**neutral, **real}), export)
+                self.assertEqual(self.statuses(report), ["unverified", "unverified"])
+                self.assertIn(next(iter(real)), report["unverified"][0]["reason"])
+
     def test_look_alike_neighbours_are_unverified_and_never_counted_as_verified(self):
         static = SOURCES["static"]
         export = export_from(static, "null", self.work / "static.mp4")
@@ -897,6 +929,19 @@ class BuildReadbackWiring(unittest.TestCase):
         self.assertIn("2 boundary check(s)", note)
         self.assertIn("unverified", note)
         self.assertNotIn("The successful render receipt", note)
+
+    def test_conform_off_says_plainly_that_boundaries_were_not_checked(self):
+        import intent
+        code, record, _ = self.build(self.good, "--conform", "off")
+        self.assertEqual(code, 0)
+        self.assertEqual(record["conform"], {"mode": "off", "applied": False})
+        self.assertNotIn("conform_check", record["render"])
+        note = intent.render_receipt_note(str(self.work / "p.json"), next(self.artifacts.glob("*/*.result.json")))
+        self.assertIn("--conform off", note)
+        self.assertIn("were not checked", note)
+        self.assertIn("does not establish", note)
+        for word in ("successful", "verified"):
+            self.assertNotIn(word, note.replace("unverified", ""))
 
     def test_the_receipt_note_calls_only_a_fully_verified_conform_successful(self):
         import intent

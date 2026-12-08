@@ -61,7 +61,8 @@ TIE_MARGIN = 0.25                        # a neighbour this close to the intende
 STREAM_OK_PIXFMT = ("yuv420p", "yuv422p", "yuv444p", "yuvj420p", "yuvj422p", "yuvj444p",
                     "yuv420p10le", "yuv422p10le", "yuv444p10le")
 TRANSFORM_KEYS = ("effects", "filters", "grade", "color_grade", "lut", "blend", "opacity", "mask", "crop", "scale",
-                  "position", "keyframes", "transform", "pip")
+                  "position", "offset", "rotation", "keyframes", "transform", "pip")
+UNITY_KEYS = ("scale", "opacity")        # neutral at 1 (or 100 %), not at 0: a zero scale or opacity is a real change
 TABLES = {}                              # decoded timestamp tables by file identity, shared by every phase of a build
 
 
@@ -774,6 +775,38 @@ def blocked_slots(production, variant, row, grid):
     return {slot - start for slot in covered if start <= slot < start + count}
 
 
+def neutral(key, value):
+    """True when `value` of the clip key `key` changes nothing: absent, or the identity of that transform (scale 1 or
+    100 %, offset, position and rotation 0, opacity 100 %, crop 0), however it is written (a number, "100%", a list or
+    an {x, y} / {left, top, ...} mapping whose every part is neutral). Zero is the identity for offset, position,
+    rotation and crop, but not for scale or opacity, where it means nothing visible."""
+    if isinstance(value, dict):
+        return all(neutral(name if name in TRANSFORM_KEYS else key, part) for name, part in value.items())
+    if isinstance(value, (list, tuple)):
+        return all(neutral(key, part) for part in value)
+    if value is None or value is False or value == "":     # (not `value in (...)`: 0 == False)
+        return True
+    if isinstance(value, str):
+        text = value.strip().rstrip("%").strip()
+        percent = value.strip().endswith("%")
+        try:
+            value = float(text)
+        except ValueError:
+            return False
+        if percent and key in UNITY_KEYS:
+            value /= 100
+    elif isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    elif key in UNITY_KEYS and value == 100:
+        value = 1                         # a percentage written without its sign
+    return value == 1 if key in UNITY_KEYS else value == 0
+
+
+def declared_transform(element):
+    """The first key of a clip element that declares a real transform, blend or effect, else None."""
+    return next((key for key in TRANSFORM_KEYS if not neutral(key, element.get(key))), None)
+
+
 def verify_export(record, production, sources, export, variant="default", audio_tolerance_ms=None):
     """Read the export back. Per conformed or passthrough clip: the first and last intended picture (decoded
     signature, discriminated against the pictures just outside the range) and the audio offset against the source."""
@@ -806,7 +839,7 @@ def verify_export(record, production, sources, export, variant="default", audio_
         blocked = blocked_slots(production, variant, row, grid)
         item = {"clip": cid, "timeline_start_frame": start, "frames": count, "checks": []}
         element = row["element"]
-        transform = next((key for key in TRANSFORM_KEYS if element.get(key) not in (None, False, 0, "", [], {})), None)
+        transform = declared_transform(element)
         fit = element.get("fit") or "contain"
         if fit not in ("contain", "cover"):
             transform = transform or f"fit={fit}"

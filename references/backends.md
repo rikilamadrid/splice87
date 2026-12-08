@@ -336,7 +336,9 @@ Commands:
   before use. The canonical production is not
   edited: the build reads a derived production in the artifacts folder that swaps only those clips' media, links (or, across
   devices, copies) only the media it still reads, and keeps the original digests. Evidence goes to `<name>.conform.json`. `check` lists the plan and refusals without writing.
-  `--conform off` skips all of this and records `{"mode": "off"}`; drafts from `--proxies` are not conformed.
+  `--conform off` skips all of this and records `{"mode": "off"}`; drafts from `--proxies` are not conformed. With it
+  there is no readback either, and `intent.py`'s receipt note says so plainly (the boundary pictures and sound were not
+  checked) rather than describing the receipt as successful or verified.
   After `--render`, the export is read back (`<name>.conform-verify.json`). The export must be constant at the timeline
   rate. For the first and last picture of every clip (inward past titles, overlays and transitions, with the offset
   recorded) the source picture is put through the clip's own fit (contain or cover to the export size) and reduced to a
@@ -345,8 +347,9 @@ Commands:
   picture of the range's surroundings matches within tolerance, or, for a plain clip whose fit is modelled, nothing in the
   source resembles the export picture at all (wrong material, another shot, a black frame, an undeclared reframe).
   `unverified`: a look-alike neighbour cannot be told apart (`indistinguishable_neighbours`, so a one-picture slip cannot
-  be excluded), the clip declares an effect, grade, blend, opacity, crop, scale or other transform the signature does not
-  model (a poor match then proves nothing), or a title, overlay or transition covers every picture of it. Camera-sound clips must correlate with the
+  be excluded), the clip declares an effect, grade, blend, opacity, crop, scale, offset, rotation or other transform the signature does not
+  model (a poor match then proves nothing; neutral values such as scale 1, opacity 100 %, rotation 0, offset or crop 0
+  declare nothing), or a title, overlay or transition covers every picture of it. Camera-sound clips must correlate with the
   source audio envelope within the stated tolerance (default one timeline frame; `source_conform.py verify
   --audio-tolerance-ms`, 1 ms resolution); windows that are too quiet or mixed with music or SFX are `unverified`.
   A `failed` boundary or an audio offset beyond tolerance fails the build: exit 1, outcome `failed` (status `implemented`; the render receipt is restamped `implemented`), `render.ok` false
@@ -361,7 +364,8 @@ Commands:
 - **Each step is a measured process.** Staging and rendering each run under `build_receipt.run`, and the render waits on
   the shared gate (free memory and no competing render process). If the process list cannot be read on two consecutive
   polls (a sandbox that refuses `ps`), the gate fails closed at once with outcome `sweep_unavailable` and the reason in
-  the receipt instead of waiting out its 600 s timeout, and the render does not start. The result, `ARTIFACTS/<name>-<time>/<name>.result.json`, records negotiation, staging readback,
+  the receipt instead of waiting out its 600 s timeout, and the render does not start. `build_receipt.py run` exits 69
+  for that outcome (75 for a gate timeout, 127 only when the command itself cannot start). The result, `ARTIFACTS/<name>-<time>/<name>.result.json`, records negotiation, staging readback,
   receipts and an ffprobe check of size and duration. Its pointer is `PROJ/.film-editor/independent/<name>.json`.
 - **The final audio master (`--master`, Kdenlive/MLT only, `scripts/audio_master.py`).** `--short-term-max LUFS`
   enforces an optional maximum over the measured three-second windows. The master reduces static gain to respect

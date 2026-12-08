@@ -6,6 +6,17 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 - **MINOR**: new backward-compatible capabilities and integrations.
 - **MAJOR**: breaking changes, with migration instructions.
 
+## Unreleased
+
+### Changed
+
+- **Exit-code change:** `build_receipt.py run` now exits 69 (sysexits `EX_UNAVAILABLE`) when its gate fails closed with `sweep_unavailable` (the process list cannot be read on two consecutive polls, for example in a sandbox that refuses `ps`). It exited 127 for this, the same code as a command that cannot start. 75 (gate timeout) and 127 (command cannot start) are unchanged; the gate record's `outcome` and `reason` are unchanged. Nothing in the skill's scripts or tests read 127 for this case; wrappers outside the repository that treated 127 as "gate refused" must also accept 69.
+- With `--conform off`, `intent.render_receipt_note` says plainly that the source-conform readback did not run and the boundary pictures and sound were not checked, instead of the generic successful-render note.
+
+### Fixed
+
+- Source conform readback treats neutral transform values as absent: scale 1 (or 100 %), offset, position, rotation and crop 0, opacity 100 %, however written (a number, a percentage string, a list or an x/y mapping). A clip with only neutral values is verified instead of being downgraded to `unverified` for "declaring" a transform. A zero scale or opacity is a real change and still counts, and `offset` and `rotation` are now recognised as transform keys.
+
 ## 1.25.0 — 2026-12-08
 
 ### Added
