@@ -997,10 +997,11 @@ class Builder:
         self.reused = []
         self.placement_evidence = {}
         self.gate = gate                         # host_memory.MemoryGate or None (unit tests of other behaviour)
-        self.ops = 0                             # native mutations sent so far in this run
+        self.ops = 0                             # native mutation attempts in this invocation, including saves
         self.max_ops = max(0, int(getattr(args, "max_ops", 0) or 0))
         self.ckpt_every = max(0, int(getattr(args, "checkpoint_every", 0) or 0))
         self.ckpt_mark = 0                       # ops at the last checkpoint
+        self.last_checkpoint = None              # verified checkpoint from this invocation
         self.confirmed_removals = set()
         self.last_level = None
         self.stats = CallStats()
@@ -1134,16 +1135,19 @@ class Builder:
                           problems=problems[:20])
             raise BuildError("checkpoint readback disagrees with the journal: " + "; ".join(problems[:5])
                              + (f" (+{len(problems) - 5} more)" if len(problems) > 5 else ""), 6)
+        before_save_ops = self.ops
         saved = None
         if self.a.save or self.production:
             saved = self.durable_save(placed)
         clip_ids = removal_inventory if removal_inventory is not None else (cid for _, cid, _ in placed)
-        self.j.append(ev="checkpoint", why=why, ops=self.ops, placed=len(placed), verified=True, saved=bool(saved),
-                      save=saved, fingerprint=fingerprint, clipIds=sorted(map(str, clip_ids)),
+        summary = dict(why=why, ops=self.ops, before_save_ops=before_save_ops, interval_ops=self.ops - self.ckpt_mark,
+                       placed=len(placed), verified=True, saved=bool(saved))
+        self.j.append(ev="checkpoint", **summary, save=saved, fingerprint=fingerprint, clipIds=sorted(map(str, clip_ids)),
                       removedIds=sorted(map(str, self.confirmed_removals.union(removed_ids))),
                       removalPhase=removal_inventory is not None)
         self.check_journal_on_disk()
         self.ckpt_mark = self.ops
+        self.last_checkpoint = summary
 
     def durable_save(self, placed, *, require_write=False):
         """Save the project and verify it: the open project is still the expected one (name, path inside the
@@ -1195,7 +1199,7 @@ class Builder:
         if self.max_ops and self.ops >= self.max_ops:
             if can_checkpoint and self.ops != self.ckpt_mark:
                 checkpoint("operation bound")
-            self.pause("operation bound", f"{self.ops} native operations sent (bound {self.max_ops}), "
+            self.pause("operation bound", f"{self.ops} native mutations attempted (threshold {self.max_ops}), "
                        f"{len(placed)} items placed", placed)
 
     def check_resume_checkpoint(self):
@@ -2725,11 +2729,12 @@ def main(argv=None):
     ap.add_argument("--import-timeout", type=float, default=300.0, metavar="S",
                     help="seconds per import batch (default 300); a timeout reads back what arrived and stops with exit 4")
     ap.add_argument("--max-ops", type=int, default=0, metavar="N",
-                    help="bound this run to N native mutations: at the next item boundary it takes a verified "
-                         "checkpoint and stops with exit 8 (paused, nothing lost); run again with --resume for the next "
-                         "batch. 0 = unbounded (default)")
+                    help="pause before starting another item or removal once this run has attempted N native mutations. "
+                         "Finishing the current item and saving its checkpoint can take additional mutations. "
+                         "After exit 8, run again with --resume. 0 disables the threshold (default)")
     ap.add_argument("--checkpoint-every", type=int, metavar="N",
-                    help="verify and save at a complete operation boundary after N native mutations. "
+                    help="check for a due checkpoint at item and removal boundaries after at least N native mutation "
+                         "attempts since the last checkpoint. The checkpoint save counts as an additional attempt. "
                          "Production defaults and caps depend on timeline size and host memory. "
                          "Disposable runs default to 50 and may use 0 to disable periodic checkpoints.")
     ap.add_argument("--active-every", type=int, default=5, metavar="N",
@@ -2883,6 +2888,8 @@ def main(argv=None):
                               saved=False, journal=str(journal.path))
                 if isinstance(e, Paused):
                     report["paused"] = dict(e.info, message=str(e))
+            report["mutation_accounting"] = dict(max_ops=b.max_ops, checkpoint_every=b.ckpt_every,
+                                                 attempted_mutations=b.ops, last_checkpoint=b.last_checkpoint)
             if (report.get("saved") and not report.get("readback_problems") and not report.get("paused")
                     and a.retention != "off"):
                 volumes.check()
