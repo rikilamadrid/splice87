@@ -30,6 +30,7 @@ All notable changes to SPLICE87 (formerly Film Editor), by Lamadrid Labs. The fo
 - Source conform readback treats neutral transform values as absent: scale 1 (or 100 %), offset, position, rotation and crop 0, opacity 100 %, however written (a number, a percentage string, a list or an x/y mapping). A clip with only neutral values is verified instead of being downgraded to `unverified` for "declaring" a transform. A zero scale or opacity is a real change and still counts, and `offset` and `rotation` are now recognised as transform keys.
 - Catalogue-managed Photos fetches stop when the destination directory changes or disappears. The same batch can resume after the working volume is restored.
 - Native build readback pins the expected project path. Targeted repair refuses a later neighbour that a clamped overwrite could damage, and native retention refuses an unrecognized active sequence.
+- Installer status shows an explicit data-home override even when the legacy data path is linked to the default.
 
 ## 1.25.0 — 2026-12-08
 

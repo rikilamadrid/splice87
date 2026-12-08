@@ -231,7 +231,8 @@ case "$ACTION" in
     for_claude status_of "$LEGACY"
     status_of "$ALIAS_PRIMARY"
     for_claude status_of "$ALIAS"
-    if [ -L "$OLD_HOME" ] && [ "$(real "$OLD_HOME")" = "$(real "$NEW_HOME")" ]; then echo "data home $NEW_HOME ($OLD_HOME links to it)"
+    if [ "$DATA_HOME" = "$NEW_HOME" ] && [ -L "$OLD_HOME" ] && [ "$(real "$OLD_HOME")" = "$(real "$NEW_HOME")" ]; then
+      echo "data home $NEW_HOME ($OLD_HOME links to it)"
     else echo "data home $DATA_HOME"; fi
     ;;
 esac

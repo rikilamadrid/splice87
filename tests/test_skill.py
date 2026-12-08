@@ -549,6 +549,18 @@ def data_home_resolution():
 
 
 @case
+def install_status_reports_the_active_data_home_override():
+    with tempfile.TemporaryDirectory() as t:
+        home = Path(t)
+        default = home / ".splice87"
+        default.mkdir()
+        (home / ".film-editor").symlink_to(default)
+        override = home / "production-preferences"
+        rc, out = install(home, "status", env={"FILM_EDITOR_HOME": str(override)})
+        assert rc == 0 and f"data home {override}" in out, out
+
+
+@case
 def install_dry_run_changes_nothing():
     with tempfile.TemporaryDirectory() as t:
         home = Path(t)
