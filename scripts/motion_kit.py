@@ -2678,6 +2678,9 @@ def region_layer(k, view, scale, names, color, t, draw_s, labels=None, glow=True
 
 def area_label(k, scale, name, t, color=None, size=40):
     rec = geodata.country(name, scale)
+    m = k.st["map"]
+    if m.get("label_scale"):                    # the treatment option scales region names with the place names (and, in 9:16, by its vscale)
+        size = size * float(m["label_scale"]) * (float((m.get("vertical") or {}).get("label_scale", 1.0)) if k.vertical else 1.0)
     return {"at": rec["centroid"], "text": rec["admin"].upper(), "f": k.f(t), "dur": k.f(1.4), "size": size, "tracking": 14,
             "color": k.c(color or "ink"), "font": map_label_font(k)}
 

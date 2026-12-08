@@ -291,6 +291,23 @@ class HandoffCalm(unittest.TestCase):
         self.assertIn("before", found[0])
         self.assertIn("finish revealing", found[0])
 
+    def test_label_scale_also_scales_the_region_names_the_highlight_draws(self):
+        def area_sizes(scale_opt):
+            style = mk.make_style("clean-editorial", 0, "f")
+            if scale_opt:
+                style["map"]["label_scale"] = scale_opt
+            st = WORK["tmp"] / f"ls{scale_opt}.style.json"
+            st.write_text(json.dumps(style))
+            c = WORK["tmp"] / f"ls{scale_opt}.json"
+            c.write_text(json.dumps({"map": {**ROUTE, "highlight": ["Andoria"]}, "handoff": {"anchor": "Cuzco-U", "grow_s": 1.2}, "open_at_s": 14.0}))
+            out = WORK["tmp"] / f"ls{scale_opt}"
+            mk.render_component("map_window", st, c, out, size=(320, 180), do_preview=False, spec_only=True)
+            spec = json.loads((out / "spec.json").read_text())
+            return [al["size"] for L in spec["layers"] for al in L.get("areaLabels") or []]
+        base, doubled = area_sizes(None), area_sizes(2.0)
+        self.assertTrue(base)
+        self.assertEqual([round(b * 2, 3) for b in base], [round(d, 3) for d in doubled])
+
     def test_the_iris_follows_the_slide_so_it_stays_on_the_marker_for_the_whole_growth(self):
         w = self.manifest["window"]
         ax, ay = w["anchor"]["frame"][0] * 320, w["anchor"]["frame"][1] * 180
