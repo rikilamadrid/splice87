@@ -645,6 +645,50 @@ def test_big_raster():
     check("a zoomed raster is cropped to the visible part and fills the frame", zoomed.alpha(2, 2) == 255 and zoomed.alpha(477, 267) == 255)
 
 
+def test_path_morph():
+    points = [[.2, .65], [.5, .4], [.8, .65]]
+    first = [[.2, .35], [.5, .2], [.8, .35]]
+    second = [[.35, .8], [.5, .6], [.65, .8]]
+    path = {"type": "path", "points": points, "smooth": True, "width": 20, "arrow": "end",
+            "color": "#e8c25a", "animate": {"draw": keys((0, .83))}}
+    morph = [{"f": 12, "points": first}, {"f": 24, "points": second, "ease": "inCubic"}]
+
+    def between(a, b, fraction):
+        return [[x + (y - x) * fraction for x, y in zip(v, w)] for v, w in zip(a, b)]
+
+    expected = [(0, points), (6, between(points, first, .5)), (12, first),
+                (18, between(first, second, .125)), (24, second), (35, second)]
+    for frame, shape in expected:
+        got, p = render(spec([{**path, "morph": morph}]), frame, name=f"morph_{frame}")
+        still, _ = render(spec([{**path, "points": shape}]), frame, name=f"static_{frame}")
+        check(f"morph frame {frame} matches the exact static path including trim and arrow",
+              got is not None and still is not None and got.d == still.d, p.stderr)
+
+    closed = [[.2, .5], [.5, .2], [.8, .5], [.5, .8], [.2, .5]]
+    wider = [[.1, .5], [.5, .3], [.9, .5], [.5, .7], [.1, .5]]
+    contour = {"type": "path", "points": closed, "width": 16, "color": "#ffffff"}
+    got, p = render(spec([{**contour, "morph": [{"f": 12, "points": wider}]}]), 6, name="morph_closed")
+    still, _ = render(spec([{**contour, "points": between(closed, wider, .5)}]), 6, name="morph_closed_static")
+    check("closed morph preserves the authored loop", got is not None and still is not None and got.d == still.d, p.stderr)
+
+    malformed = [
+        ("empty", {**path, "morph": []}, "at least one target"),
+        ("wrong layer", {"type": "rect", "rect": [0, 0, 1, 1], "morph": morph}, "requires a path"),
+        ("zero frame", {**path, "morph": [{"f": 0, "points": first}]}, "target frames"),
+        ("duplicate frame", {**path, "morph": [morph[0], morph[0]]}, "target frames"),
+        ("outside duration", {**path, "morph": [{"f": 60, "points": first}]}, "target frames"),
+        ("changed vertex count", {**path, "morph": [{"f": 12, "points": first[:2]}]}, "same number"),
+        ("outside the canvas", {**path, "morph": [{"f": 12, "points": [[-.2, .65], *first[1:]]}]}, "normalized"),
+        ("changed closure", {**contour, "morph": [{"f": 12, "points": [*wider[:-1], [.2, .7]]}]}, "topology"),
+        ("unsupported ease", {**path, "morph": [{**morph[0], "ease": "outBack"}]}, "morph ease"),
+    ]
+    for index, (name, layer, error) in enumerate(malformed):
+        out = TMP / f"bad_morph_{index}"
+        result = run(spec([layer]), "--still", "0", "--png", out, name=f"bad_morph_{index}")
+        check(f"morph refuses {name} before writing frames", result.returncode == 1 and error in result.stderr
+              and not out.exists(), result.stderr)
+
+
 # =============================================================== motion blur, back-compat, failures, perf
 def test_misc():
     mv = {"type": "rect", "rect": [0.1, 0.4, 0.1, 0.2], "color": "#ffffff", "animate": {"x": keys((0, 0), (10, 400))}}
@@ -728,7 +772,7 @@ def main():
     if not setup():
         return 0
     try:
-        for t in (test_examples, test_path, test_ellipse, test_rect, test_photo, test_camera, test_texture, test_text_and_state, test_check,
+        for t in (test_examples, test_path, test_path_morph, test_ellipse, test_rect, test_photo, test_camera, test_texture, test_text_and_state, test_check,
                   test_cues, test_geo, test_effects, test_pitch, test_big_raster, test_misc):
             print(f"--- {t.__name__}")
             t()

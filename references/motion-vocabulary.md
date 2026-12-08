@@ -54,6 +54,24 @@ Example specs, one per primitive, are in `examples/motion/` (fictional shapes; r
  "animate":{"draw":[{"f":0,"v":0},{"f":40,"v":1,"ease":"inOutCubic"}]}}
 ```
 
+### Same-topology path morph
+
+The path's `points` are its frame-zero shape. Add `morph` targets to interpolate corresponding vertices in
+order. A target's `f` is an integer after frame zero and before the end of the spec. Frames must increase
+strictly. The final target holds. Each segment uses its destination's `ease`. Use `linear` (the default),
+`inCubic`, `outCubic` or `inOutCubic`.
+
+```json
+{"type":"path","points":[[0.2,0.65],[0.5,0.4],[0.8,0.65]],"width":16,"color":"#e8c25a",
+ "morph":[{"f":24,"points":[[0.25,0.5],[0.5,0.2],[0.75,0.5]],"ease":"inOutCubic"}]}
+```
+
+Use the same number of normalized `[x,y]` points in every shape and match the positions in the list to the
+same parts of the contour. For a closed outline, explicitly repeat the first point at the end of each shape.
+The renderer interpolates before smoothing and drawing or trimming the stroke. Preview intermediate frames for
+crossings or collapsed segments. This workflow covers a single stroked path with fixed connectivity. Filled
+shape changes, holes and automatic vertex matching require a different workflow.
+
 ## ellipse
 
 `rect`, `stroke`, `width`, `fill`, animate `draw` (0..1), `startAngle` (degrees clockwise from 12 o'clock), `cw` (default true), `overshoot` (turns past the start, e.g. 0.12: a hand-drawn loop), `drift` (radius growth over the stroke, default 0.06 with overshoot), `wobble`, `wobbleWave`, `boil`, `seed`, `cap`.
