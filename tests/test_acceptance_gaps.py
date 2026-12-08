@@ -158,7 +158,7 @@ class ReadbackEvidence(unittest.TestCase):
             folder = root / ".film-editor" / "native-acceptance" / "field-parity-test"
             folder.mkdir(parents=True)
             log = folder / "seed.json"
-            with patch("native.native_guard.require", side_effect=SystemExit("no lease")) as guard, \
+            with patch("native_guard.require", side_effect=SystemExit("no lease")) as guard, \
                     patch("premiere_client.open_client") as open_client:
                 with self.assertRaisesRegex(SystemExit, "no lease"):
                     evidence.capture_readback(root, log, project, self.sequence["name"], self.sequence["id"])
@@ -179,7 +179,7 @@ class ReadbackEvidence(unittest.TestCase):
             client.__enter__.return_value = client
             client.status.return_value = (True, "")
             client.call.side_effect = [response("get_project_info", dict(path="/elsewhere/Fixture.prproj"))]
-            with patch("native.native_guard.require"), patch("premiere_client.open_client", return_value=client):
+            with patch("native_guard.require"), patch("premiere_client.open_client", return_value=client):
                 with self.assertRaisesRegex(ValueError, "project path disagrees"):
                     evidence.capture_readback(*capture_args)
             self.assertEqual(client.call.call_args_list, [call("get_project_info", {})])
@@ -190,14 +190,14 @@ class ReadbackEvidence(unittest.TestCase):
             inventory = self.rows[2]
             client.call.reset_mock()
             client.call.side_effect = [good_project, response("get_active_sequence", dict(self.sequence, id="other"))]
-            with patch("native.native_guard.require"), patch("premiere_client.open_client", return_value=client):
+            with patch("native_guard.require"), patch("premiere_client.open_client", return_value=client):
                 with self.assertRaisesRegex(ValueError, "get_active_sequence name or ID"):
                     evidence.capture_readback(*capture_args)
             self.assertEqual(client.call.call_args_list, [call("get_project_info", {}), call("get_active_sequence", {})])
             self.assertFalse(log.exists())
             client.call.reset_mock()
             client.call.side_effect = [good_project, active, inventory, good_project, active]
-            with patch("native.native_guard.require"), patch("premiere_client.open_client", return_value=client) as open_client:
+            with patch("native_guard.require"), patch("premiere_client.open_client", return_value=client) as open_client:
                 self.assertEqual(evidence.capture_readback(*capture_args), 0)
                 self.assertEqual(json.loads(log.read_bytes()), [inventory])
                 with self.assertRaises(FileExistsError):
@@ -247,13 +247,13 @@ class ReadbackEvidence(unittest.TestCase):
                                                               activeSequence=self.sequence))
             wrong_clip = response("get_clip_info", dict(self.clip, clipId="other"))
             client.call.side_effect = [known_project, self.rows[1], self.rows[2], wrong_clip]
-            with patch("native.native_guard.require"), patch("premiere_client.open_client", return_value=client):
+            with patch("native_guard.require"), patch("premiere_client.open_client", return_value=client):
                 with self.assertRaisesRegex(ValueError, "different clip ID"):
                     evidence.capture_readback(root, log, project, self.sequence["name"], self.sequence["id"], seed)
             self.assertFalse(log.exists())
             captured = [known_project, self.rows[1], self.rows[2], self.rows[3], self.rows[4], known_project, self.rows[-1]]
             client.call.side_effect = captured
-            with patch("native.native_guard.require"), patch("premiere_client.open_client", return_value=client):
+            with patch("native_guard.require"), patch("premiere_client.open_client", return_value=client):
                 self.assertEqual(evidence.capture_readback(root, log, project, self.sequence["name"], self.sequence["id"], seed), 0)
             self.assertEqual(json.loads(log.read_bytes()), captured)
             self.assertTrue(evidence.compare_readback(log.read_bytes(), str(project),

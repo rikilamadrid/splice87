@@ -15,6 +15,7 @@ import time
 
 
 TESTS = Path(__file__).resolve().parent
+sys.path.insert(0, str(TESTS / "native"))
 BUILD = TESTS.parent / "scripts" / "native_build.py"
 FAKE = TESTS / "fake_premiere_mcp.py"
 READBACK_FIELDS = ("clipId", "projectItemId", "trackType", "trackIndex", "name",
@@ -131,7 +132,7 @@ def readback_command(seed, project, log, project_file, sequence_name, sequence_i
 
 
 def capture_readback(project, log, project_file, sequence_name, sequence_id, seed=None):
-    from native import native_guard
+    import native_guard
     import native_build
     import premiere_client
 
