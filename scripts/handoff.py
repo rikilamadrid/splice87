@@ -49,6 +49,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -458,6 +459,27 @@ def qa_path(ctx, master):
     return ctx.root / "exports" / "qa" / f"{Path(master).stem}.qa.json"
 
 
+def export_qa_problem(qa, digest):
+    """Validate a verify_export report before treating it as live evidence."""
+    if not isinstance(qa, dict):
+        return "missing or unreadable QA record"
+    if qa.get("sha256") != digest:
+        return "the QA record was measured on another file: run the export QA again"
+    rows = qa.get("results")
+    if not isinstance(rows, list) or not rows or any(
+        not isinstance(row, dict) or not isinstance(row.get("check"), str) or not row["check"]
+        or row.get("level") not in ("PASS", "INFO", "WARN", "FAIL") for row in rows
+    ):
+        return "the QA record has no complete check results"
+    failures = [row["check"] for row in rows if row["level"] == "FAIL"]
+    if failures:
+        return "export QA fails: " + ", ".join(failures)
+    if not any(row["check"] == "decode" and row["level"] == "PASS" for row in rows):
+        return "the QA record has no successful full decode"
+    verdict = "PASS with warnings" if any(row["level"] == "WARN" for row in rows) else "PASS"
+    return None if qa.get("verdict") == verdict else "the QA verdict does not match the check results"
+
+
 def ev_export_qa(ctx):
     v, p = master_ok(ctx)
     if not v:
@@ -466,11 +488,8 @@ def ev_export_qa(ctx):
     qa = jload(q)
     if not isinstance(qa, dict):
         return None, None, None
-    if qa.get("sha256") != v["sha256"]:
-        return None, "the QA record was measured on another file: run the export QA again", None
-    fails = [r.get("check", "?") for r in qa.get("results", []) if r.get("level") == "FAIL"]
-    if fails:
-        return None, "export QA fails: " + ", ".join(fails), None
+    if problem := export_qa_problem(qa, v["sha256"]):
+        return None, problem, None
     return f"{rel(ctx.root, q)}: no failure ({qa.get('verdict')})", None, v["sha256"]
 
 
@@ -1417,23 +1436,34 @@ def act_export_qa(ctx):
     qa_dir = root / "exports" / "qa"
     qa_dir.mkdir(parents=True, exist_ok=True)
     plat = destination_of(ctx)
-    args = [p, qa_dir, "--platform", plat]
+    args = ["--platform", plat, "--edition-format", "Guided master", "--edition-version", v["n"]]
     if prod:
         rate = prod["rate"]["numerator"] / prod["rate"]["denominator"]
         frames = max(c["start_frame"] + c["duration_frames"] for c in prod["clips"])
         args += ["--width", prod["width"], "--height", prod["height"], "--fps", f"{rate:.6f}",
                  "--duration", f"{frames / rate:.3f}"]
-    code, o, e = run_tool(root, "verify_export.py", *args)
     q = qa_path(ctx, p)
-    qa = jload(q)
-    if not isinstance(qa, dict):
-        return Act("blocked", f"verify_export.py wrote no QA record (exit {code}): {tail(o + e)}")
-    qa["sha256"] = v["sha256"]                          # binds the measurement to this exact file (delivery.py re-checks it)
-    qa["measured_by"] = "verify_export.py, run by splice.py run"
-    jsave(q, qa)
-    fails = [r.get("check") for r in qa.get("results", []) if r.get("level") == "FAIL"]
-    if code or fails:
-        return Act("blocked", f"export QA failed ({', '.join(map(str, fails)) or 'exit ' + str(code)}); see {rel(root, q)}")
+    # A failed subprocess can leave no report. A private output folder ensures we only inspect this attempt.
+    # verify_export binds its own measurements to the input digest before and after the checks.
+    with tempfile.TemporaryDirectory(prefix=".export-qa-", dir=qa_dir) as folder:
+        staging = Path(folder)
+        code, o, e = run_tool(root, "verify_export.py", p, staging, *args)
+        qa = jload(staging / q.name)
+        problem = export_qa_problem(qa, v["sha256"])
+        measured_failure = isinstance(qa, dict) and qa.get("verdict") == "FAIL" and qa.get("sha256") == v["sha256"]
+        if (code or problem) and not measured_failure:
+            detail = ". ".join(part for part in (problem, tail(o + e)) if part)
+            return Act("blocked", f"verify_export.py did not validate the current master (exit {code}): {detail}")
+        # Keep measured failures and their sidecars available for diagnosis as well.
+        for sidecar in staging.iterdir():
+            if sidecar.name != q.name:
+                os.replace(sidecar, qa_dir / sidecar.name)
+        # The guided retention checkpoint records editions separately. Use the verifier's binding only.
+        qa.pop("edition", None)
+        qa["measured_by"] = "verify_export.py, run by splice.py run"
+        jsave(q, qa)
+        if code or problem:
+            return Act("blocked", f"{problem or f'export QA failed (exit {code})'}. See {rel(root, q)}")
     ac, ao, ae = run_tool(root, "audio_qa.py", p, "--out", qa_dir, "--platform", plat if plat != "none" else "none")
     # audio_qa.py's findings are advisory here (the loudness and true-peak gate is verify_export's, above; listening is the
     # director's): a non-zero exit is reported with the phase, never a reason to block it
