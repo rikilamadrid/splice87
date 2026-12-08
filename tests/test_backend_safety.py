@@ -363,7 +363,7 @@ class Leases(unittest.TestCase):
         file while B had it open, so B locked an orphaned file while C locked a new one, both were 'alone', C counted
         as last and released the lease under B's running build. Deterministic here with hooks at open, locked, tidy
         and register, over the real lease_state, claim_one and release_one."""
-        ev = {n: threading.Event() for n in ("b_open", "c_open", "a_left", "b_in", "c_in", "go_b", "go_c", "go_a")}
+        ev = {n: threading.Event() for n in ("b_open", "c_open", "a_left", "a_in_tidy", "b_in", "c_in", "go_b", "go_c", "go_a")}
         state = {"inside": 0, "worst": 0, "errors": []}
         guard = threading.Lock()
 
@@ -378,6 +378,7 @@ class Leases(unittest.TestCase):
             if name == "open" and who in ("B", "C"):
                 ev[who.lower() + "_open"].set()
             if name == "tidy" and who == "A":
+                ev["a_in_tidy"].set()                 # A has left and released, and still holds the registry lock
                 ev["b_open"].wait(5)                  # B holds the lock file open, waiting for A's lock
             if name == "locked" and who == "B":
                 ev["c_open"].wait(5)                  # C is at the lock too before B lets go of it
@@ -399,6 +400,10 @@ class Leases(unittest.TestCase):
             ev["a_left"].clear()
             b = threading.Thread(target=body, args=("B", ev["b_in"], ev["go_b"]), name="B")
             ev["go_a"].set()                              # A leaves ...
+            # B may only arrive once A is inside its leave: if B got in first it would register and A would rightly
+            # not release, which is a different (and correct) order that other tests cover. On a loaded runner the two
+            # threads race, so the order is made explicit here instead of being left to the scheduler.
+            self.assertTrue(ev["a_in_tidy"].wait(10), "A is leaving")
             b.start()                                     # ... while B is arriving at the lock
             a.join(10)
             c = threading.Thread(target=body, args=("C", ev["c_in"], ev["go_c"]), name="C")
