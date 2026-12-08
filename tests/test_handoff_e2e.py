@@ -433,7 +433,7 @@ class Lifecycle(unittest.TestCase):
         status = self.sx(s3, "status")
         self.assertIn("file retention (last checkpoint: export-qa v2", status)
         self.assertIn("kept everything: independent retention requires verified project dependencies", status)
-        self.assertIn("retention: the storage engine requires verified project references", status)
+        self.assertIn("retention: kept everything (independent editor project dependencies are unverified", status)
         self.assertNotIn("choose a look", status)
         self.assertIn("delivery", self.one_next(status))
         self.assert_no_done_phase_without_evidence()
