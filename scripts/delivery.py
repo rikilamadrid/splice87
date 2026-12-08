@@ -397,31 +397,80 @@ def _recorded_backend(root):
     return (choice["backend"], None) if choice else (None, "nothing recorded")
 
 
-def _editable_problem(root, ep):
-    """Why `ep` is not the Kdenlive project a recorded independent build wrote, or None. A regular file (never a link or a
-    folder) named .kdenlive, whose XML root is <mlt>, that is the staged project of a build result in
-    .film-editor/independent."""
+def _inside(path, folder):
+    """True when `path` really lies under `folder` (symlinks resolved on both)."""
+    try:
+        Path(path).resolve().relative_to(Path(folder).resolve())
+        return True
+    except (OSError, ValueError, RuntimeError):
+        return False
+
+
+def _editable_problem(root, ep, master):
+    """Why `ep` is not the Kdenlive project of the build that made THIS package's master, or None.
+    * a regular file (never a link or folder) named .kdenlive with an <mlt> root;
+    * the staged project of a build result under .film-editor/independent/artifacts (result files anywhere else, and the
+      pointer files beside them, are not read: a planted one cannot vouch for it), no symlink out of that folder;
+    * of the result whose rendered or mastered output is the package's master (same sha256), not another version's;
+    * with a timeline: a playlist with at least one clip, and every clip's file is a media file of the production or lies
+      in that build's own folder (conformed segments)."""
     import xml.etree.ElementTree as ET
+    root = Path(root)
     if ep.suffix.lower() != ".kdenlive":
         return f"{ep.name} is not a .kdenlive project"
     if ep.is_symlink() or not ep.is_file():
         return f"{ep.name} is not a regular file"
     try:
-        tag = ET.parse(ep).getroot().tag
+        tree = ET.parse(ep).getroot()
     except (ET.ParseError, OSError) as e:
         return f"{ep.name} is not readable MLT XML ({e})"
-    if tag != "mlt":
-        return f"{ep.name} is not an MLT project (root element <{tag}>)"
-    staged = set()
-    for pointer in sorted((Path(root) / ".film-editor" / "independent").glob("*.json")):
-        try:
-            result = json.loads(Path(json.loads(pointer.read_text())["result"]).read_text())
-            staged |= {str(Path(x).resolve()) for x in (result.get("stage") or {}).get("artifacts") or []}
-        except (OSError, ValueError, KeyError, TypeError):
+    if tree.tag != "mlt":
+        return f"{ep.name} is not an MLT project (root element <{tree.tag}>)"
+    if master is None or not Path(master).is_file():
+        return f"{ep.name}: the package's master is missing, so no build can be matched to it"
+    artifacts = root / ".film-editor" / "independent" / "artifacts"
+    master_sha = sha(Path(master))
+    owner = None
+    for found in sorted(artifacts.glob("*/*.result.json")) if artifacts.is_dir() else []:
+        if found.is_symlink() or not _inside(found, artifacts):
             continue
-    if str(ep.resolve()) not in staged:
-        return f"{ep.name} is not the project of any recorded independent build (.film-editor/independent)"
+        try:
+            result = json.loads(found.read_text())
+        except (OSError, ValueError):
+            continue
+        folder = found.parent
+        render = result.get("render") or {}
+        outputs = [Path(x) for x in (render.get("output"), render.get("unmastered")) if isinstance(x, str)]
+        made = any(o.is_file() and not o.is_symlink() and _inside(o, folder) and sha(o) == master_sha for o in outputs)
+        staged = [Path(x) for x in (result.get("stage") or {}).get("artifacts") or [] if isinstance(x, str)]
+        if made and any(x.resolve() == ep.resolve() and _inside(x, folder) for x in staged):
+            owner = (found, result, folder)
+            break
+    if owner is None:
+        return (f"{ep.name} is not the project of the recorded build that rendered this package's master "
+                "(.film-editor/independent/artifacts)")
+    found, result, folder = owner
+    media = set()
+    try:
+        production = json.loads((root / "editing" / "production.json").read_text())
+        media = {(root / m["file"]).resolve() for m in production.get("media", []) if isinstance(m, dict) and m.get("file")}
+    except (OSError, ValueError):
+        pass
+    resources = {}
+    for node in list(tree.iter("producer")) + list(tree.iter("chain")):
+        res = next((p.text for p in node.findall("property") if p.get("name") == "resource"), None)
+        if node.get("id") and res:
+            resources[node.get("id")] = Path(res)
+    clips = [n for pl in tree.iter("playlist") if (pl.get("id") or "").startswith("playlist") for n in pl if n.tag == "entry"]
+    if not clips:
+        return f"{ep.name} has no clip on any timeline playlist (an empty project)"
+    for entry in clips:
+        res = resources.get(entry.get("producer"))
+        if res is None or not (res.resolve() in media or _inside(res, folder)):
+            return (f"{ep.name} places a file that is neither a media file of editing/production.json nor part of its build: "
+                    f"{res or entry.get('producer')}")
     return None
+
 
 def check(root, package=None):
     """Everything the package lacks or gets wrong. Returns a report with ok, problems and what was verified."""
@@ -598,7 +647,9 @@ def check(root, package=None):
         else:
             ep = path(pkg.get("editable_project"), "editable project")
             if ep:
-                bad = _editable_problem(root, ep)
+                master_rel = pkg.get("master")
+                master_path = (root / master_rel) if isinstance(master_rel, str) else None
+                bad = _editable_problem(root, ep, master_path)
                 if bad:
                     problems.append(f"editable project: {bad}")
                 else:
