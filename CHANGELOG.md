@@ -8,6 +8,8 @@ All notable changes to SPLICE87 (formerly Film Editor), by Lamadrid Labs. The fo
 
 ## Unreleased
 
+## 1.26.0 — 2026-12-08
+
 ### Added
 
 - Documentary checkpoints check selected footage windows and record blockers across four discovery channels. The same command can assemble a private, versioned HTML board with the proof and playable source excerpts.

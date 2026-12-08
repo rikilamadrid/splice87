@@ -1,8 +1,8 @@
-# SPLICE 87 brand guide
+# SPLICE87 brand guide
 
-**SPLICE 87. Cut from a different frame.**
+**SPLICE87. Cut from a different frame.**
 
-SPLICE 87 is the identity of this Agent Skill, an autonomous creative studio. The identity borrows from the film lab and the edit suite: sprocket holes, the diagonal splice cut, edge codes and key numbers, timecode, and archival labels. It is set in contemporary editorial type. Open `index.html` locally to see the whole system, in light and dark.
+SPLICE87 is the identity of this Agent Skill, an autonomous creative studio. The art draws on film perforations, diagonal splices, edge codes, timecode and archival labels. Open `index.html` locally to see the system in light and dark.
 
 ## The idea
 
@@ -31,7 +31,7 @@ B and C are kept as studies only. Don't use them as logos.
 - **Clear space:** keep a margin around the wordmark at least the height of one perforation row. That is a quarter of the cap height of SPLICE. Around the symbol, keep 1/8 of its width clear.
 - **Minimum sizes:** wordmark 96 px wide (24 mm in print). Symbol 32 px. Below 32 px, use `symbol-small.svg` (it works down to 16 px).
 - **Colour:** the 87 fragment is always safelight with archive-paper numerals. The word SPLICE is darkroom on light surfaces and archive paper on dark ones.
-- In running text, write the name in capitals with a space: SPLICE 87.
+- Write the name as **SPLICE87** in running text.
 
 ### Don'ts
 
@@ -59,7 +59,7 @@ The colour names come from the film lab. The ratios are WCAG contrast against th
 | `cyan-leader-lit` | `#4B8A8C` | Secondary accent on darkroom | 4.7:1 |
 | `splice-tape` | `#D9A441` | Rare highlight, on dark surfaces only | 8.3:1 on darkroom |
 
-`tokens.css` defines these colours as CSS custom properties (`--s87-*`). It also defines semantic tokens (`--s87-bg`, `--s87-text`, `--s87-accent`, …) that switch for dark mode. `tokens.json` holds the same values for tools. The SPLICE 87 Studio visual catalogue inherits both files.
+`tokens.css` defines these colours as CSS custom properties (`--s87-*`). It also defines semantic tokens (`--s87-bg`, `--s87-text`, `--s87-accent`, …) that switch for dark mode. `tokens.json` holds the same values for tools. The SPLICE87 Studio visual catalogue inherits both files.
 
 ## Type
 
@@ -92,4 +92,4 @@ Use them as quiet structure, not decoration. One motif per composition is usuall
 
 ## Licence
 
-The SPLICE 87 artwork is part of this repository and is MIT licensed with it. The fonts remain under the SIL OFL 1.1. "SPLICE 87" names this project; please don't use it to imply endorsement.
+The SPLICE87 artwork is part of this repository and is MIT licensed with it. The fonts remain under the SIL OFL 1.1. The SPLICE87 name identifies this project.

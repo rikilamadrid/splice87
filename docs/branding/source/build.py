@@ -1,4 +1,4 @@
-"""SPLICE 87 identity generator: writes outlined SVGs and live-text sources into docs/branding."""
+"""SPLICE87 identity generator: writes outlined SVGs and live-text sources into docs/branding."""
 import sys
 from pathlib import Path
 from fontTools.ttLib import TTFont
@@ -110,7 +110,7 @@ def wordmark(dark):
     body += fragment(fx, top, fw, h, slant, C["safelight"], C["ink"] if dark else C["paper"], C["paper"],
                      holes=4, num_size=size)
     W = fx + fw
-    return svg(round(W + 2), round(h), f'<g transform="translate(1 {-top})">{body}</g>', "SPLICE 87"), W + 2, h
+    return svg(round(W + 2), round(h), f'<g transform="translate(1 {-top})">{body}</g>', "SPLICE87"), W + 2, h
 
 
 # ---------------------------------------------------------------- symbol
@@ -135,13 +135,13 @@ def symbol_small(S=16):
     body += f'<polygon points="{fx+slant},{fy} {fx+fw},{fy} {fx+fw},{fy+fh} {fx},{fy+fh}" fill="{C["safelight"]}"/>'
     ns = fh * 1.0
     body += T("87", "cond", ns, fx + slant / 4 + fw / 2, fy + fh / 2 + ns * 0.35, C["paper"], 0.02, "middle")
-    return svg(S, S, body, "SPLICE 87 symbol, small sizes")
+    return svg(S, S, body, "SPLICE87 symbol, small sizes")
 
 
 def symbol(dark=True, S=512, full_bleed=False):
     tile = C["ink"] if dark else C["paper"]
     holes = C["ink"] if dark else C["paper"]
-    return svg(S, S, symbol_body(S, tile, holes, full_bleed), "SPLICE 87 symbol")
+    return svg(S, S, symbol_body(S, tile, holes, full_bleed), "SPLICE87 symbol")
 
 
 # ---------------------------------------------------------------- motifs
@@ -164,7 +164,7 @@ def edge_label(dark=False):
     b = rr(0.75, 0.75, W - 1.5, H - 1.5, 3, paper, f' stroke="{ink}" stroke-width="1.5"')
     b += f'<rect x="0" y="0" width="58" height="{H}" rx="3" fill="{ink}"/>'
     b += T("87", "cond", 36, 29, 44, paper, 0, "middle")
-    b += T("SPLICE 87 · REEL 01", "monom", 13, 74, 26, ink, 0.04)
+    b += T("SPLICE87 · REEL 01", "monom", 13, 74, 26, ink, 0.04)
     b += T("KN S87 0087+00   TC 01:00:00:00", "mono", 13, 74, 46, C["graphite"] if not dark else C["edge"], 0.02)
     b += f'<rect x="{W-34}" y="14" width="18" height="36" fill="{C["safelight"]}"/>'
     return svg(W, H, b, "Edge-code label")
@@ -227,7 +227,7 @@ def banner(dark, W=1280, H=320):
     b += T("TC 01:00:00:00", "mono", 12, rx, y, sub, 0.1, "end")
     tcw = measure("TC 01:00:00:00", "mono", 12, 0.1)
     b += f'<rect x="{rx-tcw-20}" y="{y-9}" width="9" height="9" fill="{C["safelight"]}"/>'
-    return svg(W, H, b, "SPLICE 87 — Cut from a different frame.")
+    return svg(W, H, b, "SPLICE87 — Cut from a different frame.")
 
 
 def social(W=1280, H=640):
@@ -247,7 +247,7 @@ def social(W=1280, H=640):
     b += T("TC 01:00:00:00", "mono", 13, W - 96, 98, sub, 0.1, "end")
     tcw = measure("TC 01:00:00:00", "mono", 13, 0.1)
     b += f'<rect x="{W-96-tcw-22}" y="88" width="10" height="10" fill="{C["safelight"]}"/>'
-    return svg(W, H, b, "SPLICE 87 — Cut from a different frame.")
+    return svg(W, H, b, "SPLICE87 — Cut from a different frame.")
 
 
 # ---------------------------------------------------------------- studies (alternate executions)
@@ -270,7 +270,7 @@ def study_label():
     W, H = 480, 160
     b = rr(0, 0, W, H, 6, C["paper"], f' stroke="{C["ink"]}" stroke-width="2"')
     b += f'<rect x="0" y="0" width="{W}" height="34" rx="6" fill="{C["ink"]}"/>'
-    b += T("SPLICE 87 · MASTER", "monom", 14, 18, 23, C["paper"], 0.12)
+    b += T("SPLICE87 · MASTER", "monom", 14, 18, 23, C["paper"], 0.12)
     b += T("REC", "monom", 14, W - 18, 23, C["safelight"], 0.12, "end")
     for y in (110, 142):
         b += f'<rect x="18" y="{y}" width="{W-36}" height="1" fill="{C["edge"]}"/>'
