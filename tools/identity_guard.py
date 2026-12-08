@@ -17,7 +17,8 @@ a new commit with the same address; it only lets branches that contain main be p
 import subprocess, sys
 from pathlib import Path
 
-ALLOWED = {"6415272+rikilamadrid@users.noreply.github.com",   # the owner's GitHub noreply (personal account)
+OWNER_NOREPLY = "6415272+rikilamadrid@users.noreply.github.com"
+ALLOWED = {OWNER_NOREPLY,
            "noreply@github.com"}                              # GitHub web merges and squash commits
 ALLOWED_SUFFIX = ("[bot]@users.noreply.github.com",)          # dependabot and other GitHub apps
 # Exact full sha -> roles exempted. Add only on the owner's word, only for a commit already published on main.
@@ -25,6 +26,9 @@ PUBLISHED_EXCEPTIONS = {
     # 2026-12-05: PR #71 merged with the GitHub web button, which recorded the account's personal address as author
     # (committer is GitHub). Already public on main; the owner authorised a single-commit exception, no rewrite.
     "cab5eb196112c9be4086a5dbdd7ec5fe90702eaf": ("author",),
+    # Owner-authorized author-only exceptions for the already-public merges of PRs #105 and #106.
+    "3470010a010c4b3fc171110e167af24507354acc": ("author",),
+    "0c9589ff11acc6ce53e6764ec0699c21047bdc53": ("author",),
 }
 ZERO = "0" * 40
 
@@ -51,7 +55,8 @@ def violations(*revs, repo=None, exceptions=None):
         sha, author, committer = line.split("\t")
         bad = bad_roles(sha, author, committer, exceptions)
         if bad:
-            out.append(f"{sha[:10]}: " + ", ".join(bad))
+            roles = ", ".join(item.split(maxsplit=1)[0] for item in bad)
+            out.append(f"{sha[:10]}: unapproved {roles} identity")
     return out
 
 

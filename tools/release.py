@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Release gate for SPLICE87 maintainers: a tag is created and published only for a merged, green, verified commit.
 
+  python3 tools/release.py promote v1.13.0 --pr 26 --head SHA --base SHA
+                                                                   fast-forwards main to the checked PR head
   python3 tools/release.py check   v1.13.0 --pr 26 [--repo DIR]   read-only: prints every gate and exits 2 on any failure
   python3 tools/release.py publish v1.13.0 --pr 26 [--repo DIR]   runs `check`, then tags, pushes the tag and creates the
                                                                    GitHub release, each step only after the previous one
@@ -77,6 +79,53 @@ def check_runs_ok(runs):
     return [f"CI not green: {', '.join(bad)}"] if bad else []
 
 
+def check_identities(repo, commit_range, *, historical=False):
+    import identity_guard
+    exceptions = identity_guard.PUBLISHED_EXCEPTIONS if historical else {}
+    bad = identity_guard.violations(commit_range, repo=repo, exceptions=exceptions)
+    if bad:
+        raise Gate("unapproved commit identities: " + "; ".join(bad[:5]))
+
+
+def check_local_tagger(repo):
+    import identity_guard
+    ident = git(repo, "var", "GIT_COMMITTER_IDENT")
+    email = re.search(r"<([^<>]+)>\s+\d+\s+[+-]\d{4}$", ident)
+    if not email or email[1] != identity_guard.OWNER_NOREPLY:
+        raise Gate("configure the release checkout with the owner's GitHub noreply tagger identity")
+
+
+def promote(tag, pr, head, base, repo):
+    version = version_of(tag)
+    if any(not isinstance(sha, str) or not re.fullmatch(r"[a-f0-9]{40}", sha) for sha in (head, base)):
+        raise Gate("promotion requires the full reviewed --head and --base commit IDs")
+    info = gh_json(repo, "pr", "view", str(pr), "--json", "state,isDraft,headRefOid,baseRefName")
+    if (info["state"] != "OPEN" or info["isDraft"] or info["headRefOid"] != head
+            or info["baseRefName"] != "main"):
+        raise Gate("the open, ready PR must target main at the expected exact head")
+    git(repo, "fetch", "--quiet", "origin", "main")
+    if git(repo, "rev-parse", "origin/main") != base or git(repo, "rev-parse", "HEAD") != head:
+        raise Gate("the local head or reviewed main changed; re-evaluate the release")
+    if base == head or run(["git", "merge-base", "--is-ancestor", base, head], repo, check=False).returncode:
+        raise Gate("the reviewed head must fast-forward the verified main base")
+    check_identities(repo, f"{base}..{head}")
+    slug = gh_json(repo, "repo", "view", "--json", "nameWithOwner")["nameWithOwner"]
+    runs = gh_json(repo, "api", f"repos/{slug}/commits/{head}/check-runs", "--jq", ".check_runs")
+    problems = check_runs_ok(runs)
+    required = {"macos-render", "skill", "secrets"}
+    if required - {row["name"] for row in runs if row.get("conclusion") == "success"}:
+        problems.append("required release checks have not all succeeded on the reviewed head")
+    problems += check_contents(version, file_at(repo, head, "SKILL.md"), file_at(repo, head, "CHANGELOG.md"),
+                               file_at(repo, head, f"docs/releases/{version}.md") is not None)
+    if problems:
+        raise Gate("; ".join(problems))
+    # A regular push refuses to replace a diverging history if main moves after the checks above.
+    git(repo, "push", "--quiet", "origin", f"{head}:refs/heads/main")
+    if git(repo, "ls-remote", "--heads", "origin", "main").split()[:1] != [head]:
+        raise Gate("remote main does not match the reviewed head after promotion")
+    print(f"ok  fast-forwarded main to reviewed head {head}")
+
+
 def check(tag, pr, repo):
     version = version_of(tag)
     out = []
@@ -94,12 +143,8 @@ def check(tag, pr, repo):
     if problems:
         raise Gate("; ".join(problems))
     out.append(f"ok  {len(runs)} CI check runs green on {sha[:9]}")
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-    import identity_guard
     prev = run(["git", "describe", "--tags", "--abbrev=0", f"{sha}^"], repo, check=False).stdout.strip()
-    bad = identity_guard.violations(f"{prev}..{sha}" if prev else sha, repo=repo)
-    if bad:
-        raise Gate("unapproved commit identities since " + (prev or "the start") + ": " + "; ".join(bad[:5]))
+    check_identities(repo, f"{prev}..{sha}" if prev else sha, historical=True)
     out.append(f"ok  commit identities since {prev or 'the start'}: owner noreply / GitHub only")
     problems = check_contents(version, file_at(repo, sha, "SKILL.md"), file_at(repo, sha, "CHANGELOG.md"),
                               file_at(repo, sha, f"docs/releases/{version}.md") is not None)
@@ -116,6 +161,7 @@ def check(tag, pr, repo):
 
 def publish(tag, pr, repo, title=None):
     sha, version, out = check(tag, pr, repo)
+    check_local_tagger(repo)
     for line in out:
         print(line)
     git(repo, "tag", "-a", tag, sha, "-m", f"SPLICE87 {version}")
@@ -140,14 +186,18 @@ def publish(tag, pr, repo, title=None):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("action", choices=["check", "publish"])
+    ap.add_argument("action", choices=["promote", "check", "publish"])
     ap.add_argument("tag")
     ap.add_argument("--pr", type=int, required=True)
     ap.add_argument("--repo", default=str(Path(__file__).resolve().parents[1]))
     ap.add_argument("--title")
+    ap.add_argument("--head")
+    ap.add_argument("--base")
     a = ap.parse_args(argv)
     try:
-        if a.action == "check":
+        if a.action == "promote":
+            promote(a.tag, a.pr, a.head, a.base, a.repo)
+        elif a.action == "check":
             for line in check(a.tag, a.pr, a.repo)[2]:
                 print(line)
             print("READY: every gate passed")

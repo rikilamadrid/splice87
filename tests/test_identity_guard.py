@@ -23,7 +23,10 @@ class Guard(unittest.TestCase):
             self.assertFalse(ig.allowed(bad), bad)
 
     def test_violation_found_and_clean_passes(self):
-        self.assertEqual(len(ig.violations("HEAD", repo=self.repo("person@example.com"))), 1)
+        violations = ig.violations("HEAD", repo=self.repo("person@example.com"))
+        self.assertEqual(len(violations), 1)
+        self.assertIn("author, committer", violations[0])
+        self.assertNotIn("person@example.com", violations[0])
         self.assertEqual(ig.violations("HEAD", repo=self.repo("6415272+rikilamadrid@users.noreply.github.com")), [])
 
 
@@ -31,9 +34,12 @@ class Guard(unittest.TestCase):
     SHA = "cab5eb196112c9be4086a5dbdd7ec5fe90702eaf"
     BAD = "person@example.com"
 
-    def test_exception_list_stays_one_commit_one_role(self):
-        """Widening the exception is a deliberate owner decision; this test must be edited with it."""
-        self.assertEqual(ig.PUBLISHED_EXCEPTIONS, {self.SHA: ("author",)})
+    def test_exception_list_covers_only_the_owner_approved_sha_and_roles(self):
+        self.assertEqual(ig.PUBLISHED_EXCEPTIONS, {
+            self.SHA: ("author",),
+            "3470010a010c4b3fc171110e167af24507354acc": ("author",),
+            "0c9589ff11acc6ce53e6764ec0699c21047bdc53": ("author",),
+        })
 
     def test_exception_covers_only_that_sha_and_role(self):
         self.assertEqual(ig.bad_roles(self.SHA, self.BAD, "noreply@github.com"), [])
@@ -48,7 +54,8 @@ class Guard(unittest.TestCase):
         self.assertEqual(len(ig.violations("HEAD", repo=d, exceptions={})), 1)
         only_author = ig.violations("HEAD", repo=d, exceptions={sha: ("author",)})
         self.assertEqual(len(only_author), 1)
-        self.assertIn(f"committer {self.BAD}", only_author[0])
+        self.assertIn("committer identity", only_author[0])
+        self.assertNotIn(self.BAD, only_author[0])
         self.assertNotIn("author", only_author[0].split(": ", 1)[1].replace("committer", ""))
         self.assertEqual(ig.violations("HEAD", repo=d, exceptions={sha: ("author", "committer")}), [])
 

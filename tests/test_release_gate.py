@@ -35,7 +35,31 @@ class Gates(unittest.TestCase):
             with self.assertRaises(R.Gate):
                 R.version_of(bad)
 
+    def test_release_tagger_must_be_the_approved_account_identity(self):
+        with mock.patch.object(R, "git", return_value="Owner <local@example.com> 123 -0800"):
+            with self.assertRaises(R.Gate) as error:
+                R.check_local_tagger(".")
+            self.assertNotIn("local@example.com", str(error.exception))
+        with mock.patch.object(R, "git", return_value="Owner <6415272+rikilamadrid@users.noreply.github.com> 123 -0800"):
+            R.check_local_tagger(".")
 
+    def test_promotion_uses_exact_ancestry_checked_push_and_checks_both_identity_roles(self):
+        base, head = "b" * 40, "a" * 40
+        pr = dict(state="OPEN", isDraft=False, headRefOid=head, baseRefName="main")
+        status = [dict(name=name, status="completed", conclusion="success") for name in ("skill", "macos-render", "secrets")]
+        git_calls = []
+        def fake_git(repo, *args, check=True):
+            git_calls.append(args)
+            return {("rev-parse","origin/main"): base, ("rev-parse","HEAD"): head,
+                    ("ls-remote","--heads","origin","main"): head+"\trefs/heads/main"}.get(args,"")
+        with mock.patch.object(R, "git", side_effect=fake_git), \
+                mock.patch.object(R, "run", return_value=mock.Mock(returncode=0)), \
+                mock.patch.object(R, "gh_json", side_effect=[pr, {"nameWithOwner":"x/y"}, status]), \
+                mock.patch.object(R, "check_identities") as identities, \
+                mock.patch.object(R, "file_at", side_effect=[SKILL, LOG, "notes"]):
+            R.promote("v1.13.0", 1, head, base, ".")
+        identities.assert_called_once_with(".", f"{base}..{head}")
+        self.assertIn(("push","--quiet","origin",f"{head}:refs/heads/main"),git_calls)
 
 
 class PublishInAWorktree(unittest.TestCase):
@@ -62,6 +86,7 @@ class PublishInAWorktree(unittest.TestCase):
 
             with mock.patch.object(R, "check", return_value=("a" * 40, "9.9.9", [])), \
                     mock.patch.object(R, "run", fake_run), mock.patch.object(R, "git", fake_git), \
+                    mock.patch.object(R, "check_local_tagger"), \
                     mock.patch.object(R, "file_at", return_value="# notes\n"):
                 R.publish("v9.9.9", 1, str(repo))
             self.assertEqual(seen["text"], "# notes\n")
