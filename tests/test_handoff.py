@@ -16,6 +16,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 SKILL = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SKILL / "scripts"))
@@ -269,6 +270,79 @@ class Direction(Base):
 
 
 class QaAndReview(Base):
+    def test_early_probe_failures_keep_diagnostics_only_for_the_measured_master(self):
+        import verify_export
+
+        no_video = json.dumps({"streams": [{"codec_type": "audio"}], "format": {"duration": "1"}})
+        cases = (("probe", (1, "", "damaged header"), False),
+                 ("video stream", (0, no_video, ""), False),
+                 ("probe", (1, "", "damaged header"), True))
+        for index, (check, reply, replaced) in enumerate(cases, 1):
+            with self.subTest(check=check, replaced=replaced):
+                master = self.root / "exports" / f"Summer Film v{index:02d}.mp4"
+                write(master, "synthetic master")
+                digest = H.sha_file(master)
+                version = {"n": index, "master": H.rel(self.root, master), "sha256": digest,
+                           "size": master.stat().st_size, "mtime_ns": master.stat().st_mtime_ns}
+                H.update_state(self.root, lambda d: d.update(backend="fablecut", versions=[version]))
+
+                def probe(command):
+                    self.assertEqual(command[0], "ffprobe")
+                    if replaced:
+                        write(master, "replaced during verification")
+                    return reply
+
+                def run_verifier(root, script, *args):
+                    self.assertEqual(script, "verify_export.py")
+                    out = io.StringIO()
+                    with patch.object(sys, "argv", [script, *map(str, args)]), patch.object(verify_export, "sh", probe), \
+                         contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as stopped:
+                        verify_export.main()
+                    report = json.loads((args[1] / f"{master.stem}.qa.json").read_text())
+                    self.assertEqual(report.get("sha256"), None if replaced else digest)
+                    checks = [row["check"] for row in report["results"]]
+                    self.assertEqual(checks, [check, "export identity"] if replaced else [check])
+                    return stopped.exception.code, out.getvalue(), ""
+
+                ctx = self.ctx()
+                qa = H.qa_path(ctx, master)
+                with patch.object(H, "run_tool", run_verifier):
+                    act = H.act_export_qa(ctx)
+                self.assertEqual(act.kind, "blocked")
+                self.assertIsNone(H.ev_export_qa(ctx)[0])
+                if replaced:
+                    self.assertFalse(qa.exists())
+                    self.assertFalse(qa.with_suffix(".md").exists())
+                else:
+                    self.assertEqual(json.loads(qa.read_text())["sha256"], digest)
+                    self.assertIn(f"FAIL: {check}", qa.with_suffix(".md").read_text())
+
+    def test_failed_verifier_cannot_relabel_an_old_pass_as_current(self):
+        master = self.root / "exports" / "Summer Film v01.mp4"
+        write(master, "new synthetic master")
+        digest = H.sha_file(master)
+        v = {"n": 1, "master": "exports/Summer Film v01.mp4", "sha256": digest, "size": master.stat().st_size,
+             "mtime_ns": master.stat().st_mtime_ns}
+        H.update_state(self.root, lambda d: d.update(backend="fablecut", versions=[v]))
+        qa = H.qa_path(self.ctx(), master)
+        old = json.dumps({"sha256": "a" * 64, "verdict": "PASS", "results": [{"check": "decode", "level": "PASS"}]})
+        write(qa, old)
+
+        def fake(root, script, *args, **kw):
+            self.assertEqual(script, "verify_export.py")
+            return 1, "", "missing dependency: ffprobe"
+
+        real = H.run_tool
+        H.run_tool = fake
+        self.addCleanup(setattr, H, "run_tool", real)
+        self.assertEqual(H.act_export_qa(self.ctx()).kind, "blocked")
+        self.assertEqual(qa.read_text(), old)
+        self.assertIsNone(H.ev_export_qa(self.ctx())[0])
+        for rows in ([], [{"check": "resolution", "level": "PASS"}]):
+            with self.subTest(rows=rows):
+                write(qa, json.dumps({"sha256": digest, "verdict": "PASS", "results": rows}))
+                self.assertIsNone(H.ev_export_qa(self.ctx())[0])
+
     def test_audio_qa_findings_are_advisory_and_a_verify_export_failure_still_blocks(self):
         master = self.root / "exports" / "Summer Film v01.mp4"
         write(master, "synthetic master")
@@ -276,12 +350,21 @@ class QaAndReview(Base):
              "mtime_ns": master.stat().st_mtime_ns}
         H.update_state(self.root, lambda d: d.update(backend="fablecut", versions=[v]))
         qa = self.root / "exports" / "qa" / "Summer Film v01.qa.json"
-        results = {"level": "PASS"}
+        results = {"check": "decode", "level": "PASS"}
+        measured_sha = v["sha256"]
 
         def fake(root, script, *args, **kw):
             if script == "verify_export.py":
-                write(qa, json.dumps({"verdict": "pass", "results": [results]}))
-                return (1 if results["level"] == "FAIL" else 0), "", ""
+                self.assertEqual(args[0], master)
+                self.assertEqual(args[1].parent, qa.parent)
+                self.assertNotEqual(args[1], qa.parent)
+                self.assertEqual(args[2:8], ("--platform", "youtube", "--edition-format", "Guided master", "--edition-version", 1))
+                failed = results["level"] == "FAIL"
+                write(args[1] / qa.name, json.dumps({"sha256": measured_sha, "verdict": "FAIL" if failed else "PASS",
+                                                     "results": [results],
+                                                     "edition": {"format": "Guided master", "version": "v01"}}))
+                write(args[1] / "Summer Film v01.qa.md", "synthetic QA notes")
+                return int(failed), "", ""
             return 3, "", "loudness out of range for the platform"          # audio_qa.py
 
         H.update_state(self.root, lambda d: None)
@@ -295,8 +378,16 @@ class QaAndReview(Base):
         self.assertEqual(got.kind, "done", got.message)
         self.assertEqual(got.facts["audio_qa"]["exit"], 3)
         self.assertIn("advisory", got.message)
+        self.assertEqual(qa.with_suffix(".md").read_text(), "synthetic QA notes")
+        self.assertNotIn("edition", json.loads(qa.read_text()))
+        self.assertEqual(H.ev_export_qa(self.ctx())[2], measured_sha)
         results["level"] = "FAIL"                                              # the technical gate is unchanged
         self.assertEqual(H.act_export_qa(self.ctx()).kind, "blocked")
+        self.assertIsNone(H.ev_export_qa(self.ctx())[0])
+        failed_report = qa.read_bytes()
+        results["level"], measured_sha = "PASS", "b" * 64
+        self.assertEqual(H.act_export_qa(self.ctx()).kind, "blocked")
+        self.assertEqual(qa.read_bytes(), failed_report)
 
     def test_a_review_of_an_older_master_is_kept_never_overwritten(self):
         master = self.root / "exports" / "Summer Film v02.mp4"

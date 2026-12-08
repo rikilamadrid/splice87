@@ -172,7 +172,8 @@ def main():
     # ---- container / stream spec
     rc, o, e = sh(["ffprobe", "-v", "error", "-print_format", "json", "-show_format", "-show_streams", str(f)])
     if rc:
-        add("FAIL", "probe", e.strip()[-300:]); return finish(f, out, res, {})
+        add("FAIL", "probe", e.strip()[-300:])
+        return finish(f, out, res, {}, edition)
     pj = json.loads(o)
     v = next((s for s in pj["streams"] if s.get("codec_type") == "video"), None)
     # Match FFmpeg's automatic audio selection, with ties left in stream order.
@@ -181,7 +182,8 @@ def main():
     dur = float(pj["format"].get("duration") or 0)
     spec = {"duration": dur, "size": None}
     if not v:
-        add("FAIL", "video stream", "none"); return finish(f, out, res, spec)
+        add("FAIL", "video stream", "none")
+        return finish(f, out, res, spec, edition)
     w, h = int(v["width"]), int(v["height"])
     rot = 0
     for sd in v.get("side_data_list", []) or []:
@@ -291,7 +293,7 @@ def main():
     return finish(f, out, res, spec, edition)
 
 
-def finish(f, out, res, spec, edition=None):
+def finish(f, out, res, spec, edition):
     identity = {}
     if edition is not None:
         from storage import sha256_file
