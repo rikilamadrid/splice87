@@ -1408,35 +1408,51 @@ class Builder:
                 self.source_digests[key] = hashlib.file_digest(stream, "sha256").hexdigest()
         return self.source_digests[key]
 
-    def canonical_source(self, src, reported_path):
-        expected, sha256 = self.canonical_sources[src]
-        if (not reported_path or os.path.realpath(reported_path) != os.path.realpath(expected)
-                or not os.path.isfile(reported_path) or self.source_digest(reported_path) != sha256):
+    @staticmethod
+    def matching_source_path(expected, reported):
+        return bool(expected and reported and os.path.realpath(reported) == os.path.realpath(expected)
+                    and os.path.isfile(reported))
+
+    def canonical_source(self, src, reported_path, expected, sha256):
+        if not self.matching_source_path(expected, reported_path) or self.source_digest(reported_path) != sha256:
             raise BuildError(f"the native source for {src!r} does not match its verified path and digest", 2)
         return {"path": os.path.realpath(reported_path), "sha256": sha256}
 
     def verify_canonical_inputs(self):
-        for src, (path, _) in self.canonical_sources.items():
-            self.canonical_source(src, path)
+        for src, (path, sha256) in self.canonical_sources.items():
+            self.canonical_source(src, path, path, sha256)
             hits = self.lookup(src, path)
             if len(hits) > 1:
                 raise BuildError(f"the canonical source {src!r} matches multiple project items", 2)
 
     def observed_sources(self, placed, clips):
-        """Read media identity from the project item on each actual clip."""
+        """Verify declared media identities against the project items on the actual clips."""
         live = {clip["clipId"]: clip for clip in clips}
         evidence, cached = {}, {}
         for item, clip_id, _ in placed:
+            src, path = item["src"], item.get("path")
+            has_digest = "source_sha256" in item
+            if not path and not has_digest:
+                continue  # name-only items have no declared file identity to verify
+            sha256 = item.get("source_sha256")
             node_id = live[clip_id].get("projectItemId")
-            key = (item["src"], node_id)
+            key = (src, node_id, path, has_digest, sha256)
             if key not in cached:
                 if node_id is None:
-                    raise BuildError(f"native clip {item['id']!r} has no verified project item ID", 6)
+                    raise BuildError(f"native clip {item.get('id', src)!r} has no verified project item ID", 6)
                 info = self.call("get_project_item_info", nodeId=node_id)
                 if info.get("offline") or info.get("nodeId") not in (None, node_id):
-                    raise BuildError(f"native clip {item['id']!r} has an offline or incorrect project item", 6)
-                cached[key] = {"projectItemId": node_id, **self.canonical_source(item["src"], info.get("mediaPath"))}
-            evidence[item["id"]] = cached[key]
+                    raise BuildError(f"native clip {item.get('id', src)!r} has an offline or incorrect project item", 6)
+                reported_path = info.get("mediaPath")
+                if has_digest:
+                    identity = self.canonical_source(src, reported_path, path, sha256)
+                else:
+                    if not self.matching_source_path(path, reported_path):
+                        raise BuildError(f"the native source for {src!r} does not match its verified path", 2)
+                    identity = {"path": os.path.realpath(reported_path)}
+                cached[key] = {"projectItemId": node_id, **identity}
+            if item.get("id") is not None:
+                evidence[item["id"]] = cached[key]
         return evidence
 
     def lookup(self, src, path=None):
@@ -1451,7 +1467,7 @@ class Builder:
             for hit in hits:
                 if hit.get("offline") or not hit.get("nodeId"):
                     raise BuildError(f"the canonical source {src!r} is offline or lacks a project item ID", 2)
-                self.canonical_source(src, hit.get("mediaPath"))
+                self.canonical_source(src, hit.get("mediaPath"), *self.canonical_sources[src])
             return hits
         hits = [h for h in candidates if h["name"] == src]
         if path:
@@ -1527,8 +1543,8 @@ class Builder:
         """Reuse what the project already holds (by name, media path and size), import the rest in small batches."""
         self.preflight_facts()
         self.preflight_media()
-        for src, (path, _) in self.canonical_sources.items():
-            self.canonical_source(src, path)
+        for src, (path, sha256) in self.canonical_sources.items():
+            self.canonical_source(src, path, path, sha256)
         want = {}
         for it in list(self.vids) + list(self.auds):
             if it.get("path") and it["src"] not in want:

@@ -367,6 +367,62 @@ class Build(unittest.TestCase):
         self.assertIsInstance(refusal, Unsupported)
         self.assertIn("layout", refusal.reason)
 
+    def test_mixed_source_identities_save_and_resume_through_fake_connector(self):
+        digest_media = self.tmp / "digest.png"
+        path_media = self.tmp / "path.png"
+        for path in (digest_media, path_media):
+            path.write_bytes(PNG)
+        plan = {"size": [1920, 1080], "fps": 30, "video": [
+            {"id": "digest", "kind": "img", "src": digest_media.name, "path": str(digest_media), "t0": 0, "t1": 1,
+             "source_sha256": hashlib.sha256(PNG).hexdigest()},
+            {"kind": "img", "src": path_media.name, "path": str(path_media), "t0": 1, "t1": 2},
+        ]}
+        self.plan.write_text(json.dumps(plan))
+        self.pkg.write_text("{}")
+        state = self.tmp / "mixed.json"
+        for flags in ((), ("--resume",)):
+            rc, out, err = self.build("--save", "--no-limiter", *flags, FAKE_STATE=str(state))
+            self.assertEqual(rc, 0, out + err)
+            report = json.loads((self.tmp / "build_Test_v01.json").read_text())
+            self.assertEqual(report["readback_problems"], [])
+            self.assertTrue(report["saved"])
+            self.assertEqual(len(self.calls("overwrite_clip")), 2)
+
+        # Legacy import lookup accepts an online same-size file. Final readback must verify the exact path.
+        wrong_dir = self.tmp / "wrong"
+        wrong_dir.mkdir()
+        wrong_path = wrong_dir / path_media.name
+        wrong_path.write_bytes(PNG)
+        saved = json.loads(state.read_text())
+        saved["items"][path_media.name]["mediaPath"] = str(wrong_path)
+        state.write_text(json.dumps(saved))
+        saves = len(self.calls("save_project"))
+        rc, out, err = self.build("--save", "--no-limiter", "--resume", FAKE_STATE=str(state))
+        self.assertEqual(rc, 2, out + err)
+        self.assertIn(f"{path_media.name!r} does not match its verified path", err)
+        self.assertEqual(len(self.calls("save_project")), saves)
+
+        requests = len(self.calls())
+        digest_media.write_bytes(b"x" * len(PNG))
+        rc, out, err = self.build("--save", "--no-limiter", "--resume", FAKE_STATE=str(state))
+        self.assertEqual(rc, 2, out + err)
+        self.assertIn("cannot verify the declared source SHA-256", err)
+        self.assertEqual(len(self.calls()), requests)
+
+    def test_canonical_build_requires_a_digest_for_every_item(self):
+        media = self.tmp / "path.png"
+        media.write_bytes(PNG)
+        self.plan.write_text(json.dumps({
+            "size": [1920, 1080], "fps": 30, "canonical_tracks": [{"id": "V1", "kind": "video"}],
+            "video": [{"id": "still", "kind": "img", "src": media.name, "path": str(media), "t0": 0, "t1": 1,
+                       "track_id": "V1"}],
+        }))
+        self.pkg.write_text("{}")
+        rc, out, err = self.build()
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("a canonical native item needs a source path and SHA-256", err)
+        self.assertFalse(self.log.exists())
+
     def test_canonical_compile_refuses_equal_basenames_and_preserves_a_mixed_rate_trim(self):
         for directory in ("left", "right"):
             folder = self.tmp / directory
