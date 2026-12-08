@@ -658,6 +658,15 @@ def _close(a, b, tol=.01):
     return isinstance(a, (int, float)) and not isinstance(a, bool) and math.isfinite(a) and abs(a - b) <= tol
 
 
+def registered_pivot(config, dimensions):
+    """Return the chosen source pixel and its position after centred cover-fit."""
+    iw, ih = dimensions
+    width, height = config['width'], config['height']
+    fit = max(width / iw, height / ih)
+    ax, ay = config['pivot'][0] * iw, config['pivot'][1] * ih
+    return (ax, ay), (width / 2 + (ax - iw / 2) * fit, height / 2 + (ay - ih / 2) * fit)
+
+
 def verify_evidence(evidence, config, media):
     """Readback must prove the composite, not just that a comp exists."""
     if evidence.get('layers') != expected_layers(config):
@@ -688,9 +697,17 @@ def verify_evidence(evidence, config, media):
         if f.get('paper') is not config['paper_ground']:
             raise ValueError('paper ground readback does not match the request')
     elif r == 'registered_pair':
-        a, p = f.get('anchor'), f.get('position')
-        if not (isinstance(a, list) and len(a) == 2 and a[0] == a[1] and isinstance(p, list) and len(p) == 2 and p[0] == p[1]):
-            raise ValueError('photo and cutout are not registered (anchor/position differ)')
+        dimensions = [seen[0].get('width'), seen[0].get('height')]
+        if not all(isinstance(d, int) and not isinstance(d, bool) and d > 0 for d in dimensions):
+            raise ValueError('registered photograph dimensions missing')
+        anchor, position = registered_pivot(config, dimensions)
+        for key, expected in (('anchor', anchor), ('position', position)):
+            vectors = f.get(key)
+            if not isinstance(vectors, list) or len(vectors) != 2 or not all(
+                isinstance(v, list) and len(v) in (2, 3) and _close(v[0], expected[0]) and _close(v[1], expected[1])
+                and (len(v) == 2 or _close(v[2], 0)) for v in vectors
+            ):
+                raise ValueError('photo and cutout are not registered at the requested pivot (' + key + ')')
         if f.get('position_keys') != [0, 0]:
             raise ValueError('the pivot must stay pinned (no position keys)')
         for key in ('photo_scale', 'cutout_scale'):

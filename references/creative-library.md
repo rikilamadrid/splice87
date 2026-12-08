@@ -4,6 +4,8 @@ A curated working library, not a list of techniques to imitate. Refresh through 
 
 Evidence is deliberately limited: official descriptions and creator-written explanations were read; four public display stills were inspected for the radar. Full reference films and sound were not inspected. Published chapter times are navigation aids, never measured edits.
 
+For original animated scenes, use [character acting and voice direction](animation-acting.md) to plan performance, auditions and editable shot acceptance.
+
 ## Active radar — three discoveries
 
 This is a starter set. Consult the director’s own pinned references in `~/.splice87/library/INDEX.md` and their taste in `~/.splice87/creative-profile.md` first. For reusable principles and recipes distilled from these creators (and how to rebuild them with our tools), use `references/creative-radar.md`. The radar adds three perspectives around those references.

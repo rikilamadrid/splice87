@@ -283,7 +283,8 @@ def readiness_probe(app, output_dir):
     return report
 
 
-def run_script(app, script_path, output_dir, verify=None, pre_dispatch=None, estimate=None):
+def run_script(app, script_path, output_dir, verify=None, pre_dispatch=None, estimate=None,
+               separate_receipt=False):
     """Only called by typed recipe builders after regenerating/checking their package.
 
     AppleScript receives the script path as argv, never interpolated code. An OS
@@ -316,7 +317,8 @@ def run_script(app, script_path, output_dir, verify=None, pre_dispatch=None, est
         if p.returncode:
             raise AdobeError('Adobe refused/failed. Check macOS Automation permission or app dialog; do not retry: ' + p.stderr.strip())
         script_sha = hashlib.sha256(script.read_bytes()).hexdigest()
-        atomic_json(out / 'transport.json', {'app': app, 'state': 'returned', 'script_sha256': script_sha,
+        receipt = f'{script.stem}-transport.json' if separate_receipt else 'transport.json'
+        atomic_json(out / receipt, {'app': app, 'state': 'returned', 'script_sha256': script_sha,
                     'stdout': p.stdout.strip(), 'readiness': readiness,
                     'attestation': transport_attestation(app, script_sha, lease['generation'])})
         if verify is not None:

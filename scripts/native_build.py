@@ -395,8 +395,8 @@ def layer_path(spec_root, file, project=None):
     raise BuildError(f"layer file missing: {file} (looked next to the spec and under the project root)")
 
 
-def load_plan(plan_path, pkgs, fps=None, project=None, gfx_bin="03 Graphics"):
-    plan = json.loads(Path(plan_path).read_text())
+def load_plan(plan_path, pkgs, fps=None, project=None, gfx_bin="03 Graphics", *, plan_data=None):
+    plan = json.loads(Path(plan_path).read_text() if plan_data is None else plan_data)
     fps = frame_rate(fps if fps is not None else (plan.get("fps") or 30))
     if "size" not in plan:
         raise BuildError("plan has no size [W, H]")
@@ -1145,14 +1145,14 @@ class Builder:
         self.check_journal_on_disk()
         self.ckpt_mark = self.ops
 
-    def durable_save(self, placed):
+    def durable_save(self, placed, *, require_write=False):
         """Save the project and verify it: the open project is still the expected one (name, path inside the
         project root, nothing else open), the lease is still held, and the project file on disk is non-empty and
         was written by this save. Anything else stops the build: a checkpoint that cannot be shown saved is not one."""
         a = self.a
         try:
             saved = save_and_verify(self.call, a.expect_project, a.project,
-                                    before=lambda: (self.verify_lease(), self.verify_active()))
+                                    before=lambda: (self.verify_lease(), self.verify_active()), require_write=require_write)
         except SaveUnverified as e:
             self.j.append(ev="checkpoint", why="save", ops=self.ops, placed=len(placed), verified=True, saved=False,
                           problem=e.why)
@@ -2134,8 +2134,9 @@ class Builder:
                               t0=item["t0"], t1=item["t1"], track=evidence["trackIndex"], hash=spec_hash(item),
                               clipId=cid, evidence=evidence))
         saved_final = None
+        guided_paths = getattr(a, "guided_paths", None)
         if (a.save or self.production) and not problems:
-            saved_final = self.durable_save([cid for _, cid, _ in placed])
+            saved_final = self.durable_save([cid for _, cid, _ in placed], require_write=bool(guided_paths))
         self.j.append(ev="state", name=self.seqname, sequenceId=self.seqid, items=items, saved=bool(saved_final),
                       readback_problems=len(problems), markers=normalise_markers(self.plan.get("markers") or []))
         report = dict(sequence=self.seqname, plan=str(a.plan), packages=[str(p) for p in a.pkg],
@@ -2147,6 +2148,19 @@ class Builder:
                                                                        if r["status"] != "ok"]),
                     native_cost=dict(self.stats.as_dict(), operations=self.ops, lean_reads=self.lean), **report_extra)
 
+        if guided_paths and saved_final and not problems:
+            from handoff import artifact_sha
+            self.verify_lease()
+            self.verify_active(strong=True)
+            timeline_sha = timeline_fingerprint(clips)
+            if timeline_fingerprint(self.actual()) != timeline_sha:
+                raise BuildError("the timeline changed across the final Premiere save; the edition has no guided receipt", 2)
+            if artifact_sha(guided_paths.plan) != a.guided_plan_sha256:
+                raise BuildError("the guided plan changed during the build; the saved edition has no guided receipt", 2)
+            report["guided"] = dict(evidence_level="native", plan_sha256=a.guided_plan_sha256, plan_subject_sha256=a.guided_plan_subject,
+                                    project=str(guided_paths.project), project_sha256=artifact_sha(guided_paths.project),
+                                    sequence_id=str(self.seqid), timeline_sha256=timeline_sha,
+                                    export=str(guided_paths.export))
         if self.plan.get("canonical_tracks") is not None and not problems:
             report["observed_sequence"] = self.seq_info()
             report["observed_clips"] = clips
@@ -2179,6 +2193,9 @@ class Builder:
     def _run(self, vmap, vt, nv, amap, at, na):
         a = self.a
         self.project_path = check_open_project(self.call, a.expect_project, a.project)["path"]
+        guided = getattr(a, "guided_paths", None)
+        if guided and Path(self.project_path) != guided.project:
+            raise BuildError(f"the open project is not the exact guided project {guided.project}", 7)
         existing = self.named_sequence(self.call("get_sequences"), a.name)
         signature = self.build_signature(vmap, amap)
         if not self.resume:
@@ -2674,6 +2691,7 @@ def main(argv=None):
     ap.add_argument("--remove-empty-tracks", action="store_true", help="after a clean readback, on the new sequence only")
     ap.add_argument("--timeout", type=float, help="seconds per connector call")
     ap.add_argument("--report", help="where to write the build report (default: next to the plan)")
+    ap.add_argument("--guided-plan-subject", help="the current splice.py Build stop's plan digest, to produce a guided receipt")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--resume", action="store_true",
                     help="continue an interrupted build or update: read Premiere's real state (items, sequence, "
@@ -2750,7 +2768,23 @@ def main(argv=None):
     try:
         if a.limiter_ceiling is not None:
             levels.db_to_limiter(a.limiter_ceiling)            # 0 .. -100 dB, else a usage error
-        plan, fps, vids, auds = load_plan(a.plan, a.pkg, a.fps, a.project, a.gfx_bin)
+        plan_data = None
+        if a.guided_plan_subject:
+            from handoff import guided_native_build
+            if (not a.project or not a.expect_project or not a.report or not a.save or a.retention != "report"
+                    or a.update or a.assume_lease or a.disposable or a.pkg or a.fps or prc.simulated_connector()):
+                raise BuildError("guided Build needs the exact project, plan, name and report from splice.py status, "
+                                 "with a live connector, --save --retention report, and the frame rate and items from editing/plan.json", 1)
+            try:
+                a.guided_paths, plan_data, a.guided_plan_sha256 = guided_native_build(
+                    a.project, a.guided_plan_subject, a.name, a.plan, a.report, a.expect_project)
+            except (OSError, ValueError) as e:
+                raise BuildError(f"guided Build refused: {e}", 2) from e
+            if a.guided_paths.report.exists() or a.guided_paths.report.is_symlink():
+                raise BuildError("the guided build report already exists; preserve it and check the finish or resolve the edition", 2)
+        plan, fps, vids, auds = load_plan(a.plan, a.pkg, a.fps, a.project, a.gfx_bin, plan_data=plan_data)
+        if a.guided_plan_subject and any(item.get("kind") == "mov" for item in plan.get("video", [])):
+            raise BuildError("this plan requires a graphics package. Guided Build currently accepts only items placed directly from editing/plan.json", 2)
         validate_plan(vids, auds, plan, fps)
         if a.update:
             require_ids(vids, auds)
@@ -2829,6 +2863,8 @@ def main(argv=None):
             connected, text = client.status(wait=15)
             if not connected:
                 raise prc.ClientError(prc.NOT_CONNECTED, 5)
+            if a.guided_plan_subject and prc.simulated_connector(client):
+                raise BuildError("guided Build needs the live Premiere connector", 2)
             gate = host_memory.MemoryGate(host_memory.Policy(
                 app_stop_mb=a.memory_stop_gb * 1024 if a.memory_stop_gb else None,
                 swap_stop_mb=a.swap_stop_gb * 1024, swap_growth_stop_mb=a.swap_stop_gb * 512,
@@ -2861,7 +2897,19 @@ def main(argv=None):
         volumes.check()
         if report.get("paused") and out.exists():
             out = out.with_name(out.stem + ".paused.json")      # never clobber an earlier complete report
-        out.write_text(json.dumps(report, indent=1) + "\n")
+        if a.guided_plan_subject:
+            if report.get("guided"):
+                from handoff import artifact_sha
+                lease()
+                if (artifact_sha(a.guided_paths.project) != report["guided"]["project_sha256"]
+                        or artifact_sha(a.guided_paths.plan) != a.guided_plan_sha256):
+                    raise BuildError("the guided plan or project changed before the build receipt could be recorded", 2)
+                out.parent.mkdir(parents=True, exist_ok=True)
+                with out.open("x", encoding="utf-8") as stream:
+                    json.dump(report, stream, indent=1)
+                    stream.write("\n")
+        else:
+            out.write_text(json.dumps(report, indent=1) + "\n")
         if plan.get("canonical_tracks") is not None and report.get("native_cost"):
             # These are observed builder calls. Reopening is a separate acceptance step.
             events = {"tool_calls": report["native_cost"]["calls"], "save_reopen": "untested"}

@@ -357,8 +357,18 @@ def tool(name, args):
         state["sequences"].append(copy)
         state["items"][args["newName"]] = {"nodeId": "s" + copy["id"][4:], "name": args["newName"], "type": "sequence"}
         return text(seq_summary(copy), {"changes": ["sequence"]})
-    if name == "delete_sequence":
-        target = next((q for q in state["sequences"] if args.get("sequence") in (q.get("id"), q["name"])), None)
+    if name in ("delete_sequence", "delete_inactive_sequence"):
+        if name == "delete_inactive_sequence":
+            target = next((q for q in state["sequences"] if q["id"] == args.get("sequenceId")), None)
+            if (not target or target["name"] != args.get("sequenceName")
+                    or args.get("projectPath") != os.environ.get("FAKE_PROJECT_PATH") or os.environ.get("FAKE_OTHER_OPEN")):
+                return text({"error": "project or sequence identity changed"}, error=True)
+            if os.environ.get("FAKE_ACTIVATE_AT_DELETE") == target["name"]:
+                state["active"] = target["name"]
+            if active_unknown() or state.get("active") == target["name"]:
+                return text({"error": "active sequence cannot be removed"}, error=True)
+        else:
+            target = next((q for q in state["sequences"] if args.get("sequence") in (q.get("id"), q["name"])), None)
         if target is None:
             return text({"error": f"no sequence {args.get('sequence')!r}"}, error=True)
         if os.environ.get("FAKE_DELETE_FAIL") == target["name"]:
@@ -538,7 +548,8 @@ for line in sys.stdin:
         reply(rid, {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}},
                     "serverInfo": {"name": "premiere-connector", "version": "0-fake"}})
     elif method == "tools/list":
-        reply(rid, {"tools": [{"name": t, "inputSchema": {"type": "object"}} for t in TOOLS]})
+        available = TOOLS if os.environ.get("FAKE_LEGACY_DELETE_ONLY") else [*TOOLS, "delete_inactive_sequence"]
+        reply(rid, {"tools": [{"name": t, "inputSchema": {"type": "object"}} for t in available]})
     elif method == "tools/call":
         name = msg["params"]["name"]
         if name == os.environ.get("FAKE_HANG"):
@@ -553,6 +564,11 @@ for line in sys.stdin:
             if state["mutations"] == int(os.environ.get("FAKE_LEASE_LOSE_AFTER", "0")) and os.environ.get("FAKE_LEASE_FILE"):
                 with open(os.environ["FAKE_LEASE_FILE"], "w") as f:
                     f.write("lost")
+        if name == os.environ.get("FAKE_CHANGE_CLIP_AFTER"):
+            seq()["clips"][0]["end"] += 0.125
+        if mutating and state["mutations"] == int(os.environ.get("FAKE_PROJECT_SWITCH_AT", "0")):
+            current_path = Path(os.environ["FAKE_PROJECT_PATH"])
+            os.environ["FAKE_PROJECT_PATH"] = str(current_path.parent / "other" / current_path.name)
         if mutating and state["mutations"] == int(os.environ.get("FAKE_SWITCH_AT", "0")):
             if not any(q["name"] == "Other (switched to)" for q in state["sequences"]):
                 state["sequences"].insert(0, {"name": "Other (switched to)", "id": "other", "videoTracks": 1,

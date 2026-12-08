@@ -156,6 +156,37 @@
    "provenance": "fetched on demand, never committed"
   },
   {
+   "id": "blender",
+   "name": "Blender",
+   "kind": "application",
+   "distribution": "not-bundled",
+   "use": "optional Grease Pencil Phase 1 fixture rendering (blender_pilot.py)",
+   "licence": "GNU General Public License version 3 or later for Blender binary distributions",
+   "spdx": "GPL-3.0-or-later",
+   "licence_status": "verified",
+   "evidence": [
+    "https://www.blender.org/about/license/ states the licence for Blender binaries (read 2026-12-08)"
+   ],
+   "source": "https://www.blender.org/about/license/",
+   "provenance": "operator supplies the official pinned binary from blender.org"
+  },
+  {
+   "id": "blender-phase1-adapter",
+   "name": "SPLICE87 Blender Phase 1 adapter",
+   "kind": "tool",
+   "distribution": "user-supplied",
+   "use": "optional GPL fixture adapter executed by Blender",
+   "licence": "GNU General Public License version 3 or later",
+   "spdx": "GPL-3.0-or-later",
+   "licence_status": "documented",
+   "evidence": [
+    "The separately supplied adapter ships with its GPL-3.0-or-later notice and licence",
+    "references/blender-pilot.md documents the verified SHA-256 handoff"
+   ],
+   "source": null,
+   "provenance": "original GPL adapter supplied by the operator and matched to the pilot by SHA-256"
+  },
+  {
    "id": "davinci-resolve",
    "name": "DaVinci Resolve",
    "kind": "application",

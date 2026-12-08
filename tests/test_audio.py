@@ -155,6 +155,57 @@ def export_measurement_evidence(td):
     return ok
 
 
+def picture_only_continuity(td):
+    ffmpeg = ["ffmpeg", "-nostdin", "-v", "error"]
+    before = td / "continuity-before.mp4"
+    picture = td / "continuity-picture.mp4"
+    audio = td / "continuity-audio.mp4"
+    shifted = td / "continuity-shifted.mp4"
+    switched = td / "continuity-switched.mp4"
+    silent = td / "continuity-silent.mp4"
+    subprocess.run(ffmpeg + ["-f", "lavfi", "-i", "testsrc2=s=64x64:r=10:d=1",
+                             "-f", "lavfi", "-i", "sine=r=48000:d=1",
+                             "-f", "lavfi", "-i", "sine=f=613:r=48000:d=1",
+                             "-map", "0:v", "-map", "1:a", "-map", "2:a",
+                             "-disposition:a:0", "default", "-disposition:a:1", "0",
+                             "-c:v", "mpeg4", "-c:a", "aac", str(before)], check=True)
+    base = ffmpeg + ["-i", str(before)]
+    subprocess.run(base + ["-map", "0", "-vf", "negate", "-c:v", "mpeg4", "-c:a", "copy", str(picture)], check=True)
+    subprocess.run(base + ["-map", "0", "-c", "copy", "-c:a:1", "aac", "-filter:a:1", "volume=0.5",
+                           str(audio)], check=True)
+    subprocess.run(base + ["-itsoffset", "0.25", "-i", str(before), "-map", "0:v", "-map", "1:a",
+                           "-c", "copy", str(shifted)], check=True)
+    subprocess.run(base + ["-map", "0", "-c", "copy", "-disposition:a:0", "0", "-disposition:a:1", "default",
+                           str(switched)], check=True)
+    subprocess.run(base + ["-map", "0:v", "-c", "copy", str(silent)], check=True)
+
+    def compare(other):
+        return run(S / "audio_qa.py", "continuity", before, other)
+
+    result = compare(picture)
+    report = json.loads(result.stdout)
+    ok = check("continuity binds unchanged decoded audio to two different exports",
+               result.returncode == 0 and report["matched"] and report["before"]["sha256"] != report["after"]["sha256"]
+               and len(report["after"]["streams"]) == 2)
+    result = compare(audio)
+    report = json.loads(result.stdout)
+    first, second = report["before"]["streams"], report["after"]["streams"]
+    ok &= check("continuity detects a change on the alternate audio stream",
+                result.returncode == 1 and not report["matched"] and first[0] == second[0] and first[1] != second[1])
+    ok &= check("continuity detects retimed audio", compare(shifted).returncode == 1)
+    result = compare(switched)
+    report = json.loads(result.stdout)
+    first, second = report["before"]["streams"], report["after"]["streams"]
+    ok &= check("continuity detects a switched playback default even when both decoded tracks match",
+                result.returncode == 1 and not report["matched"]
+                and [row["default"] for row in first] == [True, False]
+                and [row["default"] for row in second] == [False, True]
+                and [row["sha256"] for row in first] == [row["sha256"] for row in second])
+    result = compare(silent)
+    ok &= check("continuity rejects a missing audio stream", result.returncode == 2 and not result.stdout)
+    return ok
+
+
 def main():
     ok = True
     r = run(S / "audio_qa.py", "--self-test")
@@ -187,6 +238,7 @@ def main():
         print(("PASS  " if c3 else "FAIL  ") + "audio_qa on a video file")
         ok &= c3
         ok &= export_measurement_evidence(td)
+        ok &= picture_only_continuity(td)
         ok &= audio_aware(td)
     print("tests", "PASSED" if ok else "FAILED")
     return 0 if ok else 1

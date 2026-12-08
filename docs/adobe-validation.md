@@ -84,7 +84,8 @@ Recipe facts checked in (a) and measurements in (e):
   rotation and opacity keys and its first key at `0.2 + i x 0.5` s. QA: picture empty of photographs before the
   first beat, and each landing changes more than 0.3 % of pixels.
 - `registered_pair`: photo, word, cutout (top to bottom), equal anchors and positions, no position keys, scale
-  100->103 and 100->108 % of cover-fit. QA: the pivot patch (the figure's head) changes less than half as much as
+  100->103 and 100->108 % of cover-fit. Readback compares each layer to the requested source pivot and its
+  position after cover-fit. QA: the pivot patch (the figure's head) changes less than half as much as
   the picture 30 % away. Visual: the cutout stays on its figure at frame 0; the word passes behind the figure where they overlap.
 - `mask_reveal`: one mask, 2 keys, 8 vertices (rounded), feather 24 px; video starts at its own 0 s. QA: coverage
   grows in at least 3 steps to 97 % or more, and halfway its centroid is in the top half (`down`).
@@ -96,6 +97,13 @@ Recipe facts checked in (a) and measurements in (e):
 
 Watch for: an "Interpret Footage" dialog on import (stop; record it; the recipe sets straight alpha only after a
 silent import), a missing `Lossless with Alpha` template, fonts substituted in the word or matte.
+
+For the real-photo acceptance pass, use a disposable, licensed photograph and its full-size cutout with a
+visible, textured pivot and a documented right to process it. Record the source dimensions, image and cutout
+digests, chosen pivot, comp dimensions and intended appearance. Inspect the render at registration, midway
+and after the push. Check the subject edge, type occlusion and relative motion. Repeat in portrait if the
+accepted capability includes portrait. A pivot that falls outside the frame after cover-fit needs a different
+crop or pivot before it can be measured.
 
 ### 3. Photoshop
 
@@ -117,6 +125,12 @@ ffmpeg -v error -i "$WORK/subject_cutout_v01/subject.png" -i "$WORK/media/mask.p
 | `subject_external_v01` | same | as above with feather 2; the mask matches `mask.png` (visual, soft edge) |
 | `subject_cutout_v01` | same | the PNG alpha equals the cutout's alpha: PSNR above 40 dB in the command above |
 | `layout_*_v01` | `layout.psd`, `layout.png`, `layout-report.json`, `native-verification.json`, sidecar | 2 Smart Objects, both masked; 2 clipped adjustments (Gradient Map, Levels); `smart_filters` `[1, 0]`; 2 text layers; size 1280x720, 1080x1350, 1080x1920. Visual: halftone dots in two inks on photo 1, levels on photo 2, type legible; Replace Contents on a Smart Object keeps crop and treatments |
+
+Prove editability on separate disposable copies of the saved documents. In Photoshop, change a mask or replace
+a Smart Object, save, reopen and inspect that change and the retained crop or treatments. In After Effects,
+change one transform key or the timing of an editable layer, save and reopen the copied AEP, and render it to
+a separate location. Record the updated property, changed frames and the original and revised file digests.
+Keep this operator evidence with the private validation record.
 
 ### 4. Premiere hand-off (optional; only with a free Premiere and its own startup lease)
 

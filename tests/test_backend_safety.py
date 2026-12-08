@@ -251,6 +251,26 @@ class Leases(unittest.TestCase):
                 self.assertEqual([x["action"] for x in report["leases"]], ["already-held"])
         self.assertTrue(self.lease.exists(), "a lease the operator claimed is not ours to release")
 
+    def test_storage_guard_leaves_recovery_records_without_writing_to_replaced_state_path(self):
+        state = self.lease.parent
+        identity = state.lstat()
+        detached = self.tmp / "detached-state"
+
+        def verify():
+            if not os.path.samestat(state.lstat(), identity):
+                raise OSError("project state changed identity")
+
+        with self.quiet(), self.assertRaisesRegex(safety.LeaseRefused, "lease release skipped"):
+            with self.hold(storage_check=verify):
+                state.rename(detached)
+                state.mkdir()
+        self.assertTrue((detached / self.lease.name).is_file())
+        self.assertFalse(any(state.iterdir()))
+        with self.assertRaisesRegex(OSError, "changed identity"):
+            with self.hold(storage_check=verify):
+                self.fail("acquired a lease on the replacement path")
+        self.assertFalse(any(state.iterdir()))
+
     # ---- the gates of `session.py claim` apply to hold() too (one shared claim_gates)
     def test_an_unauthorised_environment_cannot_hold_and_nothing_is_written(self):
         self.authorise(False)

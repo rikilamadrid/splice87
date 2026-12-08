@@ -25,6 +25,10 @@ Compare trims from the same take for replayed actions or gestures. Verify a sepa
 
 Before presentation, review chapters sampled throughout each rendered edition. Check the opening promise, the payoff, changes in energy, geographic orientation, title holds, and whether photographs and live motion each serve the scene. Evaluate portrait framing and timing in the portrait render. Record exact approved study and export revisions, source clocks, checked times, and who watched or listened. Keep creative notes distinct from decoder measurements and model-inferred observations.
 
+For an archival extension, inspect the newly included decoded source range for cuts, fades and unrelated shots. Confirm the last intended source frame and the first excluded frame, then compare the affected edit with the actual render. Include the final visible picture under any closing graphic. Record an intentional internal cut in the read-out.
+
+For production listening acceptance, name the exact export and have a person listen through the complete edition. Record who listened and when, with timecodes for source audibility, music recession and return, changes in dynamics, and continuity between scenes. Use the foreground map or aligned stems to check a duck against the planned event. A programme loudness reading describes the mix as a whole. Hearing the source clearly in context and the effectiveness of the transition require listening.
+
 ## What the reviewer can actually perceive
 
 State this at the top of every review, because it limits every judgement below it.

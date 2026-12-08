@@ -92,6 +92,17 @@ def connector_paths():
     return (str(Path(node).expanduser()), str(Path(server).expanduser())) if node and server else None
 
 
+def simulated_connector(client=None):
+    """Recognize the test boundary and the fake connector even when selected by the local config or a symlink."""
+    if os.environ.get("SPLICE87_APP_BOUNDARY") == "fake":
+        return True
+    paths = connector_paths()
+    server = Path(os.environ.get("FILM_EDITOR_CONNECTOR_SERVER") or (paths[1] if paths else ""))
+    if server.name.startswith("fake") or server.resolve().name.startswith("fake"):
+        return True
+    return client is not None and "fake" in str(client.server_info.get("version", "")).lower()
+
+
 def _rules(path):
     """Deny patterns for this server in one settings file: tool names or globs; '*' denies every tool."""
     try:
@@ -110,7 +121,10 @@ def _rules(path):
 
 
 def is_denied(tool, patterns):
-    return any(tool == p or fnmatch.fnmatchcase(tool, p) for p in patterns)
+    # The guarded deletion still performs the operation that legacy project rules may forbid.
+    operations = (tool, "delete_sequence") if tool == "delete_inactive_sequence" else (tool,)
+    return any(operation == pattern or fnmatch.fnmatchcase(operation, pattern)
+               for operation in operations for pattern in patterns)
 
 
 def default_denied():
@@ -162,9 +176,10 @@ class Client:
         threading.Thread(target=self._pump, args=(self.proc.stdout, self.lines), daemon=True).start()
         threading.Thread(target=self._drain, daemon=True).start()
         try:
-            self.request("initialize", {"protocolVersion": PROTOCOL, "capabilities": {},
+            init = self.request("initialize", {"protocolVersion": PROTOCOL, "capabilities": {},
                                         "clientInfo": {"name": "film-editor", "version": "1"}},
                          timeout=INIT_TIMEOUT, label="initialize")
+            self.server_info = init.get("serverInfo") or {}
             self.notify("notifications/initialized")
         except BaseException:
             self.close()

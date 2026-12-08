@@ -12,6 +12,7 @@ import subprocess
 from pathlib import Path
 
 import adobe_ae
+import adobe_ae_composite as composite
 from adobe_common import AdobeError, atomic_json
 
 SCALE_W = 320
@@ -237,11 +238,10 @@ def photo_collage(movie, config, package=None):
 
 def registered_pair(movie, config, package):
     media = {m['role']: m for m in json.loads((Path(package) / 'package.json').read_text())['media']}
-    iw, ih = media['photo']['dimensions']
     W, H = config['width'], config['height']
-    base = max(W / iw, H / ih)
-    px = W / 2 + (config['pivot'][0] * iw - iw / 2) * base
-    py = H / 2 + (config['pivot'][1] * ih - ih / 2) * base
+    _, (px, py) = composite.registered_pivot(config, media['photo']['dimensions'])
+    if not (0 <= px < W and 0 <= py < H):
+        raise AdobeError('The requested pivot is outside the visible frame after cover-fit')
     a, b = _index(config, config['move'][0] + 1 / config['fps']), _index(config, config['move'][1] - 1 / config['fps'])
     w, h, fr = frames(movie, config, [a, b])
     s = w / W
@@ -275,7 +275,6 @@ def source_frame(path, t, w, h):
 
 
 def footage_window(movie, config, package):
-    import adobe_ae_composite as composite
     manifest = json.loads((Path(package) / 'package.json').read_text())
     footage = [m for m in composite.check_media(package, manifest, config) if m['role'] == 'footage'][0]['file']
     t = min(config['push'][1] + 2 / config['fps'], config['duration'] - 1 / config['fps'])

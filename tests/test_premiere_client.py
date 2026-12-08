@@ -34,6 +34,22 @@ def free_port():
         return s.getsockname()[1]
 
 
+class ConnectorIdentity(unittest.TestCase):
+    def test_simulation_detected_from_config_symlink_and_server_identity(self):
+        with mock.patch.object(sys, "path", [str(SKILL / "scripts"), *sys.path]):
+            import premiere_client
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {}, clear=True):
+            alias = Path(tmp) / "connector"
+            alias.symlink_to(FAKE)
+            with mock.patch.object(premiere_client, "connector_paths", return_value=(sys.executable, str(alias))):
+                self.assertTrue(premiere_client.simulated_connector())
+            regular = str(Path(tmp) / "connector.js")
+            with mock.patch.object(premiere_client, "connector_paths", return_value=("node", regular)):
+                self.assertFalse(premiere_client.simulated_connector())
+                client = argparse.Namespace(server_info={"version": "0-fake"})
+                self.assertTrue(premiere_client.simulated_connector(client))
+
+
 class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="fe-prc-"))
@@ -82,6 +98,13 @@ class Client(Base):
                          sorted({"save_project_as", "close_project", "create_proxy", "relink_media",
                                  "set_scratch_disks", "set_xmp_metadata"}))
         self.assertEqual(set(self.sent_tools()), {"get_status"}, "no denied tool may reach the server")
+
+    def test_legacy_deletion_deny_also_refuses_direct_guarded_call(self):
+        (self.project / ".claude" / "settings.json").write_text(json.dumps(
+            {"permissions": {"deny": ["mcp__premiere-connector__delete_sequence"]}}))
+        rc, output, error = self.client("call", "delete_inactive_sequence", "--project", str(self.project))
+        self.assertEqual(rc, 2, output + error)
+        self.assertNotIn("delete_inactive_sequence", self.sent_tools())
 
     def test_project_can_add_denied_tools_but_not_remove_any(self):
         (self.project / ".claude" / "settings.json").write_text(json.dumps(

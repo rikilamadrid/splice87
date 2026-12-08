@@ -34,10 +34,7 @@ OWN_LOG = "app-lifecycle.json"          # projects this production created or op
 def fake_boundary():
     """True in unit tests (SPLICE87_APP_BOUNDARY=fake, set by the test kit) or when the configured connector is a fake
     server: nothing may launch, quit or drive a real application. Native tests live in tests/native/ (SPLICE87_NATIVE=1)."""
-    if os.environ.get("SPLICE87_APP_BOUNDARY") == "fake":
-        return True
-    server = os.environ.get("FILM_EDITOR_CONNECTOR_SERVER", "")
-    return Path(server).name.startswith("fake")
+    return pc.simulated_connector()
 
 
 class Refused(Exception):

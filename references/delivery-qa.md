@@ -87,6 +87,14 @@ python3 -I "$SKILL_DIR/scripts/render_match.py" "<project root>/.film-editor/bui
 
 ### Audio QA: `scripts/audio_qa.py`
 
+After a picture-only repair, compare the affected edition with the approved mix export. Save the JSON in the production's private QA folder.
+
+```sh
+python3 scripts/audio_qa.py continuity BEFORE.mp4 AFTER.mp4 > picture-repair-audio.json
+```
+
+Exit 0 means every audio stream matched on decoded samples, frame boundaries, timestamps, audio format and its playback default. Exit 1 reports a difference. Exit 2 means the check could not complete. The report binds the comparison to both full-file SHA-256 values. A new encode or different audio frame boundaries can change the report, so investigate differences before inheriting an audio approval. Verify picture-relative sync and any new sound contacts in the rendered edition. Keep the comparison with the rendered cut-edge checks and the fresh delivery QA for the repaired export.
+
 ```bash
 python3 -I "$SKILL_DIR/scripts/audio_qa.py" FILE [--compare B] [--out DIR] [--platform youtube|reel] \
   [--target LUFS] [--tp-limit -2] [--window 1.0] [--sections FILE.json] [--section-len 15] [--b-offset S] [--strict]

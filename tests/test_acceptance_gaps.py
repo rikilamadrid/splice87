@@ -166,6 +166,28 @@ class ReadbackEvidence(unittest.TestCase):
                 open_client.assert_not_called()
                 self.assertFalse(log.exists())
 
+    def test_explicit_report_folder_preserves_containment_and_native_guard(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            production, evidence_dir = root / "production", root / "private evidence"
+            production.mkdir()
+            evidence_dir.mkdir()
+            project = production / "Fixture.prproj"
+            project.touch()
+            seq = (self.sequence["name"], self.sequence["id"])
+            with patch("native_guard.require", side_effect=SystemExit("no lease")) as guard, \
+                    patch("premiere_client.open_client") as open_client:
+                with self.assertRaisesRegex(ValueError, "evidence folder"):
+                    evidence.capture_readback(production, root / "unrelated.json", project, *seq,
+                                              evidence_dir=evidence_dir)
+                guard.assert_not_called()
+                with self.assertRaisesRegex(SystemExit, "no lease"):
+                    evidence.capture_readback(production, evidence_dir / "seed.json", project, *seq,
+                                              evidence_dir=evidence_dir)
+                guard.assert_called_once_with(production)
+                open_client.assert_not_called()
+                self.assertEqual(list(evidence_dir.iterdir()), [])
+
     def test_capture_reads_only_verified_identity_and_keeps_a_fresh_evidence_path(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp).resolve()

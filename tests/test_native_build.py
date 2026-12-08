@@ -902,6 +902,97 @@ class Finish(unittest.TestCase):
         self.assertEqual(len({v["volumeDb"] for v in vols}), 1)        # one delta for every track: balance kept
         self.assertTrue(self.out.exists())
 
+    def test_sequence_switch_between_track_adjustments_stops_before_next_mutation(self):
+        rc, output, error = self.finish("--save", FAKE_SWITCH_AT="3")
+        self.assertEqual(rc, 7, output + error)
+        self.assertEqual(len(self.volume_calls()), 1)
+        self.assertFalse(self.out.exists())
+        self.assertNotIn('"name": "save_project"', self.log.read_text())
+
+    def test_same_project_name_at_another_path_refuses_gain_and_save(self):
+        rc, output, error = self.finish("--save", FAKE_PROJECT_SWITCH_AT="2")
+        self.assertEqual(rc, 7, output + error)
+        self.assertIn("project path changed", error)
+        self.assertEqual(self.volume_calls(), [])
+        self.assertFalse(self.out.exists())
+        self.assertNotIn('"name": "save_project"', self.log.read_text())
+
+    def test_sequence_switch_after_last_export_refuses_save(self):
+        rc, output, error = self.finish("--save", "--rounds", "1", FAKE_SWITCH_AT="2")
+        self.assertEqual(rc, 7, output + error)
+        self.assertFalse(self.out.exists())
+        self.assertNotIn('"name": "save_project"', self.log.read_text())
+
+    def guided_fixture(self):
+        root = self.project.resolve()
+        project = root / "Sandbox.prproj"
+        project.write_bytes(b"verified saved native build")
+        plan = root / "editing" / "plan.json"
+        plan.parent.mkdir()
+        plan.write_text("{}")
+        self.out = root / "exports" / "Film v07.wav"
+        clip = dict(clipId="c1", projectItemId="n1", trackType="audio", trackIndex=0, start=0, end=4,
+                    sourceIn=0, sourceOut=4, name="tone")
+        sequence = dict(id="seq-1", name="Film v07", clips=[clip], fps=30, audioTracks=4, videoTracks=1)
+        state = self.tmp / "guided-state.json"
+        state.write_text(json.dumps(dict(sequences=[sequence], locked=[], volumes={}, bins=[], media={})))
+        self.env.update(FAKE_STATE=str(state), FAKE_PROJECT_PATH=str(project))
+        report = root / ".film-editor" / "handoff" / "native" / "v07.build.json"
+        report.parent.mkdir(parents=True)
+        binding = dict(evidence_level="simulated", plan_sha256=nf.file_sha256(plan), project=str(project), project_sha256=nf.file_sha256(project),
+                       plan_subject_sha256="1" * 64, sequence_id="seq-1", timeline_sha256=nb.timeline_fingerprint([clip]),
+                       export=str(self.out))
+        report.write_text(json.dumps(dict(guided=binding, saved=True, readback_problems=[], sequence="Film v07", plan=str(plan))))
+        return project, plan, report
+
+    def test_guided_finish_binds_receipt_saved_bytes_and_export(self):
+        project, plan, report = self.guided_fixture()
+        rc, output, error = self.finish("--save", "--retention", "report", "--plan", str(plan), "--guided-build-report", str(report))
+        self.assertEqual(rc, 0, output + error)
+        qa = json.loads(Path(f"{self.out}.qa.json").read_text())
+        self.assertEqual(qa["evidence_level"], "simulated")
+        self.assertEqual(qa["guided_build_sha256"], nf.file_sha256(report))
+        self.assertEqual(qa["saved_project_sha256"], nf.file_sha256(project))
+        self.assertEqual(qa["sha256"], nf.file_sha256(self.out))
+        self.assertEqual(qa["native_sequence"]["sequence_id"], "seq-1")
+
+    def test_guided_finish_refuses_edits_on_same_sequence_after_export_or_final_save(self):
+        _, plan, report = self.guided_fixture()
+        for tool in ("export_sequence", "save_project"):
+            with self.subTest(tool=tool):
+                self.out = self.project.resolve() / "exports" / f"{tool}.wav"
+                data = json.loads(report.read_text())
+                data["guided"]["export"] = str(self.out)
+                report.write_text(json.dumps(data))
+                rc, output, error = self.finish("--save", "--retention", "report", "--plan", str(plan),
+                                                "--guided-build-report", str(report), FAKE_CHANGE_CLIP_AFTER=tool)
+                self.assertEqual(rc, 7, output + error)
+                self.assertIn("live timeline differs", error)
+                self.assertFalse(self.out.exists())
+                self.assertFalse(Path(f"{self.out}.qa.json").exists())
+                # Restore the synthetic state for the next independent failure point.
+                state_path = Path(self.env["FAKE_STATE"])
+                state = json.loads(state_path.read_text())
+                state["sequences"][0]["clips"][0]["end"] = 4
+                state_path.write_text(json.dumps(state))
+        sent = [json.loads(row) for row in self.log.read_text().splitlines()]
+        self.assertEqual(sum(m.get("params", {}).get("name") == "save_project" for m in sent), 1)
+
+    def test_guided_finish_refuses_stale_build_or_timeline_before_export(self):
+        project, plan, report = self.guided_fixture()
+        original = json.loads(report.read_text())
+        for field in ("plan_sha256", "project_sha256", "sequence_id", "timeline_sha256", "export", "evidence_level"):
+            with self.subTest(field=field):
+                changed = dict(original, guided=dict(original["guided"], **{field: "0" * 64}))
+                report.write_text(json.dumps(changed))
+                rc, output, error = self.finish("--save", "--retention", "report", "--plan", str(plan),
+                                                "--guided-build-report", str(report))
+                self.assertNotEqual(rc, 0, (output, error))
+                self.assertFalse(self.out.exists())
+                if self.log.exists():
+                    self.assertFalse(self.exported())
+                self.assertEqual(project.read_bytes(), b"verified saved native build")
+
     def test_invalid_audio_measurement_stops_before_gain_or_publish(self):
         summary = "Summary:\n  Integrated loudness:\n    I: -22 LUFS\n  Loudness range:\n    LRA: 1.0 LU\n"
         peak = "  True peak:\n    Peak: -10.0 dBFS"

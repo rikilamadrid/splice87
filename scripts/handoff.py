@@ -33,19 +33,21 @@ THE RULES
 * Creative work is not invented. What a script can derive (a style from the style library, a first assembly of the
   discovered clips) is drafted, labelled as a draft and approved at the mode's approval point; what needs a person or an
   agent (an independent review, the director's notes, the publication assets) is reported as the one next action, never
-  filled in. Premiere is never started or contacted from here: on the native route the build is reported, not run.
+  filled in. The native Build phase accepts verified producer reports from the Premiere operator.
 * Pause and resume come from the ledger: a phase left running by a session that is gone is reclaimed (`session.py task
   reclaim`) and finished; finished phases are never repeated. An independent build interrupted mid-way left only a
   folder of artifacts and receipts under .film-editor/independent/artifacts: it is recorded as interrupted and rebuilt
   into a new folder (the originals are read-only and nothing is deleted).
 """
 import contextlib
+import functools
 import datetime as dt
 import hashlib
 import io
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -63,6 +65,8 @@ DIR = ".film-editor/handoff"
 EVIDENCE_DIR = f"{DIR}/evidence"
 LEDGER_PREFIX = "handoff-"
 INDEPENDENT = ("fablecut", "kdenlive-mlt")
+NATIVE_BACKEND = "premiere-native"
+NATIVE_DIR = f"{DIR}/native"
 
 CHAIN = (("preflight", "Preflight"), ("discovery", "Discovery"), ("direction", "Creative direction"),
          ("plan", "Plan"), ("build", "Build"), ("review", "Review"), ("revision", "Revision"),
@@ -262,6 +266,9 @@ def master_path(ctx):
 def master_ok(ctx):
     """(version, path) when the recorded master still is the file it was recorded as, else (None, None)."""
     v, p = current_version(ctx), master_path(ctx)
+    if ctx.backend == NATIVE_BACKEND:
+        live, _ = native_evidence(ctx, v["n"]) if v and ctx.doc else (None, None)
+        return (v, p) if live and live == v else (None, None)
     if not (v and p and p.is_file() and not p.is_symlink()):
         return None, None
     st = p.stat()
@@ -382,6 +389,16 @@ def ev_plan(ctx):
             note = f"brief check: {warnings} warning(s), {len(check['skipped'])} skipped; see .film-editor/handoff/evidence/brief-check.json"
         got += "; brief check passed"
     if ctx.route != "independent":
+        if ctx.backend == NATIVE_BACKEND:
+            plan = ctx.root / "editing" / "plan.json"
+            inventory = ctx.root / "editing" / "source-inventory.json"
+            try:
+                plan_sha = artifact_sha(plan)
+                inventory_sha = artifact_sha(inventory) if inventory.exists() or inventory.is_symlink() else None
+            except (OSError, ValueError) as e:
+                return None, f"prepare the native builder plan and its optional source inventory: {e}", None
+            subject = [plan_sha, paper_sha, brief_approval_digest(ctx.doc), inventory_sha, brief_sha]
+            return got, note, sha_text(json.dumps(subject))
         return got, note, sha_text(paper_sha + brief_sha) if brief_sha else paper_sha
     rec = jload(evidence_path(ctx.root, "plan-check")) or jload(evidence_path(ctx.root, "plan"))
     prod = production_path(ctx)
@@ -396,8 +413,143 @@ def ev_plan(ctx):
     return label, note, sha_text(rec["production_sha256"] + paper_sha + (brief_sha or ""))
 
 
-NATIVE_BUILD = ("the native Premiere build is not handled by the hand-off: it needs the Premiere lease and the native build "
-                "scripts, and an exported file is not evidence of a build, so this phase and the ones after it stay open here")
+NATIVE_BUILD = "the build needs the native operator's saved Premiere build and finish reports"
+
+
+def native_paths(ctx, n):
+    sequence = f"{ctx.name} v{n:02d}"
+    return SimpleNamespace(sequence=sequence, plan=ctx.root / "editing" / "plan.json",
+                           project=ctx.root / f"{ctx.name}.prproj", export=ctx.root / "exports" / f"{sequence}.mp4",
+                           report=ctx.root / NATIVE_DIR / f"v{n:02d}.build.json")
+
+
+def file_identity(path):
+    st = path.stat()
+    return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+
+@functools.lru_cache(maxsize=32)
+def hash_artifact(path, identity):
+    digest = sha_file(path)
+    if file_identity(path) != identity:
+        raise ValueError(f"{path.name} changed while it was read")
+    return digest
+
+
+def artifact_sha(path):
+    if path.resolve() != path or not path.is_file() or not (identity := file_identity(path))[2]:
+        raise ValueError(f"{path.name} is missing, empty, or linked outside its expected path")
+    return hash_artifact(path, identity)
+
+
+def receipt(path):
+    digest = artifact_sha(path)
+    record = jload(path)
+    if not isinstance(record, dict) or artifact_sha(path) != digest:
+        raise ValueError(f"{path.name} is unreadable or changed while it was read")
+    return record, digest
+
+
+def native_build_receipt(ctx, paths):
+    _, note, plan_subject = ev_plan(ctx)
+    if not plan_subject:
+        raise ValueError(note or "the live native plan has not passed planning")
+    build, build_sha = receipt(paths.report)
+    guided = build.get("guided")
+    if (build.get("saved") is not True or build.get("readback_problems") != [] or build.get("paused")
+            or build.get("sequence") != paths.sequence or build.get("plan") != str(paths.plan)
+            or not isinstance(guided, dict) or not isinstance(build.get("last_verified_save"), dict)
+            or build["last_verified_save"].get("path") != str(paths.project)):
+        raise ValueError("the build report lacks a verified save and clean readback for the expected plan and edition")
+    if guided.get("evidence_level") != "native":
+        raise ValueError("the build report lacks live native evidence")
+    if (guided.get("project") != str(paths.project) or guided.get("export") != str(paths.export)
+            or guided.get("plan_subject_sha256") != plan_subject or guided.get("plan_sha256") != artifact_sha(paths.plan)):
+        raise ValueError("the build report covers a different live plan, expected Premiere project or edition")
+    sequence_id = guided.get("sequence_id")
+    if not isinstance(sequence_id, str) or not sequence_id.strip() or any(
+        not re.fullmatch(r"[0-9a-f]{64}", str(guided.get(key))) for key in ("project_sha256", "timeline_sha256")
+    ):
+        raise ValueError("the build report lacks the saved-project hash, verified sequence ID or timeline readback")
+    return guided, build_sha
+
+
+def native_evidence(ctx, n):
+    """Verify the operator's two producer receipts and the live plan, Premiere save, and exact export."""
+    paths = native_paths(ctx, n)
+    finish_path = Path(f"{paths.export}.qa.json")
+    try:
+        guided, build_sha = native_build_receipt(ctx, paths)
+        qa, qa_sha = receipt(finish_path)
+        if qa.get("evidence_level") != "native":
+            raise ValueError("the finish report lacks live native evidence")
+        native = qa.get("native_sequence")
+        if (qa.get("guided_build_sha256") != build_sha or not isinstance(native, dict)
+                or str(native.get("sequence_id") or "") != guided["sequence_id"] or native.get("project") != str(paths.project)
+                or native.get("name") != paths.sequence or qa.get("sequence") != paths.sequence
+                or qa.get("file") != str(paths.export)):
+            raise ValueError("the finish report covers a different build report, Premiere project, sequence ID or edition")
+        if qa.get("saved_project_sha256") != artifact_sha(paths.project):
+            raise ValueError("the expected Premiere project changed since the verified finish save")
+        if qa.get("loudness_ok") is not True or qa.get("true_peak_ok") is not True:
+            raise ValueError("the finish report lacks passing measured loudness and true peak")
+        digest = artifact_sha(paths.export)
+        if qa.get("sha256") != digest:
+            raise ValueError("the exact export changed since native_finish.py measured it")
+    except (OSError, ValueError) as e:
+        return None, str(e)
+    return {"n": n, "master": rel(ctx.root, paths.export), "sha256": digest, "backend": NATIVE_BACKEND,
+            "premiere_project": rel(ctx.root, paths.project), "build_report": rel(ctx.root, paths.report),
+            "native_subject": sha_text(build_sha + qa_sha + digest)}, None
+
+
+def native_commands(ctx, n):
+    paths = native_paths(ctx, n)
+    _, note, subject = ev_plan(ctx)
+    if not subject:
+        return note or "complete the native plan and run splice.py run"
+    if paths.export.exists() or paths.export.is_symlink() or Path(f"{paths.export}.qa.json").exists():
+        return (f"Inspect the existing {paths.sequence} export and its reports with the native operator. Preserve the "
+                "edition and restore matching verified artifacts before resuming the guided hand-off")
+    has_build = paths.report.exists() or paths.report.is_symlink()
+    if has_build:
+        try:
+            guided, _ = native_build_receipt(ctx, paths)
+            if guided["project_sha256"] != artifact_sha(paths.project):
+                raise ValueError("the project file differs from the verified native build save")
+        except (OSError, ValueError) as e:
+            return f"Inspect the existing {paths.sequence} build report with the native operator ({e}). Preserve it and restore the matching saved build"
+    project = ["--project", str(ctx.root), "--expect-project", paths.project.name]
+    startup = ["python3", str(HERE / "session.py"), "startup", *project]
+    build = ["python3", str(HERE / "native_build.py"), *project, "--plan", str(paths.plan), "--name", paths.sequence,
+             "--report", str(paths.report), "--guided-plan-subject", subject, "--save", "--retention", "report"]
+    finish = ["python3", str(HERE / "native_finish.py"), *project, "--sequence", paths.sequence, "--out", str(paths.export),
+              "--plan", str(paths.plan), "--guided-build-report", str(paths.report), "--save", "--retention", "report"]
+    build_step = "" if has_build else f"`{shlex.join(build)}` (add `--resume` if the build was interrupted), then "
+    return (f"With the director's authorization to save, have the native operator acquire both leases and run "
+            f"`{shlex.join(startup)}`, then {build_step}`{shlex.join(finish)} --target LUFS` with the approved loudness target. "
+            f"Hand back the project lease after finishing, then run `splice.py run --project {shlex.quote(str(ctx.root))}`")
+
+
+def guided_native_build(root, subject, name, plan, report, project_name):
+    """Native builder preflight for an operator-supplied command from the current approved hand-off stop."""
+    snap = snapshot(root)
+    ctx = snap["ctx"]
+    step = snap["open"]
+    if ctx.backend != NATIVE_BACKEND or not step or step["key"] != "build" or step["evidence"]:
+        raise ValueError("the guided production is not waiting at Build; run splice.py status for the current gate")
+    paths = native_paths(ctx, len(ctx.state["versions"]) + 1)
+    _, _, live_subject = ev_plan(ctx)
+    if (subject != live_subject or name != paths.sequence or project_name != paths.project.name
+            or Path(plan).absolute() != paths.plan or Path(report).absolute() != paths.report):
+        raise ValueError("the current approved plan or expected edition changed; get the current native command from splice.py status")
+    data = paths.plan.read_bytes()
+    plan_sha = hashlib.sha256(data).hexdigest()
+    if any(path.resolve() != path for path in (paths.project, paths.report, paths.export)):
+        raise ValueError("a guided project, report or export path crosses a symlink")
+    if plan_sha != artifact_sha(paths.plan) or subject != ev_plan(ctx)[2]:
+        raise ValueError("the plan changed while it was read; recheck it in splice.py run")
+    return paths, data, plan_sha
 
 
 def ev_build(ctx):
@@ -414,7 +566,18 @@ def ev_build(ctx):
         capped = capped_note(result)
         return (f"{v['master']} (v{v['n']:02d}, {result.get('backend')}, render-validated"
                 + (f"; {capped}" if capped else "") + ")"), None, v["sha256"]
-    return None, NATIVE_BUILD, None                    # never inferred from an exported file: the hand-off does not run Premiere
+    if ctx.backend == NATIVE_BACKEND:
+        v, _ = master_ok(ctx)
+        if v:
+            return f"{v['master']} (v{v['n']:02d}, saved Premiere build and measured finish)", None, v["native_subject"]
+        current = current_version(ctx)
+        n = len(ctx.state["versions"]) + 1
+        _, problem = native_evidence(ctx, current["n"] if current else n)
+        if not problem:
+            problem = (f"v{current['n']:02d} no longer matches the accepted evidence" if current
+                       else f"v{n:02d} is ready for guided acceptance")
+        return None, problem, None
+    return None, "the native build is not handled by the hand-off for this backend; record premiere-native", None
 
 
 def review_record(ctx):
@@ -431,6 +594,8 @@ def ev_review(ctx):
     import story_review
     rec = jload(rec_path)
     problems = story_review.review_check(rec, p)
+    if v.get("native_subject") and isinstance(rec, dict) and rec.get("export") != p.name:
+        problems.append("review covers another named edition")
     if problems:
         return None, "review record: " + "; ".join(problems[:3]), None
     return (f"editing/review-record.json bound to {v['master']} (reviewer {rec['reviewer']}, author {rec['author']})", None,
@@ -446,13 +611,16 @@ def ev_revision(ctx):
     if not v:
         return None, None, None
     rounds = (revision_doc(ctx) or {}).get("rounds") or []
-    mine = [r for r in rounds if r.get("master_sha256") == v["sha256"]]
+    mine = [r for r in rounds if r.get("master_sha256") == v["sha256"]
+            and (not v.get("native_subject") or r.get("version") == v["n"])]
     if not mine:
         return None, None, None
     last = mine[-1]
     if last.get("outcome") != "none-requested":
-        return None, f"the director asked for changes to v{v['n']:02d}: apply them to editing/production.json and build again", None
-    return f"the director asked for no further changes to v{v['n']:02d} ({last['by']})", None, v["sha256"]
+        plan = "editing/plan.json" if v.get("native_subject") else "editing/production.json"
+        return None, f"the director asked for changes to v{v['n']:02d}: apply them to {plan} and build again", None
+    return (f"the director asked for no further changes to v{v['n']:02d} ({last['by']})", None,
+            v.get("native_subject", v["sha256"]))
 
 
 def qa_path(ctx, master):
@@ -490,7 +658,7 @@ def ev_export_qa(ctx):
         return None, None, None
     if problem := export_qa_problem(qa, v["sha256"]):
         return None, problem, None
-    return f"{rel(ctx.root, q)}: no failure ({qa.get('verdict')})", None, v["sha256"]
+    return f"{rel(ctx.root, q)}: no failure ({qa.get('verdict')})", None, v.get("native_subject", v["sha256"])
 
 
 def ev_delivery(ctx):
@@ -506,6 +674,8 @@ def ev_delivery(ctx):
         return None, "the delivery package is an intermediate review export: a definitive delivery is needed", None
     pkg = jload(pkg_file, {})
     named = ctx.root / pkg.get("master", "")
+    if v.get("premiere_project") and (pkg.get("premiere_project") != v["premiere_project"] or named != p):
+        return None, "delivery must name the exact finished master and verified Premiere project", None
     if not named.is_file() or sha_file(named) != v["sha256"]:
         return None, "the delivery package's master is not the current build's master", None
     return "delivery.py check: ok, definitive, master is the current build", None, sha_text(v["sha256"] + package_digest(ctx.root))
@@ -529,20 +699,45 @@ def archive_record(ctx, full=False):
         return None, "the recorded archive is not a local folder"
     manifest_path = folder / vault.PRODUCTS_SIDECAR / "manifest.json"
     try:
+        manifest, manifest_sha = receipt(manifest_path)
+        files = status.get("file_count")
         if full:
             verified = vault.verify_products(folder)
-            manifest_sha, files = verified["manifest_sha256"], verified["file_count"]
-        else:
-            if not manifest_path.is_file() or manifest_path.is_symlink():
-                return None, "the archive's manifest is gone"
-            manifest_sha, files = vault.sha256(manifest_path), status.get("file_count")
-    except (vault.VaultError, OSError) as e:
+            if verified["manifest_sha256"] != manifest_sha:
+                return None, "the archive manifest changed during verification"
+            files = verified["file_count"]
+    except (vault.VaultError, OSError, ValueError) as e:
         return None, f"the archive no longer verifies ({e})"
     if manifest_sha != status.get("manifest_sha256"):
         return None, "the archive's manifest is not the one recorded when it was made"
-    manifest = jload(manifest_path, {})
-    if v["sha256"] not in {e.get("sha256") for e in manifest.get("entries", [])}:
-        return None, "the archive does not hold the current master"
+    production = manifest.get("production")
+    edition = manifest.get("approved_version")
+    collection = manifest.get("collection")
+    modern = v.get("native_subject") or manifest.get("layout") == "final-products/1"
+    if (modern or production is not None) and production != ctx.name:
+        return None, "the archive manifest names another production"
+    if (modern or edition is not None) and edition != f"v{v['n']:02d}":
+        return None, (f"the archive manifest does not cover approved edition v{v['n']:02d}. Choose a new local parent "
+                      "for this edition with `splice.py run --archive-to DIR`")
+    if collection is not None and (not isinstance(collection, str) or cleanup.safe_name(collection) != folder.parent.name):
+        return None, "the archive manifest names a different collection"
+    if manifest.get("film") is not None and manifest["film"] != folder.name:
+        return None, "the archive manifest names a different film folder"
+    entries = manifest.get("entries")
+    if not isinstance(entries, list):
+        return None, "the archive manifest has no film entries"
+    master = v["master"]
+    if modern and not v.get("native_subject"):
+        # Independent packages already allow an identical delivery copy under another relative path.
+        package = jload(ctx.root / "exports" / "delivery.json", {})
+        if isinstance(package, dict) and isinstance(package.get("master"), str):
+            master = os.path.normpath(package["master"])
+    if not any(isinstance(e, dict) and e.get("sha256") == v["sha256"] and (
+            (e.get("kind") == "film" and isinstance(e.get("roles"), list) and "master" in e["roles"]
+             and isinstance(e.get("sources"), list) and master in e["sources"])
+            or (not modern and "sources" not in e and e.get("path") == Path(master).name)
+    ) for e in entries):
+        return None, "the archive does not hold the exact current master and its production-relative source"
     return dict(folder=str(folder), manifest_sha256=manifest_sha, files=files), None
 
 
@@ -625,6 +820,9 @@ def subject_of(ctx, point):
         return sha_text(sha_file(cd) + sha_file(art)), "editing/creative-direction.md and art-direction.json"
     if point == "paper-edit":
         pe = root / "editing" / "paper-edit.md"
+        if ctx.backend == NATIVE_BACKEND:
+            _, note, digest = ev_plan(ctx)
+            return digest, "the paper edit and its checked Premiere plan" if digest else (note or "the plan is not ready")
         if ctx.doc:
             from brief_check import requirements
             if requirements(sp().structured_brief(ctx.doc)):
@@ -633,8 +831,10 @@ def subject_of(ctx, point):
         return (sha_file(pe), "editing/paper-edit.md") if pe.is_file() else (None, "there is no paper edit yet")
     if point in ("rough-cut", "fine-cut", "colour-sound"):
         mv, p = master_ok(ctx)
-        return (mv["sha256"], f"the master {mv['master']}") if p else (None, "there is no built master yet")
+        return (mv.get("native_subject", mv["sha256"]), f"the master {mv['master']}") if p else (None, "there is no built master yet")
     if point == "platform-versions":
+        if ctx.backend == NATIVE_BACKEND and not ev_delivery(ctx)[0]:
+            return None, "there is no definitive delivery of the current native master"
         pkg = package_digest(root)
         return (pkg, "exports/delivery.json and every file it names") if pkg else (None, "there is no delivery package yet")
     if point == "final":
@@ -642,7 +842,9 @@ def subject_of(ctx, point):
         pkg = package_digest(root)
         if not (p and pkg):
             return None, "there is no delivered master yet"
-        return sha_text(mv["sha256"] + pkg), f"the master {mv['master']} and every file of its delivery package"
+        if mv.get("native_subject") and not ev_delivery(ctx)[0]:
+            return None, "there is no definitive delivery of the current native master"
+        return sha_text(mv.get("native_subject", mv["sha256"]) + pkg), f"the master {mv['master']} and every file of its delivery package"
     return None, f"unknown approval point {point!r}"
 
 
@@ -656,7 +858,7 @@ def approval_valid(ctx, point):
         return None, what
     for a in reversed(rows):
         if point == "rough-cut":                           # once approved, later fine cuts of this production are not re-asked
-            if a.get("subject_sha256") in {x["sha256"] for x in ctx.state.get("versions", [])}:
+            if a.get("subject_sha256") in {x.get("native_subject", x["sha256"]) for x in ctx.state.get("versions", [])}:
                 return a, None
         elif a.get("subject_sha256") == digest:
             return a, None
@@ -781,6 +983,9 @@ def ledger_output(root, key):
     if key == "plan":
         return "editing/paper-edit.md"
     if key == "build":
+        if ctx.backend == NATIVE_BACKEND:
+            live, _ = master_ok(ctx)
+            return rel(root, native_paths(ctx, live["n"] if live else n).report)
         if ctx.backend == "kdenlive-mlt":                         # its render is always <name>.mp4
             return f"exports/{ctx.name} v{n:02d}.mp4"
         return f".film-editor/independent/{build_name(ctx, n)}.json"   # FableCut may export .mp4, .mov or .m4v: the build's own record
@@ -1239,6 +1444,11 @@ def act_plan(ctx):
     if not sp().filled(root, "editing/paper-edit.md", "paper-edit.md"):
         return Act("agent", "write the paper edit (stage 6, references/workflow.md): editing/paper-edit.md",
                    made=made)
+    if ctx.backend == NATIVE_BACKEND:
+        plan = root / "editing" / "plan.json"
+        doc = jload(plan)
+        if not isinstance(doc, dict) or not isinstance(doc.get("video"), list) or not doc["video"]:
+            return Act("agent", "prepare editing/plan.json with the planned native video items, then run splice.py run")
     if problem := check_plan_brief(ctx):
         return Act("agent", problem, made=made)
     if ctx.route == "independent":
@@ -1319,10 +1529,19 @@ def unverified_message(result, name):
 
 def act_build(ctx):
     root = ctx.root
+    if ctx.backend == NATIVE_BACKEND:
+        n = len(ctx.state["versions"]) + 1
+        version, problem = native_evidence(ctx, n)
+        if not version:
+            return Act("blocked", problem)
+        try:
+            lifecycle_to(ctx, "editing")
+        except Exception as e:                                      # noqa: BLE001  lifecycle.Refused carries the reason
+            return Act("blocked", f"the lifecycle refused: {e}")
+        update_state(root, lambda d: d["versions"].append(version))
+        return Act("done", f"accepted v{n:02d} from the native operator", version=version)
     if ctx.route != "independent":
-        return Act("blocked", NATIVE_BUILD + ". Build it as SKILL.md describes (`python3 scripts/session.py startup --project "
-                   f"{root} --expect-project \"<Film>.prproj\"`, then `python3 scripts/native_build.py`); the hand-off "
-                   "does not start Premiere", route="native")
+        return Act("blocked", "the native build is not handled by the hand-off for this backend; record premiere-native")
     prod = production_path(ctx)
     try:
         lifecycle_to(ctx, "editing")
@@ -1380,7 +1599,8 @@ def no_master(ctx, what):
     v, p = master_ok(ctx)
     if v:
         return None
-    why = NATIVE_BUILD if ctx.route != "independent" else "no recorded master is in place (the hand-off builds one first)"
+    why = ((ev_build(ctx)[1] or NATIVE_BUILD) if ctx.route != "independent"
+           else "no recorded master is in place (the hand-off builds one first)")
     return Act("blocked", f"{what} needs a built master: {why}")
 
 
@@ -1396,7 +1616,8 @@ def act_review(ctx):
     rec = review_record(ctx)
     import story_review
     old = jload(rec, {}) if rec.is_file() else None
-    if rec.is_file() and (not isinstance(old, dict) or old.get("export_sha256") != v["sha256"]):
+    if rec.is_file() and (not isinstance(old, dict) or old.get("export_sha256") != v["sha256"]
+                          or (v.get("native_subject") and old.get("export") != p.name)):
         history = root / "editing" / "review-history"      # a review of an older master is kept, never overwritten
         history.mkdir(parents=True, exist_ok=True)
         stamp = dt.datetime.now().strftime("%Y%m%dT%H%M%S")
@@ -1424,7 +1645,8 @@ def act_revision(ctx):
     return Act("decision", f"the director's decision on v{v['n']:02d} is needed: `splice.py revise --none --by NAME --basis "
                "\"their words\"` when there is nothing more to change, or `splice.py revise --note \"what to change\" "
                "--by NAME --basis \"their words\"` to record the notes (they join the requirements ledger), then apply "
-               "them to editing/production.json and `splice.py run` builds the next version")
+               f"them to {'editing/plan.json' if ctx.backend == NATIVE_BACKEND else 'editing/production.json'} "
+               "and resume the next Build")
 
 
 def act_export_qa(ctx):
@@ -1474,9 +1696,7 @@ def act_export_qa(ctx):
 
 
 def retention_checkpoint(ctx, v, master):
-    """The file side of the #67 checkpoint, for a review export that passed QA on a route with no native sequences:
-    validate the master as this version's good edition, then (Autopilot applies, other modes report) hold the files it
-    supersedes through the reversible store. Never raises; recorded for `splice.py status`."""
+    """Record the validated edition and report retention candidates for guided backends."""
     import native_retention
     import retention
     out = {"at": now(), "trigger": "export-qa", "version": v["n"]}
@@ -1485,8 +1705,11 @@ def retention_checkpoint(ctx, v, master):
                                              else "report" if getattr(ctx, "mode", None) else "auto")
         retention.validate(ctx.root, None, f"v{v['n']:02d}", master, "splice.py run", auto_hold=False)
         independent = getattr(ctx, "route", None) == "independent"
-        res = retention.checkpoint(ctx.root, mode == "apply" and not independent, limit=100)
-        out.update(res, mode="report" if independent else mode)
+        native = getattr(ctx, "backend", None) == NATIVE_BACKEND
+        res = retention.checkpoint(ctx.root, mode == "apply" and not (independent or native), limit=100)
+        out.update(res, mode="report" if independent or native else mode)
+        if native:
+            out["blockers"] = ["guided Premiere retention is report-only", *out.get("blockers", [])]
         if independent:
             out["requested_mode"] = mode
             out["blockers"] = ["independent retention requires verified project dependencies",
@@ -1503,11 +1726,12 @@ def act_delivery(ctx):
         return blocked
     v, _ = master_ok(ctx)
     editable = v.get("editable_project")
+    deliverable = (f'"premiere_project": "{v["premiere_project"]}"' if v.get("premiere_project") else
+                   f'"editable_project": "{rel(root, editable)}"' if editable else None)
     return Act("agent", "assemble the delivery package for this master: `python3 scripts/delivery.py template --project "
                f"{root}` prints exports/delivery.json to fill in (platform exports with their QA records, thumbnail or "
                "cover with options and safe-area sidecars, title, description and credits, the independent creative review "
-               f"record, factual integrity, \"stage\": \"definitive\"" + (f"; on this route the editable project is "
-                                                                          f"\"editable_project\": \"{rel(root, editable)}\"" if editable else "") +
+               f"record, factual integrity, \"stage\": \"definitive\"" + (f"; use {deliverable}" if deliverable else "") +
                f"), then `python3 scripts/delivery.py check --project {root}` until it is ok")
 
 
@@ -1566,6 +1790,11 @@ def precheck(ctx, key):
     if key == "preflight" and ctx.backend is None and not getattr(ctx.opts, "backend", None):
         return Act("decision", "choose the editor first: `splice.py run --backend kdenlive-mlt` (or fablecut) records it; "
                    "`python3 scripts/backend_plan.py plan` shows what is installed. The hand-off never picks an editor silently")
+    if key == "build" and ctx.backend == NATIVE_BACKEND:
+        n = len(ctx.state["versions"]) + 1
+        version, problem = native_evidence(ctx, n)
+        if not version:
+            return Act("blocked", f"{NATIVE_BUILD}. {problem}. {native_commands(ctx, n)}")
     if key == "archive" and not (getattr(ctx.opts, "archive_to", None) or ctx.state.get("archive_to")):
         return Act("decision", "name a local folder for the final-products archive: `splice.py run --archive-to DIR` "
                    "(a folder outside the production; the originals and the production stay where they are, nothing is "
@@ -1656,7 +1885,13 @@ def ACT_HINT(ctx, key):
         return ("assemble exports/delivery.json (`python3 scripts/delivery.py template --project ROOT`) until "
                 "`python3 scripts/delivery.py check --project ROOT` is ok; then `splice.py run`")
     if key == "build":
-        return NATIVE_BUILD + ": build it as SKILL.md describes (`session.py startup`, then `native_build.py`)"
+        if ctx.backend == NATIVE_BACKEND:
+            n = len(ctx.state["versions"]) + 1
+            version, _ = native_evidence(ctx, n)
+            if version:
+                return f"accept the verified native edition with `splice.py run --project {shlex.quote(str(ctx.root))}`"
+            return native_commands(ctx, n)
+        return "record the supported `premiere-native` backend before guided Build"
     if key in ("direction", "plan"):
         return f"finish the {LABEL[key].lower()}, then `splice.py run`"
     return f"{LABEL[key].lower()}: splice.py run"
@@ -1767,7 +2002,7 @@ def _run(root, opts=None, dry_run=False, max_phases=None):
         interrupted = [i for i in snap["interrupted"] if i["phase"] == key]
         if dry_run:
             return finish_report(root, doc, opts, steps, "dry-run", f"next phase: {step['label']}")
-        if key not in AUTO or (key == "build" and ctx.route != "independent"):
+        if key not in AUTO or (key == "build" and ctx.backend not in (*INDEPENDENT, NATIVE_BACKEND)):
             act = ACTS[key](ctx) if (key in ("review", "revision", "delivery") or key == "build") and ctx.doc \
                 else Act("agent", ACT_HINT(ctx, key))
             return finish_report(root, doc, opts, steps, act.kind, act.message)

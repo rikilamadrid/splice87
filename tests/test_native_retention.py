@@ -163,7 +163,7 @@ class Fake(unittest.TestCase):
         return [m["params"].get("arguments") or {} for m in msgs if m.get("method") == "tools/call" and m["params"]["name"] == tool]
 
     def deleted(self):
-        return [self.name_of(a["sequence"]) for a in self.calls("delete_sequence")]
+        return [self.name_of(a["sequenceId"]) for a in self.calls(NR.GUARDED_DELETE)]
 
     def name_of(self, sid):
         return next(s["name"] for s in self.seqs if s["id"] == sid)
@@ -176,6 +176,47 @@ class Fake(unittest.TestCase):
 
 
 class Policy(Fake):
+    def test_legacy_connector_reports_candidates_and_refuses_apply_before_save(self):
+        self.seed([f"Alpha v0{n}" for n in range(1, 4)])
+        self.versions({"Alpha": {"validated": [1, 2, 3]}})
+        legacy = {"FAKE_LEGACY_DELETE_ONLY": "1"}
+        rc, planned, err = self.cli("plan", env=legacy)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual([r["name"] for r in planned["remove"]], ["Alpha v01"])
+        rc, applied, err = self.cli("apply", env=legacy)
+        self.assertEqual(rc, 2, err)
+        self.assertIn("report-only", applied["error"])
+        self.assertEqual(applied["remove"], planned["remove"])
+        self.assertEqual((self.calls("save_project"), self.calls("delete_sequence"), self.calls(NR.GUARDED_DELETE)),
+                         ([], [], []))
+
+    def test_legacy_and_guarded_project_denials_refuse_before_checkpoint_save(self):
+        names = [f"Alpha v0{n}" for n in range(1, 4)]
+        self.seed(names)
+        self.versions({"Alpha": {"validated": [1, 2, 3]}})
+        for rule in ("delete_sequence", NR.GUARDED_DELETE, "delete_*"):
+            with self.subTest(rule=rule):
+                settings = {"permissions": {"deny": [f"mcp__premiere-connector__{rule}"]}}
+                (self.project / ".claude" / "settings.json").write_text(json.dumps(settings))
+                rc, rep, err = self.cli("apply")
+                self.assertEqual(rc, 2, err)
+                self.assertIn("deny sequence deletion", rep["error"])
+                self.assertEqual(self.remaining(), names)
+                self.assertEqual((self.calls("save_project"), self.calls("delete_sequence"), self.calls(NR.GUARDED_DELETE)),
+                                 ([], [], []))
+
+    def test_candidate_activated_inside_guarded_request_survives(self):
+        names = [f"Alpha v0{n}" for n in range(1, 4)]
+        self.seed(names, active=names[-1])
+        self.versions({"Alpha": {"validated": [1, 2, 3]}})
+        rc, rep, err = self.cli("apply", env={"FAKE_ACTIVATE_AT_DELETE": names[0]})
+        self.assertNotEqual(rc, 0, err)
+        self.assertIn("active sequence", rep["error"])
+        self.assertEqual(self.remaining(), names)
+        self.assertEqual(self.calls(NR.GUARDED_DELETE), [
+            {"projectPath": str(self.prproj), "sequenceId": "s0", "sequenceName": names[0]}])
+        self.assertEqual(self.calls("delete_sequence"), [])
+
     def test_multi_film_only_each_films_own_superseded_go(self):
         # Alpha has validated v01-v04 (current v04, rollback v03); Beta only v01-v03 (v04 is in flight)
         self.seed([f"{f} v0{n}" for f in ("Alpha", "Beta") for n in range(1, 5)])
@@ -363,7 +404,7 @@ class Identity2(Fake):
         rc, rep, err = self.cli("apply")
         self.assertEqual(rc, 2, err)
         self.assertIn("collides", rep["error"])
-        self.assertEqual(self.calls("delete_sequence"), [])
+        self.assertEqual(self.calls(NR.GUARDED_DELETE), [])
 
     def test_a_sequence_the_authority_does_not_know_is_kept(self):
         self.seed(["Alpha v01", "Alpha v02", "Alpha v03", "Alpha v10"])
@@ -526,7 +567,7 @@ class Stops(Fake):
         rc, rep, err = self.cli("plan")
         self.assertEqual(rc, 0, err)
         self.assertEqual(sorted(r["name"] for r in rep["remove"]), ["Alpha v01", "Alpha v02", "Alpha v03", "Alpha v04"])
-        self.assertEqual((self.calls("delete_sequence"), self.calls("save_project")), ([], []))
+        self.assertEqual((self.calls(NR.GUARDED_DELETE), self.calls("save_project")), ([], []))
         self.assertEqual(len(self.remaining()), 6)
         last = json.loads((self.project / ".film-editor" / "retention" / "native-last.json").read_text())
         self.assertEqual((last["mode"], last["planned_removals"], last["removed"]), ("report", 4, 0))
@@ -534,7 +575,7 @@ class Stops(Fake):
     def test_nothing_to_remove_changes_nothing(self):
         self.seed(["Alpha v05", "Alpha v06"])
         rc, rep, err = self.cli("apply")
-        self.assertEqual((rc, rep["remove"], self.calls("delete_sequence")), (0, [], []))
+        self.assertEqual((rc, rep["remove"], self.calls(NR.GUARDED_DELETE)), (0, [], []))
         self.assertIsNone(rep["backup"])
 
 
@@ -562,7 +603,7 @@ class AtTheBuildCheckpoint(Fake):
         self.assertEqual(rc, 0, out)
         self.assertEqual((report["retention"]["mode"], report["retention"]["planned_removals"], report["retention"]["removed"]),
                          ("report", 3, 0))
-        self.assertEqual(self.calls("delete_sequence"), [])
+        self.assertEqual(self.calls(NR.GUARDED_DELETE), [])
         self.assertIn("Test v05", [q["name"] for q in json.loads(self.state.read_text())["sequences"]])
 
     def test_opt_in_apply_removes_the_obsolete_versions_and_never_the_new_build(self):
@@ -602,7 +643,7 @@ class AtTheReviewExport(Fake):
     def test_report_then_opt_in_apply_after_a_verified_export(self):
         rc, out = self.finish()
         self.assertEqual(rc, 0, out)
-        self.assertEqual(self.calls("delete_sequence"), [])
+        self.assertEqual(self.calls(NR.GUARDED_DELETE), [])
         self.assertIn('"planned_removals": 3', out)
         rc, out = self.finish("--retention", "apply", "--save", name="Film_v05b.wav")
         self.assertEqual(rc, 0, out)
@@ -625,7 +666,7 @@ class Storage(Fake):
             rc, rep, err = self.cli(cmd)
             self.assertEqual(rc, 2, err)
             self.assertIn("storage pause", rep["error"])
-        self.assertEqual((self.calls("delete_sequence"), self.calls("save_project")), ([], []))
+        self.assertEqual((self.calls(NR.GUARDED_DELETE), self.calls("save_project")), ([], []))
         self.assertEqual(len(self.remaining()), 5)
         marker.unlink()
         rc, rep, err = self.cli("apply")
@@ -636,7 +677,7 @@ class Storage(Fake):
         rc, rep, err = self.cli("apply", env={"SPLICE87_VOLUMES_DIR": str(self.tmp)})
         self.assertEqual(rc, 2, err)
         self.assertIn("not mounted as registered", rep["error"])
-        self.assertEqual((self.calls("delete_sequence"), self.calls("save_project")), ([], []))
+        self.assertEqual((self.calls(NR.GUARDED_DELETE), self.calls("save_project")), ([], []))
         # nothing is recorded in a folder that may be a stray one at a mount path
         self.assertFalse((self.project / ".film-editor" / "retention").exists())
 
@@ -696,7 +737,7 @@ class Audit(Fake):
             rc, rep, err = self.cli("plan")
             self.assertEqual((rc, rep["remove"]), (2, []), err)
             self.assertIn("cannot read a folder of the production", rep["error"])
-            self.assertEqual(self.calls("delete_sequence"), [])
+            self.assertEqual(self.calls(NR.GUARDED_DELETE), [])
             rc, rep, err = self.cli("apply")
             self.assertEqual(rc, 2, err)
         finally:
@@ -849,7 +890,7 @@ class Recovery(Fake):
         self.seed(["Alpha v01"])
         rc, rec, err = self.cli("recover")
         self.assertEqual((rc, rec["ok"]), (2, False))
-        self.assertEqual((self.calls("delete_sequence"), self.calls("save_project")), ([], []))
+        self.assertEqual((self.calls(NR.GUARDED_DELETE), self.calls("save_project")), ([], []))
 
 
 class UnreadableRecords(Fake):
@@ -869,7 +910,7 @@ class UnreadableRecords(Fake):
         self.assertTrue(any(why in b for b in rep["blockers"]), rep["blockers"])
         rc, rep, err = self.cli("apply")
         self.assertEqual(rc, 2, err)
-        self.assertEqual((self.calls("delete_sequence"), self.calls("save_project")), ([], []))
+        self.assertEqual((self.calls(NR.GUARDED_DELETE), self.calls("save_project")), ([], []))
         self.assertEqual(len(self.remaining()), 5)
 
     def test_a_valid_package_protects_the_delivered_version(self):
@@ -918,7 +959,7 @@ class ActiveSequenceUnknown(Fake):
         self.assertTrue(any("active sequence cannot be determined" in b for b in rep["blockers"]))
         rc, rep, err = self.cli("apply", env={"FAKE_ACTIVE_UNKNOWN_AFTER": "0"})
         self.assertEqual(rc, 2, err)
-        self.assertEqual((self.calls("delete_sequence"), self.calls("save_project")), ([], []))
+        self.assertEqual((self.calls(NR.GUARDED_DELETE), self.calls("save_project")), ([], []))
 
     def test_unknown_at_the_point_of_mutation_stops_before_the_next_deletion(self):
         # the save is mutation 1 and the first deletion mutation 2: from then on the connector tells nothing
@@ -937,7 +978,7 @@ class ActiveSequenceUnknown(Fake):
         self.state.write_text(json.dumps(state))
         rc, rep, err = self.cli("apply")
         self.assertEqual((rc, rep["active"], rep["remove"]), (2, None, []), err)
-        self.assertEqual((self.calls("delete_sequence"), self.calls("save_project")), ([], []))
+        self.assertEqual((self.calls(NR.GUARDED_DELETE), self.calls("save_project")), ([], []))
 
     def test_nullable_inventory_flags_do_not_prove_no_active_sequence(self):
         seqs = [dict(id="s0", name="Alpha v02", active=None)]
@@ -1131,7 +1172,7 @@ class BuildExitCodeStaysTheBuilds(Fake):
         r = report["retention"]
         self.assertEqual((r["outcome"], r["exit"], r["removed"]), ("blocked", 0, 0))
         self.assertTrue(any("versions.json" in b for b in r["blockers"]))
-        self.assertEqual(self.calls("delete_sequence"), [])
+        self.assertEqual(self.calls(NR.GUARDED_DELETE), [])
 
     def test_a_bounded_pass_pauses_retention_but_the_finished_build_exits_zero(self):
         self.autopilot()
@@ -1152,7 +1193,7 @@ class BuildExitCodeStaysTheBuilds(Fake):
                 out = NR.at_checkpoint(client, self.project, "Sandbox.prproj", "apply", lease=None, trigger="build")
         self.assertEqual((out["outcome"], out["exit"]), ("failed", 2))
         self.assertIn("storage pause", out["error"])
-        self.assertEqual(self.calls("delete_sequence"), [])
+        self.assertEqual(self.calls(NR.GUARDED_DELETE), [])
 
     def test_the_checkpoint_uses_the_limits_of_the_build_and_has_no_unused_knob(self):
         import inspect
@@ -1172,7 +1213,7 @@ class BuildExitCodeStaysTheBuilds(Fake):
                            env=self.env, timeout=120)
         self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
         self.assertIn("--retention apply needs --save", p.stderr)
-        self.assertEqual((self.calls("export_sequence"), self.calls("save_project"), self.calls("delete_sequence")), ([], [], []))
+        self.assertEqual((self.calls("export_sequence"), self.calls("save_project"), self.calls(NR.GUARDED_DELETE)), ([], [], []))
 
     def test_a_second_client_that_cannot_connect_does_not_fail_the_delivered_export(self):
         self.seed([f"Film v0{n}" for n in range(1, 6)])
@@ -1205,7 +1246,7 @@ class MoreThanOneProject(Fake):
         self.assertTrue(any("Other cut.prproj" in b and "Sandbox.prproj" in b for b in rep["blockers"]), rep["blockers"])
         rc, rep, err = self.cli("apply")
         self.assertEqual(rc, 2, err)
-        self.assertEqual(self.calls("delete_sequence"), [])
+        self.assertEqual(self.calls(NR.GUARDED_DELETE), [])
 
 
 class OneClassificationOfProjects(Fake):

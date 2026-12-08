@@ -37,6 +37,12 @@ The plan has one picture item per segment (two for a split, roles `picture` and 
 it exactly. With `--audio` the clip's own sound is one continuous spine item, so the picture cuts do not cut the
 audio. Merge the items into the deliverable's plan and build as usual.
 
+Review the actual portrait render independently from the landscape cut. Sample the shot's entrance, the extremes of motion,
+and its last visible frame. Check that the faces, hands and object needed to read the action stay visible together. Inspect
+titles against the changing picture, especially the brightest frames. If the crop loses a shared gesture or the place needed
+to understand the shot, use a composition that keeps the full frame or a verified alternate view. Check layered panels for
+accidental repetition of the same source action.
+
 ## Concert continuity advisory (`scripts/continuity.py`)
 
 A concert film stays anchored in the show when personal moments return to the stage and the crowd. The advisory
