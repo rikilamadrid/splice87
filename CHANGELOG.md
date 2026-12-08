@@ -8,6 +8,10 @@ All notable changes to SPLICE87 (formerly Film Editor), by Lamadrid Labs. The fo
 
 ## Unreleased
 
+### Added
+
+- An opt-in Blender 5.2 Grease Pencil pilot with a native fixture, independent frame and alpha verification, bounded resume and a canonical plate handoff. Native Blender execution remains a separate acceptance step.
+
 ## 1.26.1 — 2026-12-08
 
 ### Changed

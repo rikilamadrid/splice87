@@ -535,18 +535,23 @@ def run_pilot(path, metadata, project, job_id, rate):
     if not owner.get("pid") or not owner.get("pid_started"):
         raise Refused("run the pilot from an authorized session that can hold the verified project lease")
     mount.check("save")
-    state_dir = session.lease_path(project).parent
+    lease_path = session.lease_path(project)
+    state_dir = lease_path.parent
     state_identity = directory(state_dir, device)
-    validate_lease_paths(project, device)
+    holds_dir = session.holds_dir(lease_path)
+    holds_identity = directory(holds_dir, device, create=False)
 
     def check_lease_storage():
         mount.check("save")
         if not os.path.samestat(state_dir.lstat(), state_identity):
             raise Refused("the pilot project state directory changed identity")
+        validate_lease_paths(project, device)
+        if holds_identity is not None and not os.path.samestat(holds_dir.lstat(), holds_identity):
+            raise Refused("the pilot lease registration directory changed identity")
 
     with safety.hold(LEASE, project, note="synthetic Blender Phase 1", storage_check=check_lease_storage) as lease:
         check_lease_storage()
-        lease_path = session.lease_path(project)
+        holds_identity = holds_dir.lstat()
         if not os.path.samestat(lease_path.parent.lstat(), state_identity) or not plain_file(lease_path, device):
             raise Refused("the pilot could not verify the project lease path")
         state, record = session.lease_state(lease_path, owner)

@@ -43,7 +43,7 @@ Natural language works throughout. **Autopilot** asks fewer questions, **Directo
 | **Premiere Pro + prmcp** | Native Premiere timelines and exports under a dedicated application lease. |
 | **FableCut + Kdenlive/MLT** | An editable FableCut timeline, optional review proxies and original-media masters through MLT. Supported saved edits transfer back into the production model on request. |
 | **Kdenlive/MLT** | A canonical plan staged as a `.kdenlive` project, rendered with `melt` and checked against the source. |
-| **Optional departments** | Swift on macOS for motion graphics, Vision and OCR. Supported After Effects and Photoshop recipes have their own integration and evidence requirements. |
+| **Optional departments** | Swift on macOS for motion graphics, Vision and OCR. Supported After Effects and Photoshop recipes have their own integration and evidence requirements. The [Blender pilot](references/blender-pilot.md) explores an editable Grease Pencil handoff with native acceptance pending. |
 
 The production keeps its media identities, editorial plan and QA outside the editor. Each backend declares what it can build and verify. Live bidirectional editor sync and Kdenlive GUI reopening are unverified. The guided hand-off runs the independent route and reports when Premiere needs its native workflow. [Backend capabilities and limitations](references/backends.md) · [Compatibility](docs/compatibility.md)
 
