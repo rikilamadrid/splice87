@@ -1555,7 +1555,7 @@ def retire_codex_thread(a, env, project):
                 raise ValueError("the expected outgoing thread and generation do not match the Premiere lease")
         elif same_project or a.from_premiere_generation is not None:
             raise ValueError("this production has a Premiere lease. Recover both leases together")
-        if unresolved_workers(project):
+        if unresolved_workers(project, env):
             raise ValueError("the task ledger has unconfirmed worker runs. Reconcile them before transferring")
         if inflight_operations(project, strict=True) and not a.acknowledge_inflight:
             raise ValueError("unconfirmed operations need explicit acknowledgement and live reconciliation before replay")
@@ -1639,7 +1639,7 @@ def tasks_path(project):
     return Path(project) / ".film-editor" / "tasks.json"
 
 
-def unresolved_workers(project):
+def unresolved_workers(project, env):
     try:
         tasks = json.loads(tasks_path(project).read_text())["tasks"]
     except FileNotFoundError:
@@ -1649,8 +1649,12 @@ def unresolved_workers(project):
             if run.get("status") != "running":
                 continue
             process = run.get("process")
-            if process and not gone(process):
-                return True
+            if process:
+                workstation = run.get("workstation")
+                if run.get("harness") != env["harness"] or (workstation and workstation != env.get("workstation")):
+                    return True  # another harness or workstation must reconcile its own worker identity
+                if not gone(process):
+                    return True
             if not process and run.get("mechanism") != "inline":
                 return True
     return False
@@ -1971,7 +1975,7 @@ def cmd_task(a):
         return 1
     if not require_authorised(env):
         return 2
-    state, _ = lease_state(lease_path(project), env)
+    state, initial_lease = lease_state(lease_path(project), env)
     if state != "mine":
         print(f"BLOCKED: you do not hold the project lease (it is {state}). Claim it first, or run `check` to see who has it.")
         return 2
@@ -2021,7 +2025,7 @@ def cmd_task(a):
                     return 1
                 owner = t.get("owner") or {}
                 retired = retired_thread(project, owner.get("thread_id"))
-                why = "production thread retired after verified transfer" if retired and not unresolved_workers(project) else gone(owner)
+                why = "production thread retired after verified transfer" if retired and not unresolved_workers(project, env) else gone(owner)
                 if not why:
                     print(f"BLOCKED: the owner of {a.id} ({describe(t.get('owner'))}) is still running or cannot be checked.")
                     return 2
@@ -2059,6 +2063,10 @@ def cmd_task(a):
                     phase.update(evidence=evidence, reuse_evidence=a.reuse_evidence)
                 t["status"] = "done"
             elif a.action in ("dispatch", "complete-worker", "attach-worker", "observe-worker"):
+                state, current = lease_state(lease_path(project), env)
+                if (state != "mine" or not current or current.get("project") != str(project)
+                        or current.get("generation") != (initial_lease or {}).get("generation")):
+                    raise ValueError("the project lease changed while waiting for the task ledger")
                 phase_worker(project, a, env, t, tasks)
             elif a.action == "update" and t.get("status") == "abandoned":
                 t["status"] = "running"

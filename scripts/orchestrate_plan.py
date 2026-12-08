@@ -559,8 +559,13 @@ def start_item(pl, tid, worker_id=None, harness=None, *, reserve=False, retry=Fa
         argv += ["--needs-premiere"]
     digest = None
     if routing is None and uses_plan_route(pl, state["host"], state["workstation"]):
-        routing, model, effort = pl.get("routing"), model or pl.get("model"), effort or pl.get("effort")
+        routing = pl.get("routing")
         digest = pl.get("routing_sha256")
+        if routing and not digest and model is None:
+            planned = pl["items"][tid]
+            model = planned["model"] if planned["model"] not in {"unknown", "orchestrator"} else None
+            effort = effort or (planned["effort"] if planned["effort"] not in {"unknown", "as the orchestrator"} else None)
+        model, effort = model or pl.get("model"), effort or pl.get("effort")
     if delegated:
         argv += ["--routing", str(Path(routing).resolve())] if routing else []
         argv += ["--routing-sha256", digest] if digest else []

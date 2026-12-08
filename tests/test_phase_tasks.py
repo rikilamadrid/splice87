@@ -21,11 +21,11 @@ class PhaseTasks(unittest.TestCase):
         self.env = {"harness": "codex", "config_dir": "synthetic", "pid": 10, "pid_started": "today"}
         self.lease = {"project": str(self.project), "generation": 1}
 
-    def invoke(self, action, *args, phase="picture-lock", ok=0):
+    def invoke(self, action, *args, phase="picture-lock", ok=0, lease_check=None):
         argv = ["session.py", "task", action, "--project", str(self.project), "--id", phase, *args]
         with mock.patch.object(sys, "argv", argv), mock.patch.object(session, "environment", return_value=self.env), \
                 mock.patch.object(session, "require_authorised", return_value=True), \
-                mock.patch.object(session, "lease_state", return_value=("mine", self.lease)), \
+                mock.patch.object(session, "lease_state", return_value=("mine", self.lease), side_effect=lease_check), \
                 contextlib.redirect_stdout(io.StringIO()) as out:
             code = session.main()
         self.assertEqual(code, ok, out.getvalue())
@@ -66,6 +66,21 @@ class PhaseTasks(unittest.TestCase):
         self.invoke("reclaim")
         self.invoke("done")
         self.invoke("start", "--criteria", "next.txt", "--application", "premiere", phase="next")
+
+    def test_worker_rechecks_project_lease_under_the_task_ledger_lock(self):
+        self.invoke("start", "--criteria", "final.txt")
+        ledger = session.tasks_path(self.project)
+        lock = ledger.with_name(ledger.name + ".lock")
+        original = ledger.read_bytes()
+        for changed in (("held", self.lease), ("mine", {**self.lease, "generation": 2})):
+            with self.subTest(changed=changed):
+                def lease_check(*_):
+                    return changed if lock.exists() else ("mine", self.lease)
+
+                output = self.invoke("dispatch", "--run-id", "one", "--worker-id", "agent-1", "--mechanism", "native",
+                                     "--files", "final.txt", lease_check=lease_check, ok=2)
+                self.assertIn("lease changed", output)
+                self.assertEqual(ledger.read_bytes(), original)
 
     def test_existing_or_replaced_artifacts_do_not_satisfy_new_work_automatically(self):
         evidence = self.project / "final.txt"

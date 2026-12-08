@@ -317,6 +317,17 @@ class Recorded(unittest.TestCase):
         report = self.st("start", "a", "--reserve", "--routing", str(self.routing))
         self.assertEqual(report["running"][0]["requested_model"], "observed-b")
 
+    def test_a_legacy_plan_reuses_the_recorded_route_when_its_catalog_default_changes(self):
+        self.dispatch(None, "--routing", str(self.routing))
+        old = json.loads(self.state.read_text())
+        old.pop("routing_sha256")
+        self.state.write_text(json.dumps(old))
+        self.routing.write_text(json.dumps(dict(ROUTING, default_model="observed-b")))
+        default = self.st("start", "a", "--reserve")["running"][0]
+        explicit = self.st("start", "b", "--reserve", "--routing", str(self.routing))["running"][1]
+        self.assertEqual((default["requested_model"], default["requested_effort"]), ("observed-a", "medium"))
+        self.assertEqual(explicit["requested_model"], "observed-b")
+
     def test_a_model_the_harness_did_not_discover_is_refused_not_invented(self):
         self.dispatch(None, "--model", "made-up", ok=2)
         self.dispatch(None, "--routing", str(self.routing), "--model", "made-up", ok=2)
@@ -570,6 +581,7 @@ class Recorded(unittest.TestCase):
             self.assertIn("process provenance is unknown", self.st("fail", "b", "--reconciled", "--summary", "exited", ok=2))
             self.assertEqual((self.runs()["run1.a"], self.runs()["run1.b"]), (original, legacy))
             self.st("fail", "a", "--reconciled", "--summary", "originating harness confirms no worker was launched")
+            self.assertTrue(session.unresolved_workers(self.project, codex))
             self.st("start", "a", "--retry", "--reserve", "--routing", str(self.routing),
                     "--fallback-model", "observed-b", "--routing-reason", "quota")
         old_run, new_run = self.runs()["run1.a"], self.runs()["run1.a:2"]
