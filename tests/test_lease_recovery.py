@@ -521,9 +521,40 @@ class ApplicationLeases(GateFixture):
         path = self.app_lease("blender", {"pid": gone_pid(), "pid_started": "x", "harness": "codex"})
         with S.application_lease("blender", self.me, self.proj, "pilot") as gen:
             self.assertEqual(gen, 4)
-            self.assertTrue(S.same_process(json.loads(path.read_text())["holder"], self.me))
-        self.assertFalse(path.exists(), "released after the run")
+            holder = json.loads(path.read_text())["holder"]
+            self.assertEqual((holder["pid"], holder["pid_started"]), (os.getpid(), started(os.getpid())),
+                             "the lease identifies the running pilot process")
+            self.assertEqual(holder["harness_pid"], self.me["pid"], "its harness is recorded beside it")
+            S.release_one(path, self.me, self.proj)      # the harness alone is not the holder: nothing is released
+            self.assertTrue(path.exists())
+        self.assertFalse(path.exists(), "released after the run, by the process that took it")
         self.assertIn("takeover-stale", [e["event"] for e in self.log(self.proj)])
+
+    def test_a_second_blender_run_from_the_same_harness_is_refused_while_the_first_lives(self):
+        """Two real pilot processes of one harness (the same session identity): the second is refused while the first
+        holds the lease, cannot release it, and may take it over only once the first is gone."""
+        path = S.application_lease_path("blender")
+        first = subprocess.Popen(
+            [sys.executable, "-c",
+             "import json, sys, time; sys.path.insert(0, sys.argv[1]); import session as S\n"
+             "with S.application_lease('blender', json.loads(sys.argv[2]), sys.argv[3], 'first run'):\n"
+             "    print('holding', flush=True); time.sleep(60)\n",
+             str(HERE.parent / "scripts"), json.dumps(self.me), str(self.proj)],
+            stdout=subprocess.PIPE, text=True, env=dict(os.environ, FILM_EDITOR_HOME=str(self.tmp)))
+        try:
+            self.assertEqual(first.stdout.readline().strip(), "holding")
+            before = path.read_text()
+            self.assertEqual(json.loads(before)["holder"]["pid"], first.pid)
+            with self.assertRaises(S.LockBusy):
+                with S.application_lease("blender", self.me, self.proj, "second run"):
+                    self.fail("two Blender runs held the machine lease at once")
+            self.assertEqual(path.read_text(), before, "the first run's lease was neither taken nor released")
+        finally:
+            first.kill()                                  # our own child, ended like a crash
+            first.wait()
+            first.stdout.close()
+        with S.application_lease("blender", self.me, self.proj, "after the first run died"):
+            self.assertEqual(json.loads(path.read_text())["holder"]["pid"], os.getpid())
 
     def test_a_live_blender_holder_refuses_a_run(self):
         path = self.app_lease("blender", self.other_holder)

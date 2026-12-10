@@ -1621,8 +1621,17 @@ def recover_app_lease(app, env, project=None, claim=False, acknowledge_inflight=
 @contextlib.contextmanager
 def application_lease(app, env, project, note):
     """Hold an application lease (claim_one: a live holder refuses, a provably gone one is taken over and logged) for
-    a with-block and give it up afterwards. Used by single-entry engines such as the Blender pilot."""
+    a with-block and give it up afterwards. Used by single-entry engines such as the Blender pilot.
+
+    The holder is the running process itself (pid and start time), with its harness recorded beside it: a second run
+    from the same harness is another process, so it is refused while the first lives, and only the process that took
+    the lease releases it. One that dies leaves a stale lease the next run (or `recover --app`) takes over."""
     path = application_lease_path(app)
+    me = proc(os.getpid())
+    if not me:
+        raise LockBusy(f"this process cannot be identified (ps refused), so it cannot hold the {app} lease")
+    env = dict(env, pid=os.getpid(), pid_started=me[1], harness_pid=env.get("pid"),
+               harness_pid_started=env.get("pid_started"))
     with contextlib.redirect_stdout(sys.stderr):
         gen = claim_one(path, env, project, note)
     if gen is None:
