@@ -674,6 +674,43 @@ class Doctor(Base):
         self.assertEqual(splice.worktree_report(keep / "fine", prefixes=[temp])["total"], 3)   # from a linked one too
         self.assertEqual(sorted((repo / ".git" / "worktrees").iterdir()), meta)                # nothing pruned
         self.assertEqual(splice.worktree_report(self.tmp / "no-checkout")["checkout"], None)
+        # worktree.useRelativePaths: gitdir is relative to the admin folder; a live worktree is not prunable
+        for m in (repo / ".git" / "worktrees").iterdir():
+            target = Path((m / "gitdir").read_text().strip())
+            (m / "gitdir").write_text(os.path.relpath(target, m) + "\n")
+        r = splice.worktree_report(repo, prefixes=[temp])
+        self.assertEqual([Path(w["path"]).name for w in r["prunable"]], ["gone"])
+        self.assertEqual([Path(w["path"]).name for w in r["temp"]], ["alive"])
+
+    def test_plain_doctor_does_not_call_a_uuid_pinned_scratch_root_unavailable(self):
+        import production_roots as pr
+        root = self.tmp / "Scratch Drive" / "Jobs"
+        root.mkdir(parents=True)
+        (self.data / "storage-roots.json").write_text(json.dumps({"roots": [
+            {"name": "jobs", "path": str(root), "kind": "external", "volume_uuid": "ABCD-1", "role": "scratch"}]}))
+
+        class NoIdentity(pr.Probe):
+            def identity(self, path):
+                raise AssertionError("plain doctor must not read the volume UUID")
+
+            def is_internal(self, path):
+                return False                                       # the temporary folder stands in for a drive
+        saved = {k: os.environ.get(k) for k in ("FILM_EDITOR_HOME", "SPLICE87_SCRATCH_ROOT", "SPLICE87_STORAGE_ROOTS")}
+        os.environ["FILM_EDITOR_HOME"] = str(self.data)
+        os.environ.pop("SPLICE87_SCRATCH_ROOT", None)
+        os.environ.pop("SPLICE87_STORAGE_ROOTS", None)
+        try:
+            sc = splice.scratch_report(NoIdentity(), deep=False)
+            self.assertEqual((sc["source"], sc["problems"]), ("storage-roots", []))
+            self.assertIn("not checked", sc["uuid"])
+            import scratch as SC                                   # the real scratch path still checks the UUID
+            self.assertTrue(any("UUID" in p for p in SC.scratch_problems(SC.scratch_choice(), NoIdentity())))
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
 
     def test_a_renamed_volume_with_the_same_uuid_is_suggested_never_rewritten(self):
         import storage as S
