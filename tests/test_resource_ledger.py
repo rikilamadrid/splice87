@@ -42,6 +42,70 @@ class Reservations(unittest.TestCase):
             path.write_text(json.dumps(rows))
             L.reserve('b', 'Film', 25 * S.GiB)
 
+    def _rows(self):
+        return json.loads((S.home() / 'reservations.json').read_text())
+
+    def _set(self, **fields):
+        path = S.home() / 'reservations.json'
+        rows = json.loads(path.read_text())
+        for k, v in fields.items():
+            if v is None:
+                rows[0].pop(k, None)
+            else:
+                rows[0][k] = v
+        path.write_text(json.dumps(rows))
+
+    def test_a_claim_records_its_claimants_pid_and_start_time(self):
+        with mock.patch('shutil.disk_usage') as du:
+            du.return_value.free = 50 * S.GiB
+            L.reserve('a', 'Film', 1 * S.GiB)
+            row = self._rows()[0]
+            self.assertTrue(row['pid'] and row['pid_started'])
+            self.assertEqual([c['identity'] for c in L.claims()], ['live'])
+
+    def test_a_reused_pid_neither_keeps_nor_steals_a_claim(self):
+        # The recorded pid now belongs to another process (this one, with another start time): the claim is gone.
+        with mock.patch('shutil.disk_usage') as du:
+            du.return_value.free = 50 * S.GiB
+            L.reserve('a', 'Film', 25 * S.GiB)
+            self._set(pid=os.getpid(), pid_started='Thu Jan  1 00:00:00 1970')
+            self.assertEqual(L.claims(), [])
+            L.reserve('b', 'Film', 25 * S.GiB)          # the space of the vanished claimant is free again
+
+    def test_a_live_claimant_with_the_recorded_start_time_keeps_its_claim(self):
+        with mock.patch('shutil.disk_usage') as du:
+            du.return_value.free = 50 * S.GiB
+            L.reserve('a', 'Film', 25 * S.GiB)
+            import session
+            self._set(pid=os.getpid(), pid_started=session.proc(os.getpid())[1])
+            with self.assertRaises(ValueError):
+                L.reserve('b', 'Film', 25 * S.GiB)
+
+    def test_a_legacy_claim_without_start_time_is_kept_while_its_pid_lives_and_reported_unverified(self):
+        with mock.patch('shutil.disk_usage') as du:
+            du.return_value.free = 50 * S.GiB
+            L.reserve('a', 'Film', 25 * S.GiB)
+            self._set(pid=os.getpid(), pid_started=None, harness=None)
+            self.assertEqual([c['identity'] for c in L.claims()], ['unverified'])
+            with self.assertRaises(ValueError):
+                L.reserve('b', 'Film', 25 * S.GiB)
+            self._set(pid=999999)                         # its pid is gone: the legacy claim expires as before
+            L.reserve('b', 'Film', 25 * S.GiB)
+
+    def test_a_zombie_claimant_holds_nothing(self):
+        with mock.patch('shutil.disk_usage') as du:
+            du.return_value.free = 50 * S.GiB
+            L.reserve('a', 'Film', 25 * S.GiB)
+            with mock.patch('session.proc_status', return_value={'state': 'zombie', 'why': 'exited'}):
+                self.assertEqual(L.claims(), [])
+
+    def test_a_claimant_ps_cannot_describe_is_kept(self):
+        with mock.patch('shutil.disk_usage') as du:
+            du.return_value.free = 50 * S.GiB
+            L.reserve('a', 'Film', 25 * S.GiB)
+            with mock.patch('session.proc_status', return_value={'state': 'unknown', 'why': 'ps refused'}):
+                self.assertEqual(len(L.claims()), 1)       # fail closed: an unreadable process keeps its claim
+
     def test_claim_is_released_even_when_the_job_fails(self):
         with mock.patch('shutil.disk_usage') as du:
             du.return_value.free = 50 * S.GiB
