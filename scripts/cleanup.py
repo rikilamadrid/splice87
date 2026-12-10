@@ -366,6 +366,36 @@ def unknown_independent_dependencies(production=None):
     return f"independent editor project dependencies are unverified{location}"
 
 
+def _unverified(blockers, production, detail):
+    """The unverified-dependencies blocker once per production, then the reason for each unreadable project."""
+    for line in (unknown_independent_dependencies(production), f"cannot inventory independent media: {detail}"):
+        if line not in blockers:
+            blockers.append(line)
+
+
+def independent_refs(project):
+    """Keys of every media path an MLT, Kdenlive or FableCut project references (independent_inventory), like
+    project_refs for a .prproj: (keys, parsed, error, missing). The independent store folder itself is no project: a
+    real folder is walked like any other, a symlinked or unreadable one is an error. A project that cannot be read
+    leaves its references unknown (parsed False)."""
+    import independent_inventory as II
+
+    project = Path(project)
+    try:
+        if project.name.casefold() == Path(INDEPENDENT_DIR).name and project.parent.name.casefold() == ".film-editor":
+            reports = [II.inventory(p) for p in II.store_projects(project)]   # every project its builds point at
+        else:
+            reports = [II.inventory(project)]
+    except (II.InventoryError, OSError) as error:
+        return set(), False, str(error), []
+    keys, missing = set(), []
+    for report in reports:
+        for ref in report["references"]:
+            keys |= keys_of(ref["path"])
+        missing += [m for m in report["missing"] if m not in missing]
+    return keys, True, None, missing
+
+
 def project_files(folder, *, include_unverified_projects=False):
     """Find Premiere projects and independent artifacts without following links.
 
@@ -759,9 +789,31 @@ class Context:
         self.blockers.extend(approval_problems)
         self.real_root = os.path.realpath(root)
         self.permanent = {x.casefold() for x in S.config(root).get("permanent_dirs") or []}
-        if (os.path.lexists(root / INDEPENDENT_DIR) or any(map(independent_project_artifact, self.files))
-                or any(independent_project_artifact(link["path"]) for link in self.links)):
-            self.blockers.append(unknown_independent_dependencies())
+        self.refs = {}       # references from every project that stays, here and in every other production
+        # independent editor projects (MLT, Kdenlive, FableCut): their media inventory protects what they reference;
+        # one that cannot be read (or a symlinked project or store) leaves its dependencies unknown and blocks
+        self.independent_projects, self.independent_missing = [], {}
+        if os.path.lexists(root / INDEPENDENT_DIR):          # the build store: every project its pointers reach
+            keys, parsed, err, missing = independent_refs(root / INDEPENDENT_DIR)
+            if not parsed:
+                _unverified(self.blockers, None, err)
+            if missing:
+                self.independent_missing[INDEPENDENT_DIR] = missing
+            for k in keys:
+                self.refs.setdefault(k, set()).add(INDEPENDENT_DIR)
+        for link in self.links:
+            if independent_project_artifact(link["path"]):
+                _unverified(self.blockers, None, f"{link['path']} is a symlink")
+        for rel in sorted(r for r in self.files if independent_project_artifact(r) and fold(r) != INDEPENDENT_DIR):
+            keys, parsed, err, missing = independent_refs(root / rel)
+            if not parsed:
+                _unverified(self.blockers, None, err)
+                continue
+            self.independent_projects.append(rel)
+            if missing:
+                self.independent_missing[rel] = missing
+            for k in keys:
+                self.refs.setdefault(k, set()).add(rel)
         # Premiere projects of this production: main projects and auto-saves/backups
         self.projects, self.main_projects, self.backups, self.retention_copies = project_classes(self.files)
         newest = max(self.backups, key=lambda r: self.files[r]["mtime_ns"], default=None)
@@ -771,8 +823,6 @@ class Context:
         if "editable-project" in self.cats:
             self.candidate_projects |= set(self.projects) - self.retention_copies
         self.newest_backup = newest
-        # references from every project that stays, here and in every other production
-        self.refs = {}
         for rel in self.projects:
             if rel in self.candidate_projects:
                 continue
@@ -788,10 +838,13 @@ class Context:
             except Refused as e:
                 self.blockers.append(f"cannot scan {prod.name} for shared media: {e}")
                 continue
-            if any(independent_project_artifact(pj.relative_to(prod)) for pj in found):
-                self.blockers.append(unknown_independent_dependencies(prod.name))
             for pj in found:
                 if independent_project_artifact(pj.relative_to(prod)):
+                    keys, parsed, err, _ = independent_refs(pj)
+                    if not parsed:
+                        _unverified(self.blockers, prod.name, err)
+                    for k in keys:
+                        self.refs.setdefault(k, set()).add(f"{prod.name}: {pj.name}")
                     continue
                 keys, parsed, err = project_refs(pj)
                 st = pj.stat()
