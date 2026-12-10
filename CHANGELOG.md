@@ -11,12 +11,6 @@ All notable changes to SPLICE87 (formerly Film Editor), by Lamadrid Labs. The fo
 ### Added
 
 - An opt-in Blender 5.2 Grease Pencil pilot with a self-contained native fixture, one CPU thread, independent frame and alpha verification, bounded resume and a canonical plate handoff.
-- `session.py recover --app after-effects|photoshop|blender` diagnoses and, when the holder is provably gone, clears an application lease by the Premiere lease rules; an Adobe operation left running or uncertain needs `--acknowledge-inflight`. A `blender` application lease key, held by the Blender pilot for each run.
-- Idle-holder diagnosis in `session.py status`/`recover` and `splice.py` status and `doctor --deep`: a live holder silent past `--idle-hours` (default 4 h, `SPLICE87_IDLE_LEASE_HOURS`) is reported with its identity, heartbeat age and the recovery command to run once the director confirms it stopped. It is never taken over.
-
-### Fixed
-
-- Space reservations judge their claimant by pid and start time (`session.proc_status`), so a reused pid can neither keep nor steal a claim; legacy claims without a start time are kept while their pid exists and listed as unverified.
 
 ## 1.28.0
 
