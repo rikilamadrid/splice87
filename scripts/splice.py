@@ -1495,7 +1495,9 @@ def cmd_status(a):
               f"{fl.get('mode')}): {fl.get('candidates', 0)} candidate(s), {fl.get('held', 0)} held"
               + (f"; kept everything: {fl['refused']}" if fl.get("refused")
                  else f"; kept everything: {fl['blockers'][0]}" if fl.get("blockers") and not fl.get("held") else "")
-              + ("; restore with retention.py restore" if fl.get("held") else ""))
+              + ("; restore with retention.py restore" if fl.get("held") else "")
+              + (f"; independent dependencies verified ({fl['dependency_proof'].get('protected', 0)} protected path key(s))"
+                 if (fl.get("dependency_proof") or {}).get("ok") else ""))
     for n in d.get("lease_notes", []):
         print(f"note: {n}")
     nat = ret.get("native")

@@ -432,7 +432,11 @@ class Lifecycle(unittest.TestCase):
         self.assertEqual((last["trigger"], last["version"], last["mode"]), ("export-qa", 2, "report"))
         status = self.sx(s3, "status")
         self.assertIn("file retention (last checkpoint: export-qa v2", status)
-        self.assertIn("kept everything: independent retention requires verified project dependencies", status)
+        # the guided checkpoint proves the built editions' dependencies (independent_retention_proof); Director mode
+        # still only reports, so nothing is held
+        self.assertTrue(last["dependency_proof"]["ok"], last["dependency_proof"])
+        self.assertEqual((last["requested_mode"], last["held"]), ("report", 0))
+        self.assertIn("independent dependencies verified", status)
         # the built Kdenlive project's media inventory is read, so its dependencies no longer block the storage engine
         self.assertNotIn("independent editor project dependencies are unverified", status)
         self.assertIn("retention: no superseded edition beyond the latest validated version and one rollback", status)

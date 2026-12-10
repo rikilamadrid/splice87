@@ -1707,8 +1707,115 @@ def act_export_qa(ctx):
     return Act("done", f"export QA passed ({qa.get('verdict')}){advice}", qa=rel(root, q), audio_qa=audio, retention=retention)
 
 
+def kept_version_numbers(ctx):
+    """The guided editions retention must keep whole: the latest, one rollback, the director's final and the edition
+    the delivery package names."""
+    import cleanup
+    versions = ctx.state.get("versions") or []
+    numbers = sorted({v["n"] for v in versions if isinstance(v.get("n"), int)}, reverse=True)
+    kept = set(numbers[:2])
+    doc = cleanup.load_versions(ctx.root) or {}
+    for fdoc in (doc.get("films") or {}).values():
+        for value in [fdoc.get("final"), *(fdoc.get("approved") or [])] if isinstance(fdoc, dict) else []:
+            m = re.fullmatch(r"v(\d+)", str(value or ""))
+            if m:
+                kept.add(int(m.group(1)))
+    package = jload(ctx.root / "exports" / "delivery.json")
+    named = package.get("master") if isinstance(package, dict) else None
+    for v in versions:
+        if named and v.get("master") == named:
+            kept.add(v["n"])
+    return kept
+
+
+def independent_retention_proof(ctx):
+    """Dependency proof for applying retention on the independent route, read-only. Retention may hold only edition
+    renders: the proof fails closed unless the storage engine verified every project's dependencies with no missing
+    media, every guided edition's editable project is inventoried (independent_inventory.py) with its build receipt on
+    disk, no candidate is an editable project, editable source, build receipt or delivery reference, nothing a kept
+    edition (latest, rollback, final, delivered) relies on is a candidate, and the reversible hold store is readable.
+    Returns {ok, blockers, protected, candidates: {path: sha256}} where candidates are the only files a hold may move."""
+    import cleanup
+    import independent_inventory as II
+    import storage_plan as SP
+    root = ctx.root
+    blockers, protected = [], {}
+
+    def protect(path, why):
+        for key in cleanup.keys_of(path):
+            protected.setdefault(key, why)
+
+    try:
+        rep = SP.retention_report(root)
+    except (SP.Refused, ValueError, OSError) as e:
+        return dict(ok=False, blockers=[f"the storage engine could not report: {e}"], protected=0, candidates={})
+    blockers += [f"storage engine: {b}" for b in rep.get("dependency_blockers") or []]
+    for project, missing in sorted((rep.get("missing_media") or {}).items()):
+        blockers.append(f"{project} references {len(missing)} missing file(s), first {missing[0]}")
+    if not ctx.state.get("versions"):
+        blockers.append("no guided edition is on record")
+    kept = kept_version_numbers(ctx)
+    for v in ctx.state.get("versions") or []:
+        tag = f"v{v['n']:02d}"
+        editable = v.get("editable_project")
+        if not editable:
+            blockers.append(f"{tag} has no editable project on record")
+        else:
+            try:
+                report = II.inventory(editable)
+            except (II.InventoryError, OSError) as e:
+                blockers.append(f"{tag} editable project cannot be inventoried: {e}")
+            else:
+                protect(editable, f"{tag} editable project")
+                for ref in report["references"]:
+                    protect(ref["path"], f"{tag} editable source")
+                if report["missing"]:
+                    blockers.append(f"{tag} editable project references {len(report['missing'])} missing file(s), "
+                                    f"first {report['missing'][0]}")
+        receipt = Path(v.get("result") or "")
+        if not v.get("result") or not receipt.is_file():
+            blockers.append(f"{tag} build receipt is missing")
+        else:
+            protect(receipt, f"{tag} build receipt")
+        if v["n"] in kept and v.get("master"):
+            protect(root / v["master"], f"{tag} kept edition")
+    prod = jload(production_path(ctx))
+    for clip in (prod.get("clips") or []) if isinstance(prod, dict) else []:
+        src = clip.get("src") if isinstance(clip, dict) else None
+        if isinstance(src, str) and src:
+            protect(Path(src) if Path(src).is_absolute() else root / src, "editable source")
+    package = root / "exports" / "delivery.json"
+    if package.exists():
+        rels, folders, parsed = cleanup.delivery_paths(root, {})
+        if not parsed:
+            blockers.append("exports/delivery.json cannot be read: its references are unknown")
+        for r in rels | folders:
+            protect(root / r, "delivery reference")
+    holding = root / SP.HOLDING
+    if holding.is_symlink() or (holding.exists() and not holding.is_dir()):
+        blockers.append(f"{SP.HOLDING} is not a real folder: holds would not be reversible")
+    elif (holding / "manifest.json").exists():
+        try:
+            json.loads((holding / "manifest.json").read_text())
+        except (OSError, ValueError) as e:
+            blockers.append(f"the retention hold manifest cannot be read, so restore is unproven: {e}")
+    candidates = {}
+    for c in rep.get("candidates") or []:
+        path = root / c["path"]
+        hit = next((protected[k] for k in cleanup.keys_of(path) if k in protected), None)
+        if hit:
+            blockers.append(f"candidate {c['path']} is a {hit}")
+        elif path.is_symlink() or not path.is_file() or not path.resolve().is_relative_to(root.resolve()):
+            blockers.append(f"candidate {c['path']} is not a regular file inside the production")
+        else:
+            candidates[c["path"]] = SP.digest_file(path)
+    return dict(ok=not blockers, blockers=blockers, protected=len(protected), candidates=candidates if not blockers else {})
+
+
 def retention_checkpoint(ctx, v, master):
-    """Record the validated edition and report retention candidates for guided backends."""
+    """Record the validated edition and report retention candidates for guided backends. The independent route applies
+    a requested hold only on a passing independent_retention_proof, and only to the candidates (path and digest) the
+    proof checked; the native route stays report-only."""
     import native_retention
     import retention
     out = {"at": now(), "trigger": "export-qa", "version": v["n"]}
@@ -1718,14 +1825,21 @@ def retention_checkpoint(ctx, v, master):
         retention.validate(ctx.root, None, f"v{v['n']:02d}", master, "splice.py run", auto_hold=False)
         independent = getattr(ctx, "route", None) == "independent"
         native = getattr(ctx, "backend", None) == NATIVE_BACKEND
-        res = retention.checkpoint(ctx.root, mode == "apply" and not (independent or native), limit=100)
-        out.update(res, mode="report" if independent or native else mode)
+        proof = independent_retention_proof(ctx) if independent else None
+        if independent:
+            apply = mode == "apply" and proof["ok"]
+            res = retention.checkpoint(ctx.root, apply, limit=100, only=proof["candidates"] if apply else None)
+            out.update(res, mode="apply" if apply else "report", requested_mode=mode,
+                       dependency_proof={"ok": proof["ok"], "protected": proof["protected"],
+                                         "blockers": proof["blockers"][:20]})
+            if not proof["ok"]:
+                out["blockers"] = [f"independent retention requires verified project dependencies: {proof['blockers'][0]}",
+                                   *out.get("blockers", [])]
+        else:
+            res = retention.checkpoint(ctx.root, mode == "apply" and not native, limit=100)
+            out.update(res, mode="report" if native else mode)
         if native:
             out["blockers"] = ["guided Premiere retention is report-only", *out.get("blockers", [])]
-        if independent:
-            out["requested_mode"] = mode
-            out["blockers"] = ["independent retention requires verified project dependencies",
-                               *out.get("blockers", [])]
     except Exception as e:                                           # noqa: BLE001  a checkpoint never ends the phase
         out.update(mode="report", refused=f"{type(e).__name__}: {e}", candidates=0, held=0)
     jsave(ctx.root / ".film-editor" / "retention" / "files-last.json", out)

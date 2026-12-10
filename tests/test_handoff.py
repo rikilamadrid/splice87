@@ -715,7 +715,7 @@ class ModeDowngrade(Base):
         import retention
         orig_cp, orig_val = retention.checkpoint, retention.validate
         retention.validate = lambda *a, **k: validations.append(k["auto_hold"])
-        retention.checkpoint = lambda root, apply, limit=100: recorded.append(apply) or {"candidates": 0, "held": 0}
+        retention.checkpoint = lambda root, apply, limit=100, only=None: recorded.append(apply) or {"candidates": 0, "held": 0}
         self.addCleanup(lambda: (setattr(retention, "checkpoint", orig_cp), setattr(retention, "validate", orig_val)))
         rec = H.retention_checkpoint(self.ctx(), {"n": 1}, self.root / "m.mp4")
         self.assertEqual((rec["mode"], recorded), ("report", [False]))
@@ -1050,6 +1050,144 @@ class RetentionSurface(Base):
         self.assertEqual(saved["held"], 0)
         self.assertTrue(saved["blockers"])
         self.assertEqual(sorted(p.name for p in (self.root / "exports").iterdir()), ["Film v01.mp4", "Film v02.mp4"])
+
+
+@unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg is needed")
+class IndependentRetentionProof(Base):
+    """Guided independent retention (#63 item 04, #67): the media inventory of every guided edition's editable project,
+    its build receipt, the production's sources and the delivery package are proven out of the hold before Autopilot
+    may apply it, and the hold is bound to the proven candidates by path and digest."""
+    mode = "autopilot"
+
+    def setUp(self):
+        super().setUp()
+        import retention
+        self.retention = retention
+        old = os.path.getmtime(self.root) - 3 * 3600
+        footage = self.root / "footage" / "harbour.mp4"
+        footage.parent.mkdir(parents=True)
+        self.ffmpeg(footage, "red")
+        os.utime(footage, (old, old))
+        doc = {"schema": 1, "kind": "film-editor/versions", "films": {"*": {"versions": {}}}}
+        production = self.root / "editing" / "production.json"
+        write(production, json.dumps({"clips": [{"src": "footage/harbour.mp4"}]}))
+        versions = []
+        for n in range(1, 5):
+            master = self.root / "exports" / f"Summer Film v{n:02d}.mp4"
+            master.parent.mkdir(exist_ok=True)
+            self.ffmpeg(master, ("gray", "blue", "green", "white")[n - 1])
+            os.utime(master, (old, old))
+            doc["films"]["*"]["versions"][f"v{n:02d}"] = {"artifacts": [H.rel(self.root, master)]}
+            build = self.root / ".film-editor" / "independent" / "artifacts" / f"v{n:02d}"   # where independent_build puts it
+            project = build / "timeline.kdenlive"
+            write(project, f'<mlt><chain id="c"><property name="resource">{footage}</property></chain></mlt>')
+            receipt = build / "result.json"
+            write(receipt, json.dumps({"status": "render-validated", "stage": {"artifacts": [str(project)]}}))
+            write(self.root / ".film-editor" / "independent" / f"Summer_Film_v{n:02d}.json", json.dumps({"result": str(receipt)}))
+            versions.append({"n": n, "master": H.rel(self.root, master), "sha256": H.sha_file(master),
+                             "production_sha256": H.sha_file(production), "size": master.stat().st_size,
+                             "mtime_ns": master.stat().st_mtime_ns, "editable_project": str(project),
+                             "result": str(receipt), "backend": "kdenlive-mlt"})
+        write(self.root / ".film-editor" / "versions.json", json.dumps(doc))
+        H.update_state(self.root, lambda d: d.update(backend="kdenlive-mlt", versions=versions))
+        for n in (3, 4):
+            retention.validate(self.root, "*", f"v{n:02d}", self.root / "exports" / f"Summer Film v{n:02d}.mp4", "tester",
+                               auto_hold=False)
+        self.versions = versions
+
+    def ffmpeg(self, path, colour):
+        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", f"color=c={colour}:s=64x48:d=1",
+                        str(path)], check=True)
+
+    def test_a_proven_production_holds_only_superseded_renders_and_restores_them(self):
+        proof = H.independent_retention_proof(self.ctx())
+        self.assertTrue(proof["ok"], proof["blockers"])
+        self.assertEqual(sorted(proof["candidates"]), ["exports/Summer Film v01.mp4", "exports/Summer Film v02.mp4"])
+        rec = H.retention_checkpoint(self.ctx(), {"n": 4}, self.root / "exports" / "Summer Film v04.mp4")
+        self.assertEqual((rec["requested_mode"], rec["mode"], rec["held"]), ("apply", "apply", 2), rec)
+        self.assertTrue(rec["dependency_proof"]["ok"])
+        self.assertFalse((self.root / "exports" / "Summer Film v01.mp4").exists())
+        for v in self.versions:                                  # every edition stays editable
+            self.assertTrue(Path(v["editable_project"]).is_file() and Path(v["result"]).is_file())
+        self.assertTrue((self.root / "footage" / "harbour.mp4").is_file())
+        self.assertTrue((self.root / "exports" / "Summer Film v04.mp4").is_file())
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            splice.main(["status", "--project", str(self.root)])
+        self.assertIn("independent dependencies verified", out.getvalue())
+        self.retention.SP.restore_held(self.root)
+        self.assertTrue((self.root / "exports" / "Summer Film v01.mp4").is_file())
+
+    def test_director_mode_reports_the_proof_and_holds_nothing(self):
+        self.brief({"complete": True, "mode": "director", "answers": {"story": {"value": "x", "source": "director"}}})
+        rec = H.retention_checkpoint(self.ctx(), {"n": 4}, self.root / "exports" / "Summer Film v04.mp4")
+        self.assertEqual((rec["requested_mode"], rec["mode"], rec["held"], rec["candidates"]), ("report", "report", 0, 2))
+        self.assertTrue(rec["dependency_proof"]["ok"])
+        self.assertTrue((self.root / "exports" / "Summer Film v01.mp4").is_file())
+
+    def assert_refused(self, expected):
+        proof = H.independent_retention_proof(self.ctx())
+        self.assertFalse(proof["ok"])
+        self.assertEqual(proof["candidates"], {})
+        self.assertTrue(any(expected in b for b in proof["blockers"]), proof["blockers"])
+        rec = H.retention_checkpoint(self.ctx(), {"n": 4}, self.root / "exports" / "Summer Film v04.mp4")
+        self.assertEqual((rec["requested_mode"], rec["mode"], rec["held"]), ("apply", "report", 0))
+        self.assertIn("independent retention requires verified project dependencies", rec["blockers"][0])
+        self.assertTrue((self.root / "exports" / "Summer Film v01.mp4").is_file())
+
+    def test_a_missing_build_receipt_refuses(self):
+        Path(self.versions[0]["result"]).unlink()
+        self.assert_refused("v01 build receipt is missing")
+
+    def test_an_unreadable_editable_project_refuses(self):
+        write(Path(self.versions[1]["editable_project"]), "<mlt><chain>")
+        self.assert_refused("v02 editable project cannot be inventoried")
+
+    def test_an_edition_without_an_editable_project_refuses(self):
+        H.update_state(self.root, lambda d: d["versions"][0].pop("editable_project"))
+        self.assert_refused("v01 has no editable project on record")
+
+    def test_missing_referenced_media_refuses(self):
+        write(Path(self.versions[2]["editable_project"]),
+              f'<mlt><chain id="c"><property name="resource">{self.root / "footage" / "gone.mp4"}</property></chain></mlt>')
+        self.assert_refused("v03 editable project references 1 missing file(s)")
+
+    def test_an_unreadable_hold_manifest_refuses(self):
+        write(self.root / self.retention.SP.HOLDING / "manifest.json", "{not json")
+        self.assert_refused("restore is unproven")
+
+    def test_a_candidate_that_an_edition_relies_on_refuses(self):
+        rep = self.retention.SP.retention_report(self.root)
+        for path, why in ((self.versions[0]["result"], "v01 build receipt"),
+                          (self.versions[0]["editable_project"], "v01 editable project"),
+                          ("footage/harbour.mp4", "editable source"),
+                          (self.versions[3]["master"], "v04 kept edition")):
+            with self.subTest(path=path):
+                rel_path = os.path.relpath(path, self.root) if os.path.isabs(path) else path
+                fake = dict(rep, candidates=[{"path": rel_path, "sha256": "0" * 64}])
+                with patch("storage_plan.retention_report", return_value=fake):
+                    proof = H.independent_retention_proof(self.ctx())
+                self.assertFalse(proof["ok"])
+                self.assertTrue(any(why in b for b in proof["blockers"]), proof["blockers"])
+
+    def test_a_delivery_reference_is_never_a_proven_candidate(self):
+        write(self.root / "exports" / "delivery.json", json.dumps({"master": "exports/Summer Film v04.mp4",
+                                                                  "extras": ["exports/Summer Film v01.mp4"]}))
+        rep = self.retention.SP.retention_report(self.root)
+        fake = dict(rep, candidates=[{"path": "exports/Summer Film v01.mp4", "sha256": "0" * 64}])
+        with patch("storage_plan.retention_report", return_value=fake):
+            proof = H.independent_retention_proof(self.ctx())
+        self.assertFalse(proof["ok"])
+        self.assertTrue(any("delivery reference" in b for b in proof["blockers"]), proof["blockers"])
+
+    def test_a_candidate_changed_after_the_proof_is_not_held(self):
+        proof = H.independent_retention_proof(self.ctx())
+        v02 = self.root / "exports" / "Summer Film v02.mp4"
+        only = dict(proof["candidates"], **{"exports/Summer Film v02.mp4": "0" * 64})
+        held = self.retention.hold_superseded(self.root, only=only)
+        self.assertEqual(held.get("held"), 1, held)
+        self.assertTrue(v02.is_file(), "a file whose digest differs from the proven one was held")
+        self.assertFalse((self.root / "exports" / "Summer Film v01.mp4").exists())
 
 
 class DeliveryEditableProject(unittest.TestCase):

@@ -157,13 +157,17 @@ def validate(root, film, version, master, by, now=None, *, auto_hold=True):
     return rec
 
 
-def hold_superseded(root, film=None, now=None, limit=None):
+def hold_superseded(root, film=None, now=None, limit=None, only=None):
     """Plan and hold what the engine releases, in one step: the automatic path of `validate` and of the native
     checkpoint. Reversible (`restore`); never deletes. `limit` bounds the files moved in one run (the rest waits for
-    the next checkpoint). A refusal, for example another session's lease or an unmounted volume, holds nothing and is
-    returned, not raised."""
+    the next checkpoint). `only` ({path: sha256}) narrows the hold to files a caller's proof checked, by path and
+    digest: anything else the engine would release now stays. A refusal, for example another session's lease or an
+    unmounted volume, holds nothing and is returned, not raised."""
     try:
         plan = SP.make_plan(root, film=film, now=now)
+        if only is not None:
+            plan["hold"] = [h for h in plan["hold"] if only.get(h["path"]) == h["sha256"]]
+            plan["bytes"] = sum(h["bytes"] for h in plan["hold"])
         if limit and len(plan["hold"]) > limit:
             plan["hold"] = plan["hold"][:limit]
             plan["bytes"] = sum(h["bytes"] for h in plan["hold"])
@@ -175,7 +179,7 @@ def hold_superseded(root, film=None, now=None, limit=None):
         return dict(held=0, refused=str(e))
 
 
-def checkpoint(root, apply, film=None, limit=100):
+def checkpoint(root, apply, film=None, limit=100, only=None):
     """The file side of an automatic checkpoint (a build that passed readback and was saved, a review export that
     passed QA): `apply` holds the superseded files through the one reversible store, otherwise only counts what a
     hold would release. Never raises; any refusal or blocker leaves every file where it is."""
@@ -191,7 +195,7 @@ def checkpoint(root, apply, film=None, limit=100):
         return out
     if out["blockers"]:
         return dict(out, refused="dependency blockers: nothing is held")
-    held = hold_superseded(root, film, limit=limit)
+    held = hold_superseded(root, film, limit=limit, only=only)
     return dict(out, held=held.get("held", 0), plan_id=held.get("plan_id"), refused=held.get("refused"),
                 bounded=bool(limit and len(cands) > limit))
 
