@@ -34,6 +34,8 @@ of the other's registry or review.
 5. **Reading time: one rule, Creative Lab's.** `story_review.py qa` calls `motion_lifecycle.reading_time` (1.0 s + 0.3 s
    per word) for the title-dwell finding, applied to the readable hold (time on screen minus entrance and exit), so the two checks
    cannot disagree. `--min-dwell-wps N` is an explicit director-set override over the whole time on screen; nothing else changes the rate. Graphic variety stays with `motion_lifecycle.py audit`.
+   `story_review.py qa --export FILE` measures the same rule on the decoded export (`title_hold.py`): the first fully
+   readable frame, the exit start and the readable hold of each placed title, reported pass or fail with the numbers.
 
 
 ## Orchestration interface for Studio Experience

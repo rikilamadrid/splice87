@@ -78,6 +78,10 @@ jobs:
         run: python3 splice87/tests/test_production.py
       - name: Documentary coverage and playable review evidence
         run: python3 splice87/tests/test_coverage_checkpoint.py
+      - name: Story QA and title hold on the decoded export (generated ffmpeg title fixtures)
+        run: |
+          python3 splice87/tests/test_story_review.py
+          python3 splice87/tests/test_title_hold.py
       - name: YouTube archive and remastering (YouTube mocked, media real)
         run: python3 splice87/tests/test_youtube.py
       - name: Takeout import and local film catalogue (synthetic fixtures)

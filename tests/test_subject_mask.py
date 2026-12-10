@@ -332,7 +332,10 @@ class Components(unittest.TestCase):
                 self.assertTrue(k.meta.get("lifecycle"), "the title got a chosen exit")
                 h = k.meta["honesty"]["subject"]
                 self.assertEqual(h["mask_source"], "supplied")
-                self.assertGreaterEqual(h["readable_text_ratio"], mk.READABLE_MIN)
+                vertical = size[1] > size[0]
+                self.assertGreaterEqual(h["readable_text_ratio"], mk.READABLE_MIN_VERTICAL if vertical else mk.READABLE_MIN)
+                self.assertEqual(h["readable_threshold"]["orientation"], "vertical" if vertical else "horizontal")
+                self.assertEqual(h["readable_threshold"]["min"], life.behind_readable(vertical)["min"])
                 self.assertGreater(h["text_behind_ratio"], 0.05, "the text really passes behind the subject")
                 self.assertIn("assumed", h["face_region"])
                 self.assertIn("coverage", h)

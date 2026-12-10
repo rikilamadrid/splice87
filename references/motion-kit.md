@@ -249,7 +249,8 @@ index), cut-out on top, which scales `depth` (0.025) more than the photograph's 
 so the subject lifts without uncovering itself. Placement searches positions and alignments for a block that passes
 about 30 % behind the subject, never crosses a face region (`faces`, a `detections` JSONL from `vision_dense.swift`, the frame nearest `detections_t`, or
 the faces Vision found; without any, the top quarter of the subject box is assumed and the manifest says so) and keeps
-at least 35 % readable; below that, or a `text_y` over a face, the render is refused. The ink is chosen against the
+at least 35 % readable in a horizontal frame and 55 % in a vertical one (warned under 50 % and 65 %; 40 % read poorly
+on a phone, #50; thresholds in `motion_lifecycle.BEHIND_READABLE`); below that, or a `text_y` over a face, the render is refused. The ink is chosen against the
 measured photograph. `cutout_depth` is the same move without text (`depth` 0.04). The manifest's `honesty.subject`
 records mask source, coverage, edge ratio, fine-edge risk, face region, readable and hidden text ratios and contrast.
 Status **K** (`tests/test_subject_mask.py`; real Vision only on a generated figure): no real photograph or production

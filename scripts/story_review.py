@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """Story, picture and review evidence (issue #47, increment 03): creative QA tied to the exact exported artifact.
 
-Standard library only (ffmpeg only for `extracts`). Two halves:
+Standard library only (ffmpeg only for `extracts` and `qa --export`). Two halves:
 
-  story_review.py qa PLAN [--pkg SPEC ...] [--min-dwell-wps WPS] [--json]   reading time: motion_lifecycle.py rule
+  story_review.py qa PLAN [--pkg SPEC ...] [--min-dwell-wps WPS] [--export FILE] [--json]
       Deterministic checks on the native plan: story details cropped out of frame, titles that cover a story detail
       or sit outside the mobile safe area, titles too small for a phone, titles without an entrance and exit,
       graphics that outlive or never had a picture, pacing extremes and monotony, narrative beats missing or out of
-      order. Exit 0 clean, 2 findings with severity `fail`. Warnings never fail.
+      order. Reading time is the motion_lifecycle.py rule. With --export, every placed title is also measured on the
+      decoded export (title_hold.py): entrance completion, exit start and readable hold, each title reported pass or
+      fail with its numbers; a title behind a subject is held to its orientation's readable share (vertical is
+      stricter). Exit 0 clean, 2 findings with severity `fail`. Warnings never fail.
 
   story_review.py review-init  --export FILE --reviewer R --author A [--plan PLAN] [--project ROOT] [--out FILE]
   story_review.py review-check REVIEW --export FILE [--plan PLAN]
@@ -23,8 +26,10 @@ that are reused when the export is unchanged.
 
 PLAN items (native_build's schema) may add: `beat` (story beat), `details` [{label, rect [x,y,w,h] as fractions of the
 oriented source, story: true}], `focus`; graphics layers `role: "title"`, `box` [x,y,w,h] in sequence pixels, `font_px`,
-`words`, `in`/`out` (entrance and exit seconds), `anchor` (id of the picture it belongs to). Plan key `story_beats`
-lists the beat names in order.
+`words` (else counted from `text`), `in`/`out` (entrance and exit seconds), `anchor` (id of the picture it belongs to), `behind_subject` and
+`readable_share` (a type_behind title: the manifest's honesty.subject.readable_text_ratio). Plan key `story_beats`
+lists the beat names in order. Plan times are export times (the export starts at the sequence start); a box is scaled
+when the export's size differs from the plan's.
 """
 import argparse
 import datetime
@@ -40,6 +45,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import motion_lifecycle as lifecycle  # noqa: E402  the one reading-time rule
+import title_hold  # noqa: E402  the same rule, measured on the decoded export
 
 CATEGORIES = ("story", "framing", "pacing", "title_lifecycle", "sound")
 STATUSES = ("pass", "fail", "note")
@@ -286,6 +292,35 @@ def qa(plan, pictures, graphics, wps=None):
         if unlabeled:
             out.append(finding("beat-untagged", "warn", f"{unlabeled} pictures carry no story beat"))
     return out
+
+
+def export_titles(plan, graphics, export):
+    """Measure the plan's placed titles on the decoded export. Returns (findings, per-title measurements)."""
+    title_hold.need_tools()
+    W, H, _, _ = title_hold.probe(export)
+    PW, PH = plan.get("size") or (W, H)
+    sx, sy = W / PW, H / PH
+    titles = [dict(id=g.get("id"), box=[g["box"][0] * sx, g["box"][1] * sy, g["box"][2] * sx, g["box"][3] * sy],
+                   t0=g["t0"], t1=g["t1"], words=g.get("words") or 0, text=g.get("text"),
+                   behind_subject=bool(g.get("behind_subject")),
+                   readable_share=g.get("readable_share"))
+              for g in graphics if g.get("role") == "title" and g.get("box")]
+    res = title_hold.measure_titles(export, titles)
+    out = []
+    for t, r in zip(titles, res):
+        status = r.get("status")
+        if status == "fail":
+            out.append(finding("title-hold-export", "fail", f"on the export the title is readable from "
+                               f"{r['entrance_complete_s']:.2f}s to {r['exit_start_s']:.2f}s: {r['hold_s']:.2f}s; "
+                               f"{r['words']} words need {r['need_s']:.1f}s", t["id"], t["t0"]))
+        elif status == "unmeasured":
+            out.append(finding("title-hold-unmeasured", "fail", f"the title's hold could not be measured on the "
+                               f"export: {r.get('why')}", t["id"], t["t0"]))
+        b = r.get("behind_subject")
+        if b and b["status"] in ("fail", "warn", "unchecked"):
+            out.append(finding("title-behind-subject", "fail" if b["status"] == "fail" else "warn",
+                               f"text behind the subject ({b['orientation']}): {b['why']}", t["id"], t["t0"]))
+    return out, res
 
 
 # ---- reviews bound to the exact export ----
@@ -576,6 +611,7 @@ def main(argv=None):
     q.add_argument("--pkg", action="append", default=[])
     q.add_argument("--min-dwell-wps", type=float, default=None,
                    help="override: words per second over the whole time on screen (default: motion_lifecycle reading time)")
+    q.add_argument("--export", help="also measure every placed title's readable hold on this decoded export")
     q.add_argument("--json", action="store_true")
     i = sub.add_parser("review-init")
     i.add_argument("--export", required=True)
@@ -623,10 +659,19 @@ def main(argv=None):
         if a.cmd == "qa":
             plan, pictures, graphics = load(a.plan, a.pkg)
             found = qa(plan, pictures, graphics, a.min_dwell_wps)
+            held = None
+            if a.export:
+                if not Path(a.export).is_file():
+                    raise ValueError(f"export {a.export} does not exist")
+                more, held = export_titles(plan, graphics, a.export)
+                found += more
             fails = [f for f in found if f["severity"] == "fail"]
             if a.json:
-                print(json.dumps(dict(findings=found, failures=len(fails)), indent=1))
+                print(json.dumps(dict(findings=found, failures=len(fails),
+                                      **({} if held is None else {"title_hold": held})), indent=1))
             else:
+                for r in held or []:
+                    print("TITLE " + title_hold.line(r))
                 for f in found:
                     print(f"{f['severity'].upper():4s} {f['code']:24s} {f.get('item') or '-':14} "
                           f"{'' if f.get('t') is None else format(f['t'], '.2f') + 's':9} {f['message']}")
@@ -654,7 +699,7 @@ def main(argv=None):
             have, made = extracts(a.export, ranges, a.out)
             print(f"{len(have)} extracts ({len(made)} new, {len(have) - len(made)} reused)")
             return 0
-    except (OSError, ValueError, KeyError, TypeError, RuntimeError) as e:
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError) as e:     # title_hold.HoldError is a RuntimeError
         print(f"story_review: {e!r}", file=sys.stderr)
         return 1
 
