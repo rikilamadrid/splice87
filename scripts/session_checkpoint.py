@@ -123,7 +123,7 @@ def lease_snapshot(project):
     lease_paths = {'premiere': s.PREMIERE_LEASE}
     if project and Path(project).is_dir():
         lease_paths['project'] = s.lease_path(project)
-    for app in ('after-effects', 'photoshop', 'media-encoder'):
+    for app in ('after-effects', 'photoshop', 'media-encoder', 'blender'):
         lease_paths[app] = s.application_lease_path(app)
     leases = {}
     for name, path in lease_paths.items():

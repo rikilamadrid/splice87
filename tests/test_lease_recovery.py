@@ -179,7 +179,7 @@ def gone_pid():
     return pid
 
 
-class Gate(unittest.TestCase):
+class GateFixture(unittest.TestCase):
     """The in-flight gate in claim_one, recover --claim, the logged records and the Premiere journal source.
     Identity is a real `sleep` process (never pid 1); the holder that vanished is a pid that does not exist."""
 
@@ -254,6 +254,7 @@ class Gate(unittest.TestCase):
             rc = S.cmd_claim(ns)
         return rc, buf.getvalue()
 
+class Gate(GateFixture):
     def test_cmd_claim_premiere_precheck_refuses_before_writing_anything(self):
         self.premiere_ready()
         self.stale(self.premiere, self.other)          # Premiere was held for project B, which has an unconfirmed op
@@ -411,6 +412,187 @@ class Gate(unittest.TestCase):
         self.assertTrue(S.is_zombie("Z+"))
         self.assertFalse(S.is_zombie("Zl"))
         self.assertFalse(S.is_zombie("S"))
+
+
+class ApplicationLeases(GateFixture):
+    """After Effects, Photoshop and Blender leases: pid and start-time identity, recovered through `recover --app`
+    by the same rules as the Premiere lease. Nothing is signalled; a live owner's lease is never cleared."""
+
+    def setUp(self):
+        super().setUp()
+        self.other_proc = subprocess.Popen(["sleep", "120"])
+        time.sleep(0.2)
+        self.other_holder = {"pid": self.other_proc.pid, "pid_started": started(self.other_proc.pid),
+                             "harness": "codex", "config_dir": "~/.codex", "account": "b", "thread_id": None}
+
+    def tearDown(self):
+        self.other_proc.kill()
+        self.other_proc.wait()
+        super().tearDown()
+
+    def app_lease(self, app, holder, state="running", **extra):
+        path = S.application_lease_path(app)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        body = dict(holder=holder, project=str(self.proj), claimed_at="2026-12-01T10:00:00+01:00", **extra)
+        if app in S.OPERATION_APPS:
+            body.update(generation="token", state=state, app=app)
+        else:
+            body.setdefault("generation", 3)
+        path.write_text(json.dumps(body))
+        return path
+
+    def recover_app(self, app, claim=True, ack=False, project=None):
+        import argparse, contextlib, io
+        ns = argparse.Namespace(harness=None, project=project, premiere=False, claim=claim, acknowledge_inflight=ack,
+                                note="", json=False, app=app)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = S.cmd_recover(ns)
+        return rc, buf.getvalue()
+
+    def test_blender_has_a_lease_key_beside_the_adobe_apps(self):
+        self.assertEqual(S.application_lease_path("blender"), self.tmp / "leases" / "blender.json")
+        import backends
+        self.assertIn("blender", backends.APPLICATION_LEASES)
+
+    def test_a_stale_after_effects_operation_is_held_back_then_cleared_with_acknowledgement(self):
+        path = self.app_lease("after-effects", {"pid": gone_pid(), "pid_started": "x", "harness": "codex"})
+        row = S.diagnose_app("after-effects", self.me)
+        self.assertEqual((row["verdict"], row["process"]), ("recoverable", "absent"))
+        self.assertEqual([o["key"] for o in row["inflight"]], ["after-effects operation running"])
+        rc, out = self.recover_app("after-effects")
+        self.assertEqual(rc, 2)
+        self.assertIn("HELD BACK", out)
+        self.assertTrue(path.exists(), "nothing was cleared without acknowledgement")
+        rc, out = self.recover_app("after-effects", ack=True, project=str(self.proj))
+        self.assertEqual(rc, 0, out)
+        self.assertFalse(path.exists())
+        ev = [json.loads(l) for l in (self.tmp / "leases" / "recoveries.jsonl").read_text().splitlines()]
+        self.assertEqual((ev[0]["event"], ev[0]["state"]), ("recover-app-lease", "running"))
+        self.assertIn("recover-app-lease", [e["event"] for e in self.log(self.proj)])
+
+    def test_an_uncertain_photoshop_lease_whose_pid_was_reused_is_recoverable(self):
+        # The recorded pid is alive but belongs to another process (other start time): the holder is gone.
+        holder = dict(self.other_holder, pid_started="Mon Jan  1 00:00:00 2001")
+        path = self.app_lease("photoshop", holder, state="uncertain")
+        row = S.diagnose_app("photoshop", self.me)
+        self.assertEqual((row["verdict"], row["process"]), ("recoverable", "reused"))
+        rc, _ = self.recover_app("photoshop", ack=True)
+        self.assertEqual(rc, 0)
+        self.assertFalse(path.exists())
+        self.assertIsNone(self.other_proc.poll(), "the process now using that pid was not touched")
+
+    def test_a_live_owners_application_lease_is_never_cleared(self):
+        for app in ("after-effects", "photoshop", "blender"):
+            path = self.app_lease(app, self.other_holder)
+            before = path.read_text()
+            self.assertEqual(S.diagnose_app(app, self.me)["verdict"], "blocked")
+            rc, _ = self.recover_app(app, ack=True)
+            self.assertEqual(rc, 2, app)
+            self.assertEqual(path.read_text(), before, app)
+        self.assertIsNone(self.other_proc.poll(), "the live owner was not signalled")
+
+    def test_a_legacy_lease_without_start_time_fails_closed_while_its_pid_lives(self):
+        path = self.app_lease("after-effects", {"pid": self.other_proc.pid, "harness": "codex"})
+        self.assertEqual(S.diagnose_app("after-effects", self.me)["verdict"], "blocked")
+        self.assertEqual(self.recover_app("after-effects", ack=True)[0], 2)
+        self.assertTrue(path.exists())
+
+    def test_a_running_operation_lock_refuses_recovery(self):
+        import fcntl
+        path = self.app_lease("after-effects", {"pid": gone_pid(), "pid_started": "x", "harness": "codex"})
+        with (self.tmp / "leases" / "after-effects.operation.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            rc, out = self.recover_app("after-effects", ack=True)
+        self.assertEqual(rc, 2)
+        self.assertIn("operation is running", out)
+        self.assertTrue(path.exists())
+
+    def test_a_stale_blender_lease_is_recovered_without_acknowledgement_and_never_reads_premiere_journals(self):
+        self.journal(self.proj)                       # a Premiere build journal is not Blender's in-flight work
+        path = self.app_lease("blender", {"pid": gone_pid(), "pid_started": "x", "harness": "codex"})
+        row = S.diagnose_app("blender", self.me, self.proj)
+        self.assertEqual((row["verdict"], row["inflight"]), ("recoverable", []))
+        rc, out = self.recover_app("blender", project=str(self.proj))
+        self.assertEqual(rc, 0, out)
+        self.assertFalse(path.exists())
+
+    def test_the_blender_lease_is_held_for_a_run_and_a_stale_one_is_taken_over(self):
+        path = self.app_lease("blender", {"pid": gone_pid(), "pid_started": "x", "harness": "codex"})
+        with S.application_lease("blender", self.me, self.proj, "pilot") as gen:
+            self.assertEqual(gen, 4)
+            self.assertTrue(S.same_process(json.loads(path.read_text())["holder"], self.me))
+        self.assertFalse(path.exists(), "released after the run")
+        self.assertIn("takeover-stale", [e["event"] for e in self.log(self.proj)])
+
+    def test_a_live_blender_holder_refuses_a_run(self):
+        path = self.app_lease("blender", self.other_holder)
+        with self.assertRaises(S.LockBusy):
+            with S.application_lease("blender", self.me, self.proj, "pilot"):
+                self.fail("ran under another session's Blender lease")
+        self.assertEqual(json.loads(path.read_text())["holder"]["pid"], self.other_proc.pid)
+
+
+class IdleHolder(GateFixture):
+    """A live holder that has not beaten for hours is reported idle with the recovery command; never taken over."""
+
+    def setUp(self):
+        super().setUp()
+        self.other_proc = subprocess.Popen(["sleep", "120"])
+        time.sleep(0.2)
+        self.holder = {"pid": self.other_proc.pid, "pid_started": started(self.other_proc.pid), "harness": "claude-code",
+                       "config_dir": "~/.claude", "account": "b", "thread_id": None}
+        nine_hours_ago = (S.dt.datetime.now().astimezone() - S.dt.timedelta(hours=9)).isoformat(timespec="seconds")
+        for path, project in ((self.lease, self.proj), (self.premiere, self.other)):
+            path.write_text(json.dumps(dict(holder=self.holder, project=str(project), claimed_at=nine_hours_ago,
+                                            heartbeat_at=nine_hours_ago, generation=95)))
+
+    def tearDown(self):
+        self.other_proc.kill()
+        self.other_proc.wait()
+        super().tearDown()
+
+    def test_a_nine_hour_silent_live_holder_is_reported_idle_and_still_blocks(self):
+        row = S.diagnose("project lease", self.lease, self.me, self.proj)
+        self.assertEqual(row["verdict"], "blocked")
+        idle = row["idle"]
+        self.assertTrue(idle["alive"])
+        self.assertEqual((idle["pid"], idle["pid_started"]), (self.holder["pid"], self.holder["pid_started"]))
+        self.assertGreaterEqual(idle["heartbeat_age_s"], 9 * 3600 - 5)
+        self.assertIn(f"recover --project {self.proj} --claim", idle["command"])
+        rc, out = self.run_recover(self.proj)
+        self.assertEqual(rc, 2)
+        self.assertIn("IDLE HOLDER", out)
+        self.assertEqual(json.loads(self.lease.read_text())["holder"]["pid"], self.holder["pid"], "never taken over")
+        self.assertIsNone(self.other_proc.poll(), "the idle holder was not signalled")
+
+    def test_the_premiere_command_names_the_project_recorded_in_its_lease(self):
+        idle = S.diagnose("premiere lease", self.premiere, self.me, self.proj)["idle"]
+        self.assertIn(f"--project {self.other} --premiere --claim", idle["command"])
+
+    def test_the_threshold_is_configurable(self):
+        self.assertNotIn("idle", S.diagnose("project lease", self.lease, self.me, self.proj, S.idle_after(10)))
+        from unittest import mock
+        with mock.patch.dict(os.environ, {"SPLICE87_IDLE_LEASE_HOURS": "12"}):
+            self.assertEqual(S.idle_after(), 12 * 3600)
+            self.assertNotIn("idle", S.diagnose("project lease", self.lease, self.me, self.proj))
+        with mock.patch.dict(os.environ, {"SPLICE87_IDLE_LEASE_HOURS": "nonsense"}):
+            self.assertEqual(S.idle_after(), int(S.IDLE_LEASE_HOURS * 3600))
+
+    def test_a_gone_holder_is_recoverable_not_idle(self):
+        body = json.loads(self.lease.read_text())
+        body["holder"] = dict(self.holder, pid=gone_pid())
+        self.lease.write_text(json.dumps(body))
+        row = S.diagnose("project lease", self.lease, self.me, self.proj)
+        self.assertEqual(row["verdict"], "recoverable")
+        self.assertNotIn("idle", row)
+
+    def test_status_advice_carries_the_idle_holder_and_its_command(self):
+        import splice
+        row = S.diagnose("project lease", self.lease, self.me, self.proj)
+        blockers, notes, _ = splice.lease_advice([row], self.proj)
+        self.assertEqual(len(blockers), 1)
+        self.assertTrue(any("idle holder" in n and "--claim" in n for n in notes), notes)
 
 
 if __name__ == "__main__":

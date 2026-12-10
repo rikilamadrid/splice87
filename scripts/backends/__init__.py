@@ -111,7 +111,7 @@ def _with_status(record, where):
 # Production safety, negotiated per backend (the `safety` block of each manifest, references/backends.md). A backend
 # declares what it needs and what it offers; nothing is reduced to a common denominator. Each part carries its own
 # status and evidence in the one vocabulary above, and none may claim more than the manifest's overall status.
-APPLICATION_LEASES = ("premiere",)          # keys of session.application_lease_path that a backend can require
+APPLICATION_LEASES = ("premiere", "blender")   # keys of session.application_lease_path that a backend can require
 CHECKPOINT_KINDS = ("native-journal", "project-file", "none")
 RETENTION_KEEPS = ("project-file", "journal", "editable-sources", "receipts")
 SAFETY_PARTS = ("lease", "checkpoint", "readback", "retention")
