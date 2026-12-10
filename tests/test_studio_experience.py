@@ -614,6 +614,59 @@ class Doctor(Base):
         self.assertIn("without Premiere I can plan", out)
         self.assertIn("proposal: keep productions in", out)
 
+    def test_doctor_warns_that_default_scratch_is_on_the_internal_disk(self):
+        self.env.pop("SPLICE87_SCRATCH_ROOT", None)
+        self.env["TMPDIR"] = str(self.home)                     # the default scratch lives on the internal disk
+        sc = json.loads(self.run_splice("doctor", "--json", project=False))["storage"]["scratch"]
+        self.assertEqual(sc["source"], "default")
+        self.assertTrue(sc["internal"])
+        self.assertIn("internal disk", sc["warning"])
+        self.assertIn("WARNING: job scratch is on the internal disk", self.run_splice("doctor", project=False))
+
+    def test_doctor_reports_a_configured_scratch_root_that_is_missing(self):
+        self.env.pop("SPLICE87_SCRATCH_ROOT", None)
+        gone = self.tmp / "Scratch Drive" / "Jobs"
+        (self.data / "storage-roots.json").write_text(json.dumps({"roots": [
+            {"name": "jobs", "path": str(gone), "kind": "external", "role": "scratch"}]}))
+        sc = json.loads(self.run_splice("doctor", "--json", project=False))["storage"]["scratch"]
+        self.assertEqual(sc["source"], "storage-roots")
+        self.assertTrue(sc["problems"])
+        self.assertIn("scratch jobs are refused", self.run_splice("doctor", project=False))
+
+    def test_doctor_flags_missing_configured_paths(self):
+        policy = self.data / "storage-policy.json"
+        policy.write_text(json.dumps({"paths": {"media_cache": str(self.tmp / "gone-cache")},
+                                      "production_roots": [str(self.proj)]}))
+        self.env["FILM_EDITOR_STORAGE_POLICY"] = str(policy)
+        (self.data / "vault.json").write_text(json.dumps({"root": str(self.tmp / "Gone Vault" / "Films")}))
+        found = {(f["source"], f["key"]): f for f in
+                 json.loads(self.run_splice("doctor", "--json", project=False))["storage"]["configured_paths"]}
+        self.assertEqual(set(found), {("storage-policy.json", "paths.media_cache"), ("vault.json", "root")})
+        self.assertEqual({f["state"] for f in found.values()}, {"missing"})
+        out = self.run_splice("doctor", project=False)
+        self.assertIn(f"paths.media_cache: {self.tmp / 'gone-cache'} is missing", out)
+
+    def test_a_renamed_volume_with_the_same_uuid_is_suggested_never_rewritten(self):
+        import storage as S
+        old = "/Volumes/S87 Test Old Name 0f3c"                 # never mounted on any machine
+        new = self.tmp / "New Name"
+        (new / "Films").mkdir(parents=True)
+        vault = {"root": f"{old}/Films", "mount_point": old, "volume_uuid": "ABCD-1234"}
+        (self.data / "vault.json").write_text(json.dumps(vault))
+        (self.data / "storage-policy.json").write_text(json.dumps({"paths": {"staging": f"{old}/Staging"}}))
+        before = {p.name: p.read_text() for p in self.data.iterdir()}
+        asked = []
+        locate = lambda u: asked.append(u) or (str(new) if u == "abcd-1234" else None)   # noqa: E731
+        found = {f["key"]: f for f in S.configured_path_findings(home=self.data, locate=locate)}
+        self.assertEqual(asked, ["abcd-1234"])
+        self.assertEqual(found["root"]["state"], "renamed")
+        self.assertEqual(found["root"]["suggest"], f"{new}/Films")
+        self.assertEqual(found["paths.staging"]["suggest"], f"{new}/Staging")   # same volume, no UUID of its own
+        self.assertEqual({p.name: p.read_text() for p in self.data.iterdir()}, before)
+        plain = {f["key"]: f for f in S.configured_path_findings(home=self.data)}
+        self.assertEqual(plain["root"]["state"], "missing")
+        self.assertIn("--deep", plain["root"]["hint"])
+
 
 if __name__ == "__main__":
     ENV.apply()

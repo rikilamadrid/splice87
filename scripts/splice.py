@@ -395,6 +395,22 @@ def volume_candidates():
     return sorted(out, key=lambda v: -v["free_gib"])
 
 
+def scratch_report(probe=None):
+    """Where job scratch goes (scratch.py), whether that is the internal disk, and why a configured scratch root
+    cannot be used now. Read-only."""
+    import production_roots as pr
+    import scratch as SC
+    c = SC.scratch_choice()
+    problems = SC.scratch_problems(c, probe)
+    internal = None if problems else pr.Probe().is_internal(c["path"])
+    warning = None
+    if internal:
+        warning = (f"job scratch is on the internal disk ({c['path']}, from {c['source']}); add a `scratch` role root "
+                   "on an external drive to storage-roots.json (assets/templates/storage-roots.example.json)")
+    return {"path": str(c["path"]), "source": c["source"], "internal": internal, "problems": problems,
+            "warning": warning}
+
+
 def storage_report(deep=False):
     import production_roots as pr
     import storage as S
@@ -409,6 +425,14 @@ def storage_report(deep=False):
     roots = ([{"name": r["name"], "path": r["path"], "available": r["available"], "free_gib": r["free_gib"],
                "problems": r["problems"]} for r in checked] if err is None
              else [{"name": "storage roots", "path": None, "available": False, "free_gib": None, "problems": [err]}])
+    scratch, serr = bounded(lambda: scratch_report(pr.Probe() if deep else FilesystemProbe()))
+    if serr:
+        scratch = {"path": None, "source": None, "internal": None, "problems": [serr], "warning": None}
+    import vault as V
+    paths, perr = bounded(lambda: S.configured_path_findings(locate=V.locate_volume if deep else None),
+                          timeout=40 if deep else 8)
+    if perr:
+        paths = [{"source": "storage configuration", "key": None, "path": None, "state": "unchecked", "hint": perr}]
     render = SP.estimate("prores422hq", seconds=600)
     need_gib = round(SP.required_free(render) / SP.GiB, 1)
     proposal = None
@@ -426,7 +450,7 @@ def storage_report(deep=False):
                            "assets/templates/storage-roots.example.json) once you agree")
     return {"internal": {"free_gb": round(internal["free_gb"], 1), "total_gb": round(internal["total_gb"]),
                          "tier": tier, "advice": S.ACTIONS[tier]},
-            "roots": roots, "configured_volumes": SP.volumes(),
+            "roots": roots, "configured_volumes": SP.volumes(), "scratch": scratch, "configured_paths": paths,
             "render_need_gib": need_gib, "render_need_basis": "a 10-minute 1080p ProRes 422 HQ render (storage_plan)",
             "proposal": proposal}
 
@@ -512,6 +536,22 @@ def cmd_doctor(a):
         for r in st["roots"]:
             print(f"  root {r['name']}: " + (f"available, {r['free_gib']} GiB free" if r["available"]
                                               else "unavailable: " + "; ".join(r["problems"])))
+        sc = st["scratch"]
+        if sc["problems"]:
+            print(f"  scratch {sc['path']} ({sc['source']}): unavailable, scratch jobs are refused: "
+                  + "; ".join(sc["problems"]))
+        elif sc["warning"]:
+            print(f"  WARNING: {sc['warning']}")
+        else:
+            print(f"  scratch {sc['path']} ({sc['source']})")
+        for f in st["configured_paths"]:
+            if f["state"] == "renamed":
+                print(f"  {f['source']} {f['key']}: {f['path']} is missing, but volume {f['volume_uuid']} is mounted at "
+                      f"{f['mounted_at']} (renamed?): update it to {f['suggest']} yourself (never changed automatically)")
+            elif f["state"] == "missing":
+                print(f"  {f['source']} {f['key']}: {f['path']} is missing" + (f" ({f['hint']})" if f.get("hint") else ""))
+            else:
+                print(f"  {f['source']}: not checked ({f.get('hint')})")
         if st["proposal"]:
             p = st["proposal"]
             print(f"  proposal: keep productions in {p['production_root']} ({p['why']}); {p['how']}")

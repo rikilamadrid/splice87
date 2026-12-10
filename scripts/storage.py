@@ -936,6 +936,81 @@ def lifecycle_findings(root, extra_productions, pol):
         return [f"lifecycle status unavailable ({e.__class__.__name__}: {e})"]
 
 
+def configured_paths(home=None):
+    """Every path the storage configuration names: [{'source', 'key', 'path', 'volume_uuid', 'mount_point'}] from
+    storage-roots.json, vault.json and the storage policy file (its own keys, not the defaults). Read-only."""
+    import production_roots as PR
+    home = Path(home) if home else None
+    out = []
+
+    def add(source, key, path, uuid=None, mount=None):
+        if isinstance(path, str) and path.strip():
+            out.append({"source": source, "key": key, "path": os.path.abspath(os.path.expanduser(path)),
+                        "volume_uuid": (uuid or "").lower() or None, "mount_point": mount})
+    roots_file = home / PR.CONFIG_FILE if home else PR.config_path()
+    try:
+        for r in PR.configured(roots_file):
+            add(roots_file.name, f"roots[{r['name']}].path", r["path"], r.get("volume_uuid"))
+    except PR.RootsError:
+        pass                                      # reported by the roots check itself
+    vault_file = (home or home_dir()) / "vault.json"
+    try:
+        v = json.loads(vault_file.read_text()) if vault_file.is_file() else {}
+    except (OSError, ValueError):
+        v = {}
+    if isinstance(v, dict):
+        add(vault_file.name, "root", v.get("root"), v.get("volume_uuid"), v.get("mount_point"))
+    pol_file = home / "storage-policy.json" if home else policy_path()
+    try:
+        pol = json.loads(pol_file.read_text()) if pol_file.is_file() else {}
+    except (OSError, ValueError):
+        pol = {}
+    if isinstance(pol, dict):
+        paths = pol.get("paths") if isinstance(pol.get("paths"), dict) else {}
+        for k, p in paths.items():
+            add(pol_file.name, f"paths.{k}", p)
+        prods = pol.get("production_roots") if isinstance(pol.get("production_roots"), list) else []
+        for i, p in enumerate(prods):
+            add(pol_file.name, f"production_roots[{i}]", p)
+        add(pol_file.name, "job_scratch_root", pol.get("job_scratch_root"))
+    return out
+
+
+def configured_path_findings(home=None, locate=None):
+    """Configured storage paths that do not exist, and, with `locate` (volume UUID -> current mount point or None;
+    `vault.locate_volume` runs diskutil, so doctor passes it only with --deep), a volume that was renamed but kept
+    its UUID: the finding then suggests the path under the new mount. Read-only: configuration is never rewritten."""
+    import production_roots as PR
+    entries = configured_paths(home)
+    moved = {}                                    # old mount point -> (new mount point, uuid)
+    for e in entries:
+        old = e["mount_point"] or PR.volume_name(e["path"])[1]
+        if not (e["volume_uuid"] and old) or old in moved or os.path.ismount(old) or locate is None:
+            continue
+        try:
+            new = locate(e["volume_uuid"])
+        except Exception:                         # noqa: BLE001 - no answer: report the path as missing only
+            new = None
+        if new and os.path.abspath(new) != os.path.abspath(old):
+            moved[old] = (os.path.abspath(new), e["volume_uuid"])
+    findings = []
+    for e in entries:
+        if os.path.exists(e["path"]):
+            continue
+        vol = PR.volume_name(e["path"])[1]
+        if e["key"] == "job_scratch_root" and not (vol and not os.path.ismount(vol)):
+            continue                              # scratch.py creates its folder; only a missing volume matters
+        f = {"source": e["source"], "key": e["key"], "path": e["path"], "state": "missing"}
+        for old, (new, uuid) in moved.items():
+            if e["path"] == old or e["path"].startswith(old.rstrip("/") + "/"):
+                f.update(state="renamed", volume_uuid=uuid, mounted_at=new, suggest=new + e["path"][len(old.rstrip("/")):])
+                break
+        if f["state"] == "missing" and PR.volume_name(e["path"])[0] and locate is None:
+            f["hint"] = "`splice.py doctor --deep` looks for a renamed volume by its UUID"
+        findings.append(f)
+    return findings
+
+
 def production_root_findings(root, probe=None):
     """The configured production root holding this production (production_roots.py): an external root whose drive is
     not mounted, swapped or ambiguous is a problem; below its floor, a warning. Every other configured active root
