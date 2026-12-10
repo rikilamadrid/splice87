@@ -646,6 +646,35 @@ class Doctor(Base):
         out = self.run_splice("doctor", project=False)
         self.assertIn(f"paths.media_cache: {self.tmp / 'gone-cache'} is missing", out)
 
+    @unittest.skipUnless(shutil.which("git"), "needs git")
+    def test_worktree_check_counts_prunable_and_temporary_worktrees_and_never_prunes(self):
+        repo, temp, keep = self.tmp / "checkout", self.tmp / "tmpdir", self.tmp / "work"
+        repo.mkdir()
+        temp.mkdir()
+        keep.mkdir()
+
+        def git(*args, cwd=repo):
+            subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false",
+                            *args], cwd=cwd, check=True, capture_output=True)
+        git("init", "-q", "-b", "main")
+        (repo / "f").write_text("x")
+        git("add", "f")
+        git("commit", "-q", "-m", "init")
+        git("worktree", "add", "-q", str(temp / "gone"), "-b", "a")
+        git("worktree", "add", "-q", str(temp / "alive"), "-b", "b")
+        git("worktree", "add", "-q", str(keep / "fine"), "-b", "c")
+        shutil.rmtree(temp / "gone")
+        meta = sorted((repo / ".git" / "worktrees").iterdir())
+        r = splice.worktree_report(repo, prefixes=[temp])
+        self.assertEqual(r["total"], 3)
+        self.assertEqual([Path(w["path"]).name for w in r["prunable"]], ["gone"])
+        self.assertEqual([Path(w["path"]).name for w in r["temp"]], ["alive"])
+        self.assertIn("worktree prune --dry-run", r["advice"][0])
+        self.assertIn("review each", r["advice"][1])
+        self.assertEqual(splice.worktree_report(keep / "fine", prefixes=[temp])["total"], 3)   # from a linked one too
+        self.assertEqual(sorted((repo / ".git" / "worktrees").iterdir()), meta)                # nothing pruned
+        self.assertEqual(splice.worktree_report(self.tmp / "no-checkout")["checkout"], None)
+
     def test_a_renamed_volume_with_the_same_uuid_is_suggested_never_rewritten(self):
         import storage as S
         old = "/Volumes/S87 Test Old Name 0f3c"                 # never mounted on any machine
