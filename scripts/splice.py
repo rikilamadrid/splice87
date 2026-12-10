@@ -397,12 +397,17 @@ def volume_candidates():
     return sorted(out, key=lambda v: -v["free_gib"])
 
 
-def scratch_report(probe=None):
+def scratch_report(probe=None, deep=True):
     """Where job scratch goes (scratch.py), whether that is the internal disk, and why a configured scratch root
-    cannot be used now. Read-only."""
+    cannot be used now. Read-only. Without `deep` a root's volume UUID is not read (that runs diskutil): it is
+    reported as not checked, never as a reason the root is unavailable. scratch.py itself always checks it."""
     import production_roots as pr
     import scratch as SC
     c = SC.scratch_choice()
+    uuid_note = None
+    if not deep and c["root"] is not None and c["root"].get("volume_uuid"):
+        c = dict(c, root=dict(c["root"], volume_uuid=None))
+        uuid_note = "volume UUID not checked (run doctor --deep)"
     problems = SC.scratch_problems(c, probe)
     internal = None if problems else pr.Probe().is_internal(c["path"])
     warning = None
@@ -410,7 +415,7 @@ def scratch_report(probe=None):
         warning = (f"job scratch is on the internal disk ({c['path']}, from {c['source']}); add a `scratch` role root "
                    "on an external drive to storage-roots.json (assets/templates/storage-roots.example.json)")
     return {"path": str(c["path"]), "source": c["source"], "internal": internal, "problems": problems,
-            "warning": warning}
+            "warning": warning, "uuid": uuid_note}
 
 
 def storage_report(deep=False):
@@ -427,9 +432,9 @@ def storage_report(deep=False):
     roots = ([{"name": r["name"], "path": r["path"], "available": r["available"], "free_gib": r["free_gib"],
                "problems": r["problems"]} for r in checked] if err is None
              else [{"name": "storage roots", "path": None, "available": False, "free_gib": None, "problems": [err]}])
-    scratch, serr = bounded(lambda: scratch_report(pr.Probe() if deep else FilesystemProbe()))
+    scratch, serr = bounded(lambda: scratch_report(pr.Probe(), deep=deep))
     if serr:
-        scratch = {"path": None, "source": None, "internal": None, "problems": [serr], "warning": None}
+        scratch = {"path": None, "source": None, "internal": None, "problems": [serr], "warning": None, "uuid": None}
     import vault as V
     paths, perr = bounded(lambda: S.configured_path_findings(locate=V.locate_volume if deep else None),
                           timeout=40 if deep else 8)
@@ -494,7 +499,9 @@ def worktree_report(checkout=None, prefixes=None):
     total, prunable, temp = 0, [], []
     for meta in sorted((common / "worktrees").iterdir()) if (common / "worktrees").is_dir() else []:
         try:
-            wt = Path(os.path.abspath((meta / "gitdir").read_text().strip())).parent
+            gitdir = Path((meta / "gitdir").read_text().strip())
+            # worktree.useRelativePaths records the path relative to this admin folder (.git/worktrees/<name>)
+            wt = Path(os.path.normpath(gitdir if gitdir.is_absolute() else meta / gitdir)).parent
         except OSError:
             continue
         total += 1
@@ -608,7 +615,7 @@ def cmd_doctor(a):
         elif sc["warning"]:
             print(f"  WARNING: {sc['warning']}")
         else:
-            print(f"  scratch {sc['path']} ({sc['source']})")
+            print(f"  scratch {sc['path']} ({sc['source']})" + (f"; {sc['uuid']}" if sc.get("uuid") else ""))
         for f in st["configured_paths"]:
             if f["state"] == "renamed":
                 print(f"  {f['source']} {f['key']}: {f['path']} is missing, but volume {f['volume_uuid']} is mounted at "
