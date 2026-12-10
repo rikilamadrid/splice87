@@ -35,7 +35,8 @@ The brief lives in <root>/editing/brief.json (schema 1, the source of truth) and
 Modes set approval points and question depth; every mode keeps the same safety, factual-integrity and QA gates.
 ROOT is the director's production folder (default: the current folder), never the skill checkout. The brief is
 updated under session.locked with a revision check; an unreadable brief is never overwritten. First use is recorded
-by `start` (studio-experience.json in the data home); doctor only reads. Phases count as done on real checks
+by `start` (studio-experience.json in the data home); doctor only reads: it also counts the skill checkout's git
+worktrees that are prunable or sit in a temporary folder and prints the commands to review them, never pruning. Phases count as done on real checks
 (creative_direction.py check READY, delivery.py check ok, filled files rather than templates, a review export),
 never by inference from a later phase.
 Environment: SPLICE87_HOST=claude-code|codex|unknown overrides host detection (tests); SPLICE87_VOLUMES_DIR
@@ -50,6 +51,7 @@ import platform
 import re
 import shutil
 import sys
+import tempfile
 import threading
 import unicodedata
 from pathlib import Path
@@ -455,6 +457,64 @@ def storage_report(deep=False):
             "proposal": proposal}
 
 
+def temp_prefixes(paths=None):
+    """Temporary folders a worktree should not live in (as given and resolved: /tmp is /private/tmp on macOS)."""
+    out = set()
+    for p in paths if paths is not None else ("/tmp", "/private/tmp", "/var/folders", "/private/var/folders",
+                                              tempfile.gettempdir(), os.environ.get("TMPDIR")):
+        if p:
+            p = str(p)
+            out.update({os.path.abspath(p).rstrip("/"), os.path.realpath(p).rstrip("/")})
+    return sorted(out)
+
+
+def worktree_report(checkout=None, prefixes=None):
+    """Linked git worktrees of the skill checkout that are prunable (their folder is gone) or live in a temporary
+    folder. Reads the checkout's .git files only (no git process) and never prunes or removes anything; claiming
+    and retiring worktrees belongs to the workflow that made them (Pathfinder claims), not to SPLICE87."""
+    if checkout is None:
+        import install_currency as ic
+        checkout = ic.skill_dir_default()
+    checkout = Path(checkout)
+    dotgit = checkout / ".git"
+    try:
+        if dotgit.is_dir():
+            common = dotgit
+        elif dotgit.is_file():
+            gd = Path(dotgit.read_text().split("gitdir:", 1)[1].strip())
+            gd = gd if gd.is_absolute() else (checkout / gd)
+            cd = gd / "commondir"
+            common = (gd / cd.read_text().strip()).resolve() if cd.is_file() else gd
+        else:
+            return {"checkout": None, "total": 0, "prunable": [], "temp": [], "advice": []}
+    except (OSError, IndexError):
+        return {"checkout": None, "total": 0, "prunable": [], "temp": [], "advice": []}
+    top = common.parent if common.name == ".git" else common
+    prefixes = temp_prefixes(prefixes)
+    total, prunable, temp = 0, [], []
+    for meta in sorted((common / "worktrees").iterdir()) if (common / "worktrees").is_dir() else []:
+        try:
+            wt = Path(os.path.abspath((meta / "gitdir").read_text().strip())).parent
+        except OSError:
+            continue
+        total += 1
+        row = {"path": str(wt), "locked": (meta / "locked").exists()}
+        if not wt.exists():
+            prunable.append(row)
+        elif any(str(wt) == p or str(wt).startswith(p + "/") for p in prefixes):
+            temp.append(row)
+    advice = []
+    if prunable:
+        advice.append(f"{len(prunable)} worktree records point at folders that are gone: review with "
+                      f"`git -C \"{top}\" worktree prune --dry-run --verbose`, then `git -C \"{top}\" worktree prune`"
+                      + (f" ({sum(r['locked'] for r in prunable)} locked: unlock them first if they are really gone)"
+                         if any(r["locked"] for r in prunable) else ""))
+    if temp:
+        advice.append(f"{len(temp)} worktrees live in a temporary folder: review each (`git -C \"{top}\" worktree "
+                      "list`) and remove one only when no session or claim still uses it (`git worktree remove PATH`)")
+    return {"checkout": str(top), "total": total, "prunable": prunable, "temp": temp, "advice": advice}
+
+
 def install_report(deep=True):
     try:
         import install_currency as ic
@@ -498,11 +558,16 @@ def doctor(deep=False):
                 + ("" if deep else "; its process was not checked (`doctor --deep` or `session.py recover` tells a "
                    "gone session apart)")
                 for app, row in adobe.items() if row["lease"] == "held"]
+    try:
+        worktrees = worktree_report()
+    except Exception as e:                                   # noqa: BLE001 - never breaks doctor
+        worktrees = {"checkout": None, "total": 0, "prunable": [], "temp": [], "advice": [f"unavailable ({e})"]}
     stale = [f"the {app} lease was left by a session that is gone; startup takes it over by itself "
              f"(`session.py recover` shows why)" for app, row in adobe.items() if row["lease"] == "stale"]
     return {"first_run": first_run(), "host": {"name": host, "basis": basis, "commands": syntax(host)}, "stale_leases": stale,
             "skill": install_report(deep), "tools": tools, "adobe": adobe, "backends": {"web_render": web},
-            "editing_backends": plan_backends, "storage": store, "missing": missing, "blockers": blockers}
+            "editing_backends": plan_backends, "storage": store, "missing": missing, "blockers": blockers,
+            "worktrees": worktrees}
 
 
 def cmd_doctor(a):
@@ -555,6 +620,12 @@ def cmd_doctor(a):
         if st["proposal"]:
             p = st["proposal"]
             print(f"  proposal: keep productions in {p['production_root']} ({p['why']}); {p['how']}")
+        wt = rep["worktrees"]
+        if wt["checkout"] and wt["total"]:
+            print(f"worktrees of the skill checkout: {wt['total']}, {len(wt['prunable'])} prunable, "
+                  f"{len(wt['temp'])} in a temporary folder (read-only check; nothing is pruned)")
+        for line in wt["advice"]:
+            print(f"  {line}")
         for m in rep["missing"]:
             print(f"- {m['meaning']}")
         for n in rep.get("stale_leases", []):
