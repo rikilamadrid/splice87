@@ -18,6 +18,10 @@ It reports:
   release's (from the checkout's own tag, else the GitHub tree) and with main as last fetched (origin/main; never
   fetched here), so capability changes are visible: "installed 1.15.0 @ ed40646; latest release v1.14.0; ...".
 
+Validation (a separate axis; it never changes the verdict or the exit code): a checkout install is `validated` only
+when its working tree is clean and HEAD is a `vX.Y.Z` release tag; a dirty tree or an untagged HEAD (a development
+checkout, a branch) is `unvalidated`, and the report says so with an UNVALIDATED line. A copy install is `unknown`.
+
 Verdicts: `current` (same version as the latest release), `ahead` (newer than the release: running from main; a
 note), `outdated` (older than the latest release: `session.py startup` refuses READY without `--accept-outdated
 "REASON"`), `unknown` (no release information). The update command is printed, never run:
@@ -108,7 +112,22 @@ def checkout(skill):
         return None
     head = (git(skill, "rev-parse", "--short", "HEAD", timeout=5) or "").strip()
     status = git(skill, "status", "--porcelain", "--untracked-files=no", timeout=10)
-    return {"commit": head or None, "dirty": bool(status and status.strip())}
+    tags = [t for t in (git(skill, "tag", "--points-at", "HEAD", timeout=5) or "").split() if semver(t)]
+    return {"commit": head or None, "dirty": bool(status and status.strip()),
+            "release_tag": max(tags, key=semver) if tags else None}
+
+
+def validation(co):
+    """{'state': validated | unvalidated | unknown, 'reasons': [...]}: only a clean checkout at a release tag is a
+    validated runtime. Informational: startup keeps its own rules (it refuses only an outdated install)."""
+    if not co:
+        return {"state": "unknown", "reasons": ["a copy install: its state cannot be checked against a release"]}
+    reasons = []
+    if co.get("dirty"):
+        reasons.append("the working tree has uncommitted changes")
+    if not co.get("release_tag"):
+        reasons.append(f"HEAD {co.get('commit') or '?'} is not a release tag")
+    return {"state": "unvalidated" if reasons else "validated", "reasons": reasons}
 
 
 # ---------------------------------------------------------------- capability inventory
@@ -304,6 +323,7 @@ def check(skill=None, refresh=False):
         behind_main = int(n) if n and n.strip().isdigit() else None
     return {"skill_dir": str(skill), "version": version, "install": "checkout" if co else "copy",
             "commit": (co or {}).get("commit"), "dirty": (co or {}).get("dirty"), "repository": repo_url,
+            "release_tag": (co or {}).get("release_tag"), "validation": validation(co),
             "release": rel, "verdict": verdict, "inventory": installed,
             "vs_release": diff(installed, rinv), "release_inventory_source": (rinv or {}).get("source"),
             "vs_main": diff(installed, main_inv), "main_commits_ahead": behind_main,
@@ -357,6 +377,11 @@ def summary_lines(r):
                      f"{rel['latest']}. Update (never done automatically): {r['update_command']}")
     elif r["verdict"] == "ahead":
         lines.append(f"note: newer than the latest release (running from main or an unreleased build)")
+    v = r.get("validation") or {}
+    if v.get("state") == "unvalidated":
+        lines.append("UNVALIDATED: this runtime is not a clean release checkout (" + "; ".join(v["reasons"]) + "). "
+                     "It runs as it is; a validated runtime is a clean checkout of a vX.Y.Z tag, kept apart from "
+                     "development work")
     return lines
 
 

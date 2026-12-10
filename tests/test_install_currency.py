@@ -105,6 +105,34 @@ class Currency(unittest.TestCase):
         after = subprocess.run(["git", "-C", str(self.repo), "rev-parse", "HEAD"], capture_output=True, text=True).stdout
         self.assertEqual(head, after)
 
+    def test_a_dirty_or_untagged_checkout_is_unvalidated_without_changing_the_verdict(self):
+        self.checkout()                                            # HEAD is 1.1.0, untagged
+        os.environ["SPLICE87_LATEST_RELEASE"] = "v1.1.0"
+        r = self.IC.check(self.repo)
+        self.assertEqual(r["verdict"], "current")
+        self.assertEqual(r["validation"]["state"], "unvalidated")
+        self.assertIn("is not a release tag", r["validation"]["reasons"][0])
+        text = "\n".join(self.IC.summary_lines(r))
+        self.assertIn("UNVALIDATED: this runtime is not a clean release checkout", text)
+        self.assertNotIn("WARNING", text)
+        self.assertEqual(self.IC.main(["--skill-dir", str(self.repo)]), 0)   # a clear warning, never a refusal
+        git(self.repo, "tag", "v1.1.0")
+        r = self.IC.check(self.repo)
+        self.assertEqual((r["validation"]["state"], r["release_tag"]), ("validated", "v1.1.0"))
+        self.assertNotIn("UNVALIDATED", "\n".join(self.IC.summary_lines(r)))
+        (self.repo / "scripts" / "a.py").write_text("# edited\n")
+        r = self.IC.check(self.repo)
+        self.assertEqual(r["validation"]["state"], "unvalidated")
+        self.assertEqual(r["validation"]["reasons"], ["the working tree has uncommitted changes"])
+        self.assertEqual(self.IC.main(["--skill-dir", str(self.repo)]), 0)
+
+    def test_an_outdated_unvalidated_checkout_still_exits_outdated(self):
+        self.checkout()
+        os.environ["SPLICE87_LATEST_RELEASE"] = "v1.2.0"
+        r = self.IC.check(self.repo)
+        self.assertEqual((r["verdict"], r["validation"]["state"]), ("outdated", "unvalidated"))
+        self.assertEqual(self.IC.main(["--skill-dir", str(self.repo)]), 2)
+
     def test_same_version_is_current(self):
         self.checkout()
         os.environ["SPLICE87_LATEST_RELEASE"] = "v1.1.0"
