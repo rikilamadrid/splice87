@@ -24,6 +24,7 @@ import backend_plan as bp  # noqa: E402
 import build_receipt as br  # noqa: E402
 import independent_build as ib  # noqa: E402
 import licences as L  # noqa: E402
+import model_provenance as MP  # noqa: E402
 import whisper_local  # noqa: E402
 
 ENV = ModuleEnv.temp_home(prefix="fe-licences-home-")
@@ -350,7 +351,9 @@ class PerProduction(unittest.TestCase):
         self.assertEqual({e["id"] for e in block["engines"]}, {"kdenlive", "mlt", "ffmpeg"})
         self.assertEqual(block["registry"]["sha256"], sha256((SKILL / "LICENSES" / "registry.json").read_bytes()).hexdigest())
         self.assertEqual(block["summary"], {"assets": 2, "assets_unverified": 1, "engines_unverified": 0,
-                                            "fonts_unverified": 1})
+                                            "fonts_unverified": 1, "models": 0, "models_unverified": 0,
+                                            "models_unrecorded": 0})
+        self.assertEqual(block["models"], [], "without the production root no analysis model is claimed")
         self.assertTrue(any("1 of 2 assets" in w for w in L.provenance_warnings(block)))
         self.assertEqual(len(L.provenance_refusals(block)), 1)
         self.assertIn("asset music", L.provenance_refusals(block)[0])
@@ -393,6 +396,173 @@ class PerProduction(unittest.TestCase):
             got = pn._provenance(PRODUCTION, "default")
         self.assertIn("error", got)
         self.assertNotIn("summary", got)
+
+
+def synthetic_model(folder, name="ggml-synthetic.bin", data=b"synthetic ggml bytes", declared=None):
+    path = Path(folder) / name
+    path.write_bytes(data)
+    if declared is not None:
+        Path(str(path) + ".provenance.json").write_text(json.dumps(declared))
+    return path
+
+
+def transcript(project, name, model, sha=None):
+    folder = Path(project) / ".film-editor" / "transcripts"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / f"{name}.json").write_text(json.dumps({"_model": model, **({"_model_sha256": sha} if sha else {}),
+                                                     "transcription": []}))
+
+
+class ModelProvenance(unittest.TestCase):
+    """Whisper/ggml models and local VLM endpoints: recorded per production like system fonts, never verified."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="fe-lic-models-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.project = self.tmp / "film"
+        self.project.mkdir()
+
+    def test_a_model_record_has_name_size_and_sha256_and_no_machine_path(self):
+        data = b"synthetic ggml bytes"
+        rec = MP.model_record(synthetic_model(self.tmp, data=data))
+        self.assertEqual((rec["file"], rec["size"], rec["sha256"]), ("ggml-synthetic.bin", len(data),
+                                                                    sha256(data).hexdigest()))
+        self.assertEqual((rec["source"], rec["licence"], rec["licence_status"], rec["status"]),
+                         ("user-supplied, unverified", "unverified", "unverified", "recorded"))
+        self.assertEqual(rec["registry_entry"], "whisper-models")
+        self.assertNotIn(str(self.tmp), json.dumps(rec))
+
+    def test_a_declared_source_and_licence_is_kept_and_still_unverified(self):
+        path = synthetic_model(self.tmp, declared={"source": "a named release page", "licence": "MIT (as declared)"})
+        rec = MP.model_record(path)
+        self.assertEqual((rec["source"], rec["licence"], rec["declared"]), ("a named release page", "MIT (as declared)", True))
+        self.assertEqual(rec["licence_status"], "unverified", "a declaration is not a verification")
+
+    def test_a_missing_model_file_is_unrecorded_not_invented(self):
+        rec = MP.model_record(self.tmp / "absent.bin")
+        self.assertEqual(rec["status"], "unrecorded")
+        self.assertEqual(rec["missing"], ["size", "sha256"])
+
+    def test_the_hash_is_reused_while_the_file_is_unchanged(self):
+        path = synthetic_model(self.tmp)
+        MP.note(self.project, MP.model_record(path, project=self.project), "transcribe")
+        with mock.patch.object(MP, "_sha256", side_effect=AssertionError("re-hashed")):
+            self.assertEqual(MP.model_record(path, project=self.project)["sha256"], sha256(path.read_bytes()).hexdigest())
+
+    def test_an_endpoint_record_keeps_only_scheme_host_and_port(self):
+        self.assertEqual(MP.endpoint_identity("http://user:secret-token@127.0.0.1:8080/v1/chat?api_key=k#x"),
+                         "http://127.0.0.1:8080")
+        self.assertEqual(MP.endpoint_identity("https://LOCALHOST/v1"), "https://localhost:443")
+        self.assertEqual(MP.endpoint_identity("127.0.0.1:9000"), "http://127.0.0.1:9000")
+        rec = MP.endpoint_record("http://user:secret-token@127.0.0.1:8080/?token=t", "/private/models/vlm-q4.gguf")
+        self.assertNotIn("secret", json.dumps(rec))
+        self.assertNotIn("token", json.dumps(rec))
+        self.assertEqual((rec["endpoint"], rec["model"], rec["source"], rec["status"]),
+                         ("http://127.0.0.1:8080", "vlm-q4.gguf", "user-supplied, unverified", "recorded"))
+        self.assertEqual(MP.endpoint_record("http://127.0.0.1:8080", "org/vision-7b")["model"], "org/vision-7b")
+        unreported = MP.endpoint_record("http://127.0.0.1:8080")
+        self.assertEqual((unreported["model"], unreported["model_reported"]), (None, False))
+
+    def test_the_ledger_keeps_a_declaration_across_later_uses(self):
+        path = synthetic_model(self.tmp)
+        rec = MP.note(self.project, MP.model_record(path), "transcribe")
+        MP.declare(self.project, rec["id"], source="the director's download", licence="as stated upstream")
+        again = MP.note(self.project, MP.model_record(path), "song_manifest")
+        self.assertEqual((again["source"], again["licence"], again["declared"]),
+                         ("the director's download", "as stated upstream", True))
+        self.assertEqual(again["used_by"], ["transcribe", "song_manifest"])
+        self.assertEqual(len(MP.load(self.project)["entries"]), 1)
+
+    def test_the_build_provenance_block_carries_the_models_the_production_used(self):
+        path = synthetic_model(self.tmp)
+        rec = MP.note(self.project, MP.model_record(path), "transcribe")
+        MP.note(self.project, MP.endpoint_record("http://127.0.0.1:8080", "vision-7b"), "vlm_client")
+        transcript(self.project, "a", path.name, rec["sha256"])
+        block = L.build_provenance(PRODUCTION, "kdenlive-mlt", project=self.project)
+        self.assertEqual({m["kind"] for m in block["models"]}, {"whisper-model", "vlm-endpoint"})
+        self.assertTrue(all("mtime_ns" not in m for m in block["models"]))
+        self.assertEqual((block["summary"]["models"], block["summary"]["models_unverified"],
+                          block["summary"]["models_unrecorded"]), (2, 2, 0))
+        # recorded but unverified: a warning, like a system font, never a refusal
+        self.assertTrue(any("2 analysis model(s)" in w for w in L.provenance_warnings(block)))
+        self.assertFalse(any("whisper-model" in r or "vlm-endpoint" in r for r in L.provenance_refusals(block)))
+
+    def test_a_transcript_whose_model_was_never_recorded_refuses_when_required(self):
+        transcript(self.project, "legacy", "ggml-old.bin")
+        block = L.build_provenance(PRODUCTION, "kdenlive-mlt", project=self.project)
+        self.assertEqual(block["summary"]["models_unrecorded"], 1)
+        self.assertTrue(any("whisper-model ggml-old.bin" in r and "not recorded" in r
+                            for r in L.provenance_refusals(block)))
+        self.assertTrue(any("no provenance record" in w for w in L.provenance_warnings(block)))
+        # a transcript made by a recorded model (same hash) is covered
+        path = synthetic_model(self.tmp)
+        rec = MP.note(self.project, MP.model_record(path), "transcribe")
+        transcript(self.project, "new", "renamed.bin", rec["sha256"])
+        block = L.build_provenance(PRODUCTION, "kdenlive-mlt", project=self.project)
+        self.assertEqual(block["summary"]["models_unrecorded"], 1, "only the legacy transcript is unrecorded")
+
+    def test_a_cached_only_legacy_production_is_cleared_by_declaring_its_model(self):
+        # transcripts made before recording existed: no ledger at all, the model name only
+        transcript(self.project, "a", "ggml-legacy.bin")
+        transcript(self.project, "b", "ggml-legacy.bin")
+        block = L.build_provenance(PRODUCTION, "kdenlive-mlt", project=self.project)
+        self.assertEqual(block["summary"]["models_unrecorded"], 1)
+        with self.assertRaises(ValueError):
+            MP.declare(self.project, "whisper-model:nothing-here", source="s")
+        with self.assertRaises(ValueError):
+            MP.declare(self.project, file="ggml-legacy.bin", sha256="not-a-hash", source="s")
+        # by name and hash, when the file is no longer at hand
+        digest = sha256(b"legacy weights").hexdigest()
+        e = MP.declare(self.project, file="ggml-legacy.bin", sha256=digest, source="the director's download")
+        self.assertEqual((e["file"], e["sha256"], e["status"], e["source"], e["licence_status"]),
+                         ("ggml-legacy.bin", digest, "recorded", "the director's download", "unverified"))
+        block = L.build_provenance(PRODUCTION, "kdenlive-mlt", project=self.project)
+        self.assertEqual(block["summary"]["models_unrecorded"], 0)
+        self.assertFalse(any("whisper-model" in r for r in L.provenance_refusals(block)))
+
+    def test_declare_by_model_path_creates_the_entry_from_the_file(self):
+        path = synthetic_model(self.tmp, name="ggml-legacy.bin", data=b"legacy weights")
+        transcript(self.project, "a", "ggml-legacy.bin")
+        r = subprocess.run([sys.executable, str(SKILL / "scripts" / "model_provenance.py"), "declare", "--project",
+                            str(self.project), "--model", str(path), "--licence", "as the release page states"],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        e = json.loads(r.stdout)
+        self.assertEqual((e["size"], e["sha256"], e["licence"], e["declared"], e["used_by"]),
+                         (len(b"legacy weights"), sha256(b"legacy weights").hexdigest(), "as the release page states",
+                          True, ["declare"]))
+        self.assertEqual(L.build_provenance(PRODUCTION, "kdenlive-mlt", project=self.project)
+                         ["summary"]["models_unrecorded"], 0)
+        with self.assertRaises(ValueError):
+            MP.declare(self.project, model=self.tmp / "absent.bin", source="s")
+
+    def test_an_unreadable_ledger_is_named_and_the_rest_of_the_block_is_kept(self):
+        (self.project / ".film-editor").mkdir()
+        (self.project / ".film-editor" / "model_provenance.json").write_text("{not json")
+        block = L.build_provenance(PRODUCTION, "kdenlive-mlt", project=self.project)
+        self.assertEqual(block["summary"]["assets"], 2, "assets, engines and fonts are still recorded")
+        self.assertEqual({e["id"] for e in block["engines"]}, {"kdenlive", "mlt", "ffmpeg"})
+        self.assertEqual(block["models"], [])
+        self.assertIn("model provenance ledger unreadable", block["models_error"])
+        self.assertTrue(any("model provenance ledger unreadable" in w for w in L.provenance_warnings(block)))
+        self.assertFalse(any("licence registry" in w for w in L.provenance_warnings(block)))
+        self.assertTrue(any("model provenance ledger unreadable" in r for r in L.provenance_refusals(block)))
+        got, warns, refusals = ib.provenance_of(PRODUCTION, "kdenlive-mlt", "default", self.project)
+        self.assertIsNotNone(got)
+        self.assertTrue(any("model provenance ledger unreadable" in w for w in warns))
+
+    def test_the_command_lists_the_models_with_a_project(self):
+        MP.note(self.project, MP.endpoint_record("http://127.0.0.1:8080", "vision-7b"), "vlm_client")
+        (self.tmp / "p.json").write_text(json.dumps(PRODUCTION))
+        r = subprocess.run([sys.executable, str(SKILL / "scripts" / "licences.py"), "assets", "--production",
+                            str(self.tmp / "p.json"), "--project", str(self.project), "--json"],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual([m["endpoint"] for m in json.loads(r.stdout)["models"]], ["http://127.0.0.1:8080"])
+        r = subprocess.run([sys.executable, str(SKILL / "scripts" / "model_provenance.py"), "show", "--project",
+                            str(self.project)], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("user-supplied, unverified", r.stdout)
 
 
 class BuildReceipts(unittest.TestCase):
@@ -476,6 +646,22 @@ class BuildReceipts(unittest.TestCase):
         self.write()
         self.assertEqual(self.run_cli("check"), 0)
         self.assertEqual(self.run_cli("check", "--require-provenance"), 3)
+
+    def test_models_reach_the_receipt_and_an_unrecorded_one_refuses_only_when_required(self):
+        self.write({"class": "original", "source": "s", "licence": "l"})
+        MP.note(self.project, MP.endpoint_record("http://127.0.0.1:8080", "vision-7b"), "vlm_client")
+        self.assertEqual(self.run_cli("build", "--require-provenance"), 0,
+                         "a recorded, unverified endpoint does not refuse (system-font policy)")
+        self.assertEqual([m["endpoint"] for m in self.result()["provenance"]["models"]], ["http://127.0.0.1:8080"])
+        transcript(self.project, "legacy", "ggml-old.bin")
+        self.assertEqual(self.run_cli("build", "--name", "draft"), 0, "a build without the strict flag only warns")
+        draft = json.loads(next(self.out.glob("*/draft.result.json")).read_text())
+        self.assertEqual(draft["provenance"]["summary"]["models_unrecorded"], 1)
+        before = sorted(self.out.iterdir())
+        self.assertEqual(self.run_cli("build", "--require-provenance", "--name", "strict"), 3)
+        self.assertEqual(sorted(self.out.iterdir()), before, "refused before anything is written")
+        self.assertEqual(self.run_cli("check", "--require-provenance"), 3)
+        self.assertEqual(self.run_cli("check"), 0, "an unrecorded model warns by default, like a system font")
 
     def test_an_unreadable_registry_is_reported_and_refuses_when_required(self):
         self.write({"class": "original", "source": "s", "licence": "l"})

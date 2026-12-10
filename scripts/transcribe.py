@@ -19,6 +19,9 @@ For each video with audio (fetch_state='done', transcribe_state!='done', at leas
      "thanks for watching" and the like), non-speech, repetition (a loop of 3+ identical lines is collapsed)
 OUTDIR defaults to <project>/.film-editor/transcripts (private, never committed).
 Cache: OUTDIR/<asset key>.json holds the raw whisper output and the managed file's hash; re-runs reuse it.
+Model provenance: on every run (cached or not) the file name, size and SHA-256 of the model (and VAD model) go to the production's
+<project>/.film-editor/model_provenance.json (model_provenance.py), with the source and licence the director
+declared, else "user-supplied, unverified".
 Uncertain text is stored as uncertain, never cleaned up into words nobody said. --prompt can carry
 names and vocabulary to bias recognition; it is local only. See references/media-intelligence.md.
 """
@@ -27,6 +30,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import whisper_local as W  # noqa: E402
+import model_provenance as MP  # noqa: E402
 from media_catalog import default_dir, private_out  # noqa: E402
 
 HALLU = re.compile(r"(subt[ií]tulos|amara\.org|gracias por ver|thanks? for watching|suscr[ií]bete|subscribe|"
@@ -108,6 +112,13 @@ def main():
                  "(for example ggml-large-v3-turbo.bin from the whisper.cpp model repository) into "
                  f"{W.models_dir()}; see references/media-intelligence.md.")
     out = private_out(a.outdir or default_dir(a.catalog, "transcripts")); out.mkdir(mode=0o700, parents=True, exist_ok=True)
+    base = default_dir(a.catalog, "x").parent                # <project>/.film-editor next to a project catalogue
+    project = base.parent if base.name == ".film-editor" else base
+    used = [MP.model_record(a.model, "transcription", project)]
+    if a.vad_model and os.path.exists(a.vad_model):
+        used.append(MP.model_record(a.vad_model, "vad", project))
+    for rec in used:                         # recorded on every run, cached or not: the production's transcripts
+        MP.note(project, rec, "transcribe")  # (new or cached) rest on this model
     con = sqlite3.connect(a.catalog, timeout=60, check_same_thread=False); lock = threading.Lock()
     have = {r[1] for r in con.execute("PRAGMA table_info(assets)")}
     if not have:
@@ -138,6 +149,7 @@ def main():
             raw, err = run_one(path, a)
             if raw is None: return aid, None, err, False, dur
             raw["_sha"] = sha; raw["_model"] = os.path.basename(a.model); raw["_lang_arg"] = a.lang
+            raw["_model_sha256"] = used[0]["sha256"]
             cache.write_text(json.dumps(raw))   # ASCII escapes: split-character bytes survive the round trip
         return aid, raw, None, cached, dur
 

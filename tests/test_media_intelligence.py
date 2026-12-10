@@ -977,11 +977,25 @@ def transcription_shares_whisper_discovery_with_song_manifest():
         tr = root / ".film-editor" / "transcripts"
         assert len(list(tr.glob("*.json"))) == 7 and stat.S_IMODE(tr.stat().st_mode) == 0o700
         assert q(cat, "SELECT count(*) FROM segments WHERE kind='speech'")[0][0] == 7 * 6
+        digest = hashlib.sha256(b"synthetic").hexdigest()
+        ledger = json.loads((root / ".film-editor" / "model_provenance.json").read_text())
+        assert [(e["file"], e["size"], e["sha256"], e["source"], e["status"]) for e in ledger["entries"]] == \
+            [("model.bin", 9, digest, "user-supplied, unverified", "recorded")], ledger
+        assert str(t) not in json.dumps(ledger), "no machine path in the provenance record"
+        assert all(json.loads(f.read_text())["_model_sha256"] == digest for f in tr.glob("*.json"))
         con = sqlite3.connect(cat)
         con.execute("UPDATE assets SET transcribe_state='pending'")
         con.commit(); con.close()
+        ledger_file = root / ".film-editor" / "model_provenance.json"
+        ledger_file.unlink()                     # as in a production transcribed before recording existed
         r = last_json(ok("transcribe.py", cat, "--min-dur", "0.5", "--workers", "1", env=env))
         assert r["cached"] == 7 and r["done"] == 0, "unchanged files reuse the cached whisper output"
+        entries = json.loads(ledger_file.read_text())["entries"]
+        assert [(e["sha256"], e["status"]) for e in entries] == [(digest, "recorded")], "cached runs record the model"
+        ledger_file.unlink()
+        r = last_json(ok("transcribe.py", cat, "--min-dur", "0.5", "--workers", "1", env=env))
+        assert r == {"done": 0, "cached": 0, "failed": 0, "audio_s": 0.0, "compute_s": 0.0}, r
+        assert json.loads(ledger_file.read_text())["entries"][0]["sha256"] == digest, "nothing left: still recorded"
 
 
 @case

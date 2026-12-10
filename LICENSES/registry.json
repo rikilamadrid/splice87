@@ -404,9 +404,10 @@
    "use": "optional scene and attribute description (vlm_client.py)",
    "licence": "unverified",
    "licence_status": "unverified",
-   "note": "The configured OpenAI-compatible endpoint can serve user-selected weights and may use a different server. Identify those releases and their terms separately. The upstream llama.cpp code has its own entry.",
+   "note": "The configured OpenAI-compatible endpoint can serve user-selected weights and may use a different server. Identify those releases and their terms separately. The upstream llama.cpp code has its own entry. Provenance is recorded per production: the endpoint identity (scheme://host:port, no credentials) and the model id the server reported go to the production's model provenance ledger and the build's provenance block, as user-supplied and unverified.",
    "evidence": [
-    "scripts/vlm_client.py"
+    "scripts/vlm_client.py",
+    "scripts/model_provenance.py"
    ],
    "source": null,
    "provenance": "user-supplied"
@@ -660,9 +661,10 @@
    "use": "transcription and optional voice-activity detection (whisper_local.py)",
    "licence": "unverified",
    "licence_status": "unverified",
-   "note": "The named upstream default releases are recorded separately. Model paths are configurable. A local file's name alone cannot establish its origin or licence.",
+   "note": "The named upstream default releases are recorded separately. Model paths are configurable. A local file's name alone cannot establish its origin or licence. Provenance is recorded per production: the file name, size, SHA-256 and any source and licence the director declared go to the production's model provenance ledger and the build's provenance block; without a declaration the record says user-supplied and unverified.",
    "evidence": [
-    "scripts/whisper_local.py"
+    "scripts/whisper_local.py",
+    "scripts/model_provenance.py"
    ],
    "source": null,
    "provenance": "downloaded by the director"

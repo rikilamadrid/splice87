@@ -20,7 +20,12 @@ Usage:
   vlm_client.py ask IMAGE [IMAGE ...] --question "... answer ONLY JSON ..."
   vlm_client.py scan MEDIA T0 T1 STEP --question Q OUT.jsonl [--clip ID] [--size 640]
   vlm_client.py attrs WINDOWS.tsv DETECTIONS.jsonl OUT.jsonl [--per-window 3]
-Common: [--url URL] [--owned] [--poll 3] [--max-wait 3600] [--tries 3] [--frames DIR]
+Common: [--url URL] [--owned] [--poll 3] [--max-wait 3600] [--tries 3] [--frames DIR] [--project ROOT]
+
+Provenance: after a run that got at least one answer, the endpoint identity (scheme://host:port, never credentials,
+path or query) and the model id the server reported go to ROOT/.film-editor/model_provenance.json as
+"user-supplied, unverified" (model_provenance.py). ROOT defaults to the folder that holds --frames' .film-editor
+(the current folder with the default --frames).
 
 WINDOWS.tsv lines: CLIP<TAB>PATH<TAB>T0<TAB>T1 (the source windows a cut actually uses).
 DETECTIONS.jsonl: vision_dense.swift output (faces as [x, y, w, h, quality], top-left origin).
@@ -28,6 +33,7 @@ attrs output lines: {"clip", "t", "window": [t0, t1], "key", "r": {"person", "se
 "face_visible"}}, the input of subject_qa.py.
 """
 import argparse, base64, hashlib, json, os, shutil, subprocess, sys, time, urllib.error, urllib.request
+from pathlib import Path
 
 DEFAULT_URL = os.environ.get('FILM_EDITOR_VLM_URL', 'http://127.0.0.1:8080')
 ATTR_Q = ('Look at the person in the centre of this crop from a home video. Never use names. Answer ONLY JSON: '
@@ -39,6 +45,7 @@ class Client:
     def __init__(self, url=DEFAULT_URL, polite=True, poll=3.0, max_wait=3600.0, tries=3, timeout=600):
         self.url, self.polite, self.poll, self.max_wait = url.rstrip('/'), polite, poll, max_wait
         self.tries, self.timeout = tries, timeout
+        self.answered, self.reported_model = 0, None      # for the provenance record (model_provenance.py)
 
     def wait_idle(self):
         """True when the server is reachable and no slot is processing; False after max_wait."""
@@ -69,12 +76,47 @@ class Client:
             try:
                 req = urllib.request.Request(self.url + '/v1/chat/completions', body, {'Content-Type': 'application/json'})
                 with urllib.request.urlopen(req, timeout=self.timeout) as r:
-                    out = json.load(r)['choices'][0]['message']['content']
+                    reply = json.load(r)
+                out = reply['choices'][0]['message']['content']
+                self.answered += 1
+                if isinstance(reply.get('model'), str) and reply['model'].strip():
+                    self.reported_model = reply['model']
                 return json.loads(out[out.find('{'): out.rfind('}') + 1])
             except Exception as e:     # noqa: BLE001 - any failure is retried, then reported as an error answer
                 err = str(e)
                 time.sleep(min(30.0, self.poll * (2 ** k)))
         return {'error': err[:200]}
+
+
+    def server_model(self):
+        """The model id the server reports (OpenAI-compatible /v1/models), or None."""
+        try:
+            with urllib.request.urlopen(self.url + '/v1/models', timeout=10) as r:
+                data = json.load(r)
+            rows = data.get('data') if isinstance(data, dict) else None
+            ids = [m.get('id') for m in rows or [] if isinstance(m, dict) and isinstance(m.get('id'), str)]
+            return ids[0] if len(ids) == 1 else None
+        except Exception:      # noqa: BLE001 - the id is optional evidence; its absence is recorded as such
+            return None
+
+
+def record_provenance(cl, url, project):
+    """Record the endpoint this run used in the production's model provenance ledger. A ledger that cannot be
+    written is a warning on stderr: it never replaces the run's own result."""
+    if not cl.answered:
+        return None
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import model_provenance as MP
+        return MP.note(project, MP.endpoint_record(url, cl.reported_model or cl.server_model()), 'vlm_client')
+    except Exception as e:     # noqa: BLE001 - provenance is reported, the answers already written stand
+        print(f'warning: the VLM endpoint provenance was not recorded ({e})', file=sys.stderr)
+        return None
+
+
+def default_project(frames):
+    base = Path(frames).parent
+    return base.parent if base.name == '.film-editor' else base
 
 
 def done_keys(path):
@@ -188,6 +230,7 @@ def main():
     ap.add_argument('--tries', type=int, default=3)
     ap.add_argument('--frames', default='.film-editor/vision', help='where frames and crops are written (local only)')
     sub = ap.add_subparsers(dest='cmd', required=True)
+    ap.add_argument('--project', help='production root for the provenance record (default: from --frames)')
     p = sub.add_parser('ask'); p.add_argument('images', nargs='+'); p.add_argument('--question', required=True)
     p = sub.add_parser('scan'); p.add_argument('media'); p.add_argument('t0', type=float); p.add_argument('t1', type=float)
     p.add_argument('step', type=float); p.add_argument('out'); p.add_argument('--question', required=True)
@@ -196,11 +239,14 @@ def main():
     p.add_argument('--per-window', type=int, default=3)
     a = ap.parse_args()
     cl = Client(a.url, polite=not a.owned, poll=a.poll, max_wait=a.max_wait, tries=a.tries)
-    if a.cmd == 'ask':
-        r = cl.ask(a.images, a.question)
-        print(json.dumps(r))
-        return 2 if 'error' in r else 0
-    return cmd_scan(a, cl) if a.cmd == 'scan' else cmd_attrs(a, cl)
+    try:
+        if a.cmd == 'ask':
+            r = cl.ask(a.images, a.question)
+            print(json.dumps(r))
+            return 2 if 'error' in r else 0
+        return cmd_scan(a, cl) if a.cmd == 'scan' else cmd_attrs(a, cl)
+    finally:
+        record_provenance(cl, a.url, a.project or default_project(a.frames))
 
 
 if __name__ == '__main__':

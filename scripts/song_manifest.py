@@ -6,7 +6,7 @@ lyrics come from the caller. See references/song-manifest.md.
 
   song_manifest.py validate MANIFEST.json
   song_manifest.py transcribe CLIP --in S --out S [--in S --out S ...] [--candidates LYRICS.json]
-                   [--model PATH] [--language auto] [--json]
+                   [--model PATH] [--language auto] [--project ROOT] [--json]
   song_manifest.py check --manifest MANIFEST.json --plan PLAN.json [--plan PLAN.json ...] [--allow-probable] [--json]
 
 A manifest lists, per source clip, the song segments heard in it (source in/out seconds), each with a status
@@ -15,6 +15,9 @@ recognition, setlist, visual, tempo, chronology). `check` maps every on-screen s
 to the audio under it and reports titles whose audio is another song, titles over unresolved (or, without
 --allow-probable, probable) songs, titles over audio no segment covers, and one clip segment titled differently in
 two sequences.
+
+`transcribe --project ROOT` records the model file it ran (name, size, SHA-256, declared source and licence) in
+ROOT/.film-editor/model_provenance.json for the production's build provenance (model_provenance.py).
 
 Exit codes: 0 ok, 2 invalid manifest or consistency problems, 1 usage or tool error.
 """
@@ -519,6 +522,7 @@ def main(argv=None):
     s.add_argument("--candidates", help='JSON {"Song title": "lyrics text", ...}')
     s.add_argument("--model")
     s.add_argument("--language", default="auto")
+    s.add_argument("--project", help="production root: record the model's provenance there")
     s.add_argument("--json", action="store_true")
     s = sub.add_parser("check", help="on-screen song titles against the manifest")
     s.add_argument("--manifest", required=True)
@@ -538,6 +542,9 @@ def main(argv=None):
                 raise ManifestError("give one --out per --in")
             cands = json.loads(Path(a.candidates).read_text()) if a.candidates else {}
             res = lyrics_evidence(a.clip, list(zip(a.t_in, a.t_out)), cands, model=a.model, language=a.language)
+            if a.project and res:
+                import model_provenance as MP
+                MP.note(a.project, MP.model_record(W.model_path(a.model), "transcription", a.project), "song_manifest")
             if a.json:
                 print(json.dumps(res, indent=1, ensure_ascii=False))
             else:

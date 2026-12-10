@@ -4,6 +4,7 @@ Synthetic songs and plans only.
 
     python3 tests/test_song_manifest.py
 """
+import hashlib
 import json
 import os
 import shutil
@@ -157,6 +158,20 @@ class FakeWhisper(unittest.TestCase):
                                 "FAKE_TRANSCRIPT": "the night ferry leaves at nine"})
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(json.loads(r.stdout)[0]["candidates"][0]["song"], "Night Ferry")
+        self.assertFalse((self.t / ".film-editor").exists(), "without --project nothing is recorded")
+
+    def test_cli_transcribe_records_the_model_for_the_production(self):
+        project = self.t / "film"
+        project.mkdir()
+        r = subprocess.run([sys.executable, str(SCRIPT), "transcribe", str(self.clip), "--in", "0", "--out", "2",
+                            "--model", str(self.model), "--project", str(project), "--json"],
+                           capture_output=True, text=True,
+                           env={**os.environ, "FILM_EDITOR_WHISPER_CLI": str(self.cli), "FAKE_TRANSCRIPT": "words"})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        entries = json.loads((project / ".film-editor" / "model_provenance.json").read_text())["entries"]
+        self.assertEqual([(e["file"], e["size"], e["sha256"], e["source"], e["used_by"]) for e in entries],
+                         [("ggml-test.bin", len(b"not a real model"), hashlib.sha256(b"not a real model").hexdigest(),
+                           "user-supplied, unverified", ["song_manifest"])])
 
 
 class Consistency(unittest.TestCase):

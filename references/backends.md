@@ -144,6 +144,21 @@ record and the stage receipt; the Premiere adapter writes it into its build resu
 unverified assets; `--require-provenance` refuses before anything is written (and before a first-build backend choice
 is recorded). Only the director can supply an asset's licence: the skill never fills one in.
 
+User-supplied analysis models follow the system-font policy: they are recorded per production, never verified. When
+transcription (`transcribe.py`, `song_manifest.py transcribe --project`) runs a whisper/ggml model, or `vlm_client.py`
+gets an answer from a local VLM server, the production's `.film-editor/model_provenance.json` (`model_provenance.py`)
+records the model's file name, size and SHA-256, or the endpoint's `scheme://host:port` and the model id the server
+reported (never credentials, a path or a query). The source and licence are what the director declared (a sidecar
+`<model file>.provenance.json` with `source` and `licence`, or `model_provenance.py declare`), otherwise
+`user-supplied, unverified`. With the production root (`independent_build.py --project`, the Premiere adapter,
+`licences.py assets --project`) the provenance block lists them under `models`, under the registry entries
+`whisper-models` and `local-vlm-server`. A recorded but unverified model only warns, like a system font. A
+transcript whose model has no record is an unrecorded use: it warns, and `--require-provenance` refuses it, as it
+refuses an asset with no recorded source. Drafts built without the flag are not affected. `transcribe.py` records
+its model on every run, cached or not. For transcripts made before recording existed, `model_provenance.py declare
+--project ROOT --model PATH` (or `--file NAME --sha256 HEX` when the file is gone) creates the entry. A ledger that
+cannot be read is reported as such; the rest of the provenance block is kept.
+
 ## Production safety (`safety` in each manifest, `scripts/backends/safety.py`)
 
 Every manifest carries a `safety` block that says what protects a production built through that backend. Four parts,

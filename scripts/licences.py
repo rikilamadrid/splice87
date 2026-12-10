@@ -5,7 +5,7 @@
                                                    covered by LICENSES/registry.json, 1 with the problems listed
   licences.py unverified [--json]                  the entries whose licence is not verified or documented
   licences.py show ID                              one entry
-  licences.py assets --production EDIT.json [--variant V] [--backend ID] [--json]
+  licences.py assets --production EDIT.json [--variant V] [--backend ID] [--project ROOT] [--json]
                                                    the source, licence and provenance of every asset a build would use
 
 `LICENSES/registry.json` is the one machine-readable record of every third-party engine, tool, data set, font and
@@ -17,7 +17,9 @@ distributable: a backend manifest, a manifest dependency or a shipped asset with
 Per production, `build_provenance()` produces the record a build receipt carries: the engines used with their
 licences, and every media asset the built scope uses with its source, licence and provenance class (taken from the
 production's own `provenance`, and `unverified` when the production did not record them), plus the fonts the titles
-name. Exit codes: 0 ok, 1 problems found, 2 usage or unreadable input.
+name, and (given the production root) the user-supplied analysis models and VLM endpoints it used
+(model_provenance.py: file name, size, SHA-256 or endpoint identity, declared source and licence). Like system fonts
+they stay `unverified`; one that was used but has no record refuses a build that insists on provenance. Exit codes: 0 ok, 1 problems found, 2 usage or unreadable input.
 """
 import argparse
 import json
@@ -295,7 +297,13 @@ def font_records(production, variant="default", registry=None):
     return out
 
 
-def build_provenance(production, backend, variant="default", registry=None, registry_path=None):
+def model_records(project):
+    """The analysis models and VLM endpoints the production used (model_provenance.py), [] without a root."""
+    import model_provenance
+    return model_provenance.records(project)
+
+
+def build_provenance(production, backend, variant="default", registry=None, registry_path=None, project=None):
     """The licence and provenance block of a build receipt (see the module docstring)."""
     reg = registry if registry is not None else load_registry(registry_path)
     path = Path(registry_path or REGISTRY)
@@ -304,12 +312,20 @@ def build_provenance(production, backend, variant="default", registry=None, regi
     engines = engines_record(backend, reg)
     assets = asset_records(production, variant)
     fonts = font_records(production, variant, reg)
+    try:
+        models, models_error = model_records(project), None
+    except (OSError, ValueError) as e:            # the ledger, not the registry: keep the rest of the block
+        models, models_error = [], f"model provenance ledger unreadable ({e})"
     return {"schema": PROVENANCE_SCHEMA, "registry": {"path": "LICENSES/registry.json", "sha256": digest,
                                                       "checked_on": reg.get("checked_on")},
             "backend": backend, "variant": variant, "engines": engines, "assets": assets, "fonts": fonts,
+            "models": models, **({"models_error": models_error} if models_error else {}),
             "summary": {"assets": len(assets), "assets_unverified": sum(1 for a in assets if a["status"] != "recorded"),
                         "engines_unverified": sum(1 for e in engines if e["licence_status"] == "unverified"),
-                        "fonts_unverified": sum(1 for f in fonts if f["licence_status"] == "unverified")}}
+                        "fonts_unverified": sum(1 for f in fonts if f["licence_status"] == "unverified"),
+                        "models": len(models),
+                        "models_unverified": sum(1 for m in models if m["licence_status"] == "unverified"),
+                        "models_unrecorded": sum(1 for m in models if m["status"] != "recorded")}}
 
 
 def provenance_refusals(block):
@@ -318,6 +334,10 @@ def provenance_refusals(block):
            for a in block["assets"] if a["status"] != "recorded"]
     out += [f"engine {e['name']}: licence is unverified ({e.get('note') or 'see LICENSES/registry.json'})"
             for e in block["engines"] if e["licence_status"] == "unverified"]
+    out += [f"{m['kind']} {m.get('file') or m.get('endpoint')}: used by this production but its provenance is not "
+            f"recorded (missing {', '.join(m['missing'])})" for m in block.get("models", []) if m["status"] != "recorded"]
+    if block.get("models_error"):
+        out.append(block["models_error"])
     return out
 
 
@@ -331,6 +351,14 @@ def provenance_warnings(block):
         out.append(f"{s['engines_unverified']} engine(s) used have an unverified licence (LICENSES/registry.json)")
     if s["fonts_unverified"]:
         out.append(f"{s['fonts_unverified']} title font(s) are system fonts with no recorded licence")
+    if block.get("models_error"):
+        out.append(f"{block['models_error']}: the build receipt lists no analysis models")
+    if s.get("models_unrecorded"):
+        out.append(f"{s['models_unrecorded']} analysis model(s) or endpoint(s) were used with no provenance record "
+                   "(model_provenance.py)")
+    if s.get("models_unverified"):
+        out.append(f"{s['models_unverified']} analysis model(s) or endpoint(s) are user-supplied with no verified "
+                   "licence: the build receipt records them")
     return out
 
 
@@ -348,6 +376,7 @@ def main(argv=None):
     a.add_argument("--production", required=True)
     a.add_argument("--variant", default="default")
     a.add_argument("--backend", default="fablecut")
+    a.add_argument("--project", help="production root: include the analysis models and endpoints it used")
     a.add_argument("--json", action="store_true")
     args = ap.parse_args(argv)
     try:
@@ -374,7 +403,7 @@ def main(argv=None):
             print(json.dumps(hit, indent=1))
             return 0
         production = json.loads(Path(args.production).read_text(encoding="utf-8"))
-        block = build_provenance(production, args.backend, args.variant, reg)
+        block = build_provenance(production, args.backend, args.variant, reg, project=args.project)
         if args.json:
             print(json.dumps(block, indent=1))
         else:
