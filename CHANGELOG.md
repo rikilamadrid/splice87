@@ -11,6 +11,10 @@ All notable changes to SPLICE87 (formerly Film Editor), by Lamadrid Labs. The fo
 ### Added
 
 - An opt-in Blender 5.2 Grease Pencil pilot with a self-contained native fixture, one CPU thread, independent frame and alpha verification, bounded resume and a canonical plate handoff.
+- A `scratch` role in `storage-roots.json` for job scratch. A configured scratch root that is unavailable refuses the job instead of falling back to `$TMPDIR` on the internal disk.
+- `splice.py doctor` says where job scratch goes and warns when it is on the internal disk. It flags configured storage paths that are missing. With `--deep` it suggests the new path when a volume was renamed but kept its UUID. It also counts the skill checkout's prunable and temporary git worktrees and prints the review commands. Nothing is pruned or rewritten.
+- `install_currency.py` reports a dirty or untagged installed checkout as `UNVALIDATED`. This is a warning only: the verdict and exit code are unchanged.
+- The publication scan loads a private denylist from `SPLICE87_PRIVATE_DENYLIST`, `FILM_EDITOR_PRIVATE_DENYLIST`, or `~/.splice87/private-denylist.txt` when present. A synthetic example is in `assets/templates/private-denylist.example.txt`. The scan also refuses hard-coded `/Volumes/<Name>` paths other than generic placeholders.
 
 ## 1.28.0
 
