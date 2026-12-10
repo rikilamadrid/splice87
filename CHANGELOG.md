@@ -10,6 +10,9 @@ All notable changes to SPLICE87 (formerly Film Editor), by Lamadrid Labs. The fo
 
 ### Added
 
+- `scripts/title_hold.py` measures each title on the decoded export: the first fully readable frame, the exit start, the readable hold and the exit's shape. It compares the hold with the `motion_lifecycle` reading time. `story_review.py qa --export FILE` runs it on every placed title of the plan and reports pass or fail per title with the numbers; an unmeasurable title fails rather than passing. It replaces the test helper `tests/title_exit_check.py` (#113).
+- Text behind a subject in a vertical frame has its own readability threshold: 55 % of the text in front of the subject (warned under 65 %), against 35 % (50 %) in a horizontal one. `type_behind` uses it, its manifest records the threshold applied, and `qa --export` checks a title's `readable_share` against it (#50).
+
 - An opt-in Blender 5.2 Grease Pencil pilot with a self-contained native fixture, one CPU thread, independent frame and alpha verification, bounded resume and a canonical plate handoff.
 - A `scratch` role in `storage-roots.json` for job scratch. A configured scratch root that is unavailable refuses the job instead of falling back to `$TMPDIR` on the internal disk.
 - `splice.py doctor` says where job scratch goes and warns when it is on the internal disk. It flags configured storage paths that are missing. With `--deep` it suggests the new path when a volume was renamed but kept its UUID. It also counts the skill checkout's prunable and temporary git worktrees and prints the review commands. Nothing is pruned or rewritten.

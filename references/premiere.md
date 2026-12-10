@@ -317,7 +317,7 @@ locally: `get_project_items recursive:true`, then test every `mediaPath` exists 
 4. Run `scripts/verify_export.py` (see `delivery-qa.md`) and record the result in `editing/export-spec.md`.
 5. If a graphic was revised for this version, check the revision in the exported file itself, not in
    `export_frame` stills or the render: a stale graphic render can reach `export_sequence` (verified).
-   For a title exit: `tests/title_exit_check.py EXPORT --region X,Y,W,H --frames A-B` (fade or one-frame cut).
+   For a title's hold and exit: `scripts/title_hold.py EXPORT --box X,Y,W,H --window T0-T1 --words N [--frames]` (entrance completion, exit start, readable hold against the reading time, fade or one-frame cut).
 `queue_export`, `export_audio`, `export_fcp_xml`, AAF/OMF: unverified.
 
 ## 6b. Native builds and finishing (`scripts/native_build.py`, `scripts/native_finish.py`)
@@ -511,7 +511,7 @@ interval from 0 to 200 for that sweep.
 
 Before moving an animated clip, record each key's offset in frames from the clip start. Where the connector stores a property in sequence time, place its keys at the new start plus those offsets and re-read their times and values. For a trim or retime, check which animation beats are still visible. Verify the entrance, hold, exit and any timed sound contact in the rendered edition.
 
-Run `story_review.py qa PLAN [--pkg SPEC]` before a build and before approval: failures block (cropped story detail, title over a detail, title outside the safe area or too small, no entrance or exit, too little reading time, dangling graphic, missing or misordered story beat); warnings (flash shots, static holds, monotone pacing) are for the editor's judgment. Plans may carry `details`, `beat`, `story_beats` and graphics `role: "title"` with `box`, `font_px`, `words`, `in`, `out`, `anchor`. The review itself is a dated JSON record bound to the master's sha256 (`review-init`, `review-check`); any re-export makes it stale, and `review-carry` reuses only observations whose plan span is unchanged. Use `extracts` for short listening clips rather than asking for whole files. These checks are geometric and deterministic; they do not replace a person's eye on the exported picture.
+Run `story_review.py qa PLAN [--pkg SPEC]` before a build and before approval: failures block (cropped story detail, title over a detail, title outside the safe area or too small, no entrance or exit, too little reading time, dangling graphic, missing or misordered story beat); warnings (flash shots, static holds, monotone pacing) are for the editor's judgment. Plans may carry `details`, `beat`, `story_beats` and graphics `role: "title"` with `box`, `font_px`, `words`, `in`, `out`, `anchor`. The review itself is a dated JSON record bound to the master's sha256 (`review-init`, `review-check`); any re-export makes it stale, and `review-carry` reuses only observations whose plan span is unchanged. Use `extracts` for short listening clips rather than asking for whole files. With `--export FILE`, every placed title is also measured on the decoded export (`title_hold.py`): entrance completion, exit start and readable hold, pass or fail per title with its numbers, and a title behind a subject (`behind_subject`, `readable_share`) held to its orientation's threshold. These checks are geometric and deterministic; they do not replace a person's eye on the exported picture, and phone-size judgement stays human.
 
 ## 6c. FFmpeg plan preview (`scripts/plan_preview.py`), only when Premiere is unavailable
 

@@ -27,7 +27,11 @@ energetic passes through, faster; comedic is snappy and may cut hard on a small 
 The film's tone comes from its creative direction (art-direction.json motion.tone) or the content's "tone".
 
 READING TIME. A hold shorter than 1.0 s + 0.3 s per word (about 200 words a minute) is reported: viewers must be able
-to read a title before it leaves.
+to read a title before it leaves. `title_hold.py` measures the same hold on the decoded export.
+
+TEXT BEHIND A SUBJECT. A title set behind a cut-out subject (motion_kit `type_behind`) keeps at least 35 % of its
+text in front of the subject in a horizontal frame (warned under 50 %). A vertical frame is read small, on a phone:
+there it needs 55 % (warned under 65 %), because 40 % passed the old single threshold and read poorly (#50).
 
 PHOTOGRAPHS. Photo cards and stacks have the same three phases. A card's exit answers its entrance by the same
 relations (drop -> lift-away or fall, slide -> slide-back or slide-through, develop -> fade-to-paper, tape -> peel,
@@ -97,6 +101,8 @@ RELATION_FOR = {"mirror": MIRROR, "pass-through": PASS}
 SMALL_ROLES = {"label", "counter", "meta", "role", "caption", "eyebrow"}
 READ_BASE_S, READ_PER_WORD_S = 1.0, 0.3
 WORD_MIN_S = 0.3                                   # a word of a phrase (readGroup) stays at least this long after it arrives
+BEHIND_READABLE = {"horizontal": (0.35, 0.5),      # (refused below, warned below): share of a title behind a subject
+                   "vertical": (0.55, 0.65)}       # that stays in front of it; vertical is read small (#50)
 
 
 class LifecycleError(ValueError):
@@ -105,6 +111,12 @@ class LifecycleError(ValueError):
 
 def reading_time(words):
     return READ_BASE_S + READ_PER_WORD_S * max(0, int(words))
+
+
+def behind_readable(vertical):
+    """Readable-share thresholds for text behind a subject: {"min": refused below, "warn": warned below}."""
+    lo, warn = BEHIND_READABLE["vertical" if vertical else "horizontal"]
+    return {"min": lo, "warn": warn}
 
 
 def exit_for(entrance, relation):

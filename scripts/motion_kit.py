@@ -3448,8 +3448,10 @@ def map_handoff(k, ct, t_open):
 
 
 # ====================================================================== components: subject-aware photographs
-READABLE_MIN = 0.35      # share of a type_behind title that must stay in front of the cut-out (refused below)
-READABLE_WARN = 0.5      # warned below
+# share of a type_behind title that must stay in front of the cut-out (refused below MIN, warned below WARN);
+# the thresholds live in motion_lifecycle.py, and a vertical frame has its own, higher pair (#50)
+READABLE_MIN, READABLE_WARN = life.BEHIND_READABLE["horizontal"]
+READABLE_MIN_VERTICAL, READABLE_WARN_VERTICAL = life.BEHIND_READABLE["vertical"]
 HIDDEN_AIM = 0.3         # the share hidden behind the subject that placement aims for: clearly behind, still readable
 CUTOUT_WINDOW = 1.1      # the cut-out's image window is this much larger than the frame, so its parallax offset never clips it
 
@@ -3685,7 +3687,9 @@ def text_block_rects(k, lines, font, size, track, upper, x, yc, align, lead):
 
 def place_behind(k, ct, cov, alpha, transforms, face_zones, lines, font, size, track, upper, lead):
     """The text block position: overlapping the subject (about HIDDEN_AIM of it behind the cut-out), never over a face
-    zone, at least READABLE_MIN readable. Returns (x, yc, align, readable, rects) or raises KitError with the reason."""
+    zone, at least READABLE_MIN readable (READABLE_MIN_VERTICAL in a vertical frame). Returns (x, yc, align, readable,
+    rects) or raises KitError with the reason."""
+    need_readable = life.behind_readable(k.vertical)["min"]
     margin = left_x(k)
     xs = {"left": margin, "center": k.wu / 2, "right": k.wu - margin}
     aligns = [ct["align"]] if ct.get("align") in xs else ["center", "left", "right"]
@@ -3709,7 +3713,7 @@ def place_behind(k, ct, cov, alpha, transforms, face_zones, lines, font, size, t
                 continue
             readable = 1 - _hidden_share(cov, alpha, rects, transforms, step)
             why["best_readable"] = max(why["best_readable"], readable)
-            if readable < READABLE_MIN:
+            if readable < need_readable:
                 why["readable"] += 1
                 continue
             score = -abs((1 - readable) - HIDDEN_AIM) - 0.15 * abs(yc / k.hu - 0.45) - (0.0 if al == "center" else 0.03)
@@ -3719,7 +3723,7 @@ def place_behind(k, ct, cov, alpha, transforms, face_zones, lines, font, size, t
         if why["face"] and not why["readable"]:
             raise KitError("refused: every text position covers the face region; shorten the text or give text_y away from the face")
         raise KitError(f"refused: at most {why['best_readable']:.0%} of the text would stay readable in front of the subject "
-                       f"(needs {READABLE_MIN:.0%}); shorten the text, use a position away from the subject, or a smaller subject")
+                       f"(needs {need_readable:.0%}{' in a vertical frame' if k.vertical else ''}); shorten the text, use a position away from the subject, or a smaller subject")
     return best[1:]
 
 
@@ -3777,8 +3781,11 @@ def c_type_behind(k, ct):
     hidden = 1 - readable
     hon["readable_text_ratio"] = round(readable, 3)
     hon["text_behind_ratio"] = round(hidden, 3)
-    if readable < READABLE_WARN:
-        k.warnings.append(f"type_behind: only {readable:.0%} of the text is readable in front of the subject")
+    bar = life.behind_readable(k.vertical)
+    hon["readable_threshold"] = dict(bar, orientation="vertical" if k.vertical else "horizontal")
+    if readable < bar["warn"]:
+        k.warnings.append(f"type_behind: only {readable:.0%} of the text is readable in front of the subject"
+                          + (f" (a vertical frame wants {bar['warn']:.0%})" if k.vertical else ""))
     if hidden < 0.05:
         k.warnings.append(f"type_behind: the text barely passes behind the subject ({hidden:.0%} hidden): the device will not read")
     ink, under, ratio = _ink_over(k, luma, cov, rects)
