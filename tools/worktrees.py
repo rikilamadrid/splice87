@@ -14,8 +14,9 @@ Common options: --repo DIR (default: the current directory), --upstream REF (def
 
 THE REGISTRY is git's own worktree metadata (`git worktree list`). The only file this tool adds is
 `splice87-owner.json` in a worktree's private git dir (`git rev-parse --git-dir`), written by `allocate`; it is
-informational and removed by git with the worktree. Pathfinder ticket worktrees (`.pathfinder/worktrees/<key>` with a
-`refs/pathfinder/claims/<key>` ref) belong to Pathfinder and are always KEEP here.
+informational and removed by git with the worktree. Pathfinder ticket worktrees (any path under a
+`.pathfinder/worktrees/` folder, or any `ticket/*` branch, whether or not a `refs/pathfinder/claims/<key>` ref still
+exists, and in bare repositories too) belong to Pathfinder and are always KEEP here.
 
 THE MANAGED ROOT is `<repo-parent>/<repo-name>-worktrees`, or $SPLICE87_WORKTREE_ROOT. `allocate` refuses a root inside
 a temporary directory (/tmp, /private/tmp, /var/tmp, $TMPDIR): those are cleared by the OS and invisible to people.
@@ -26,6 +27,9 @@ LIFECYCLE STATES
   KEEP(reason)  the main checkout, a locked or Pathfinder-claimed worktree, uncommitted or ignored work, commits that
                 exist nowhere else, or a check that could not run
   MISSING       registered, but the directory is gone (`prune` forgets it)
+  UNAVAILABLE   absent because its volume is not mounted (under a mount root such as /Volumes/<name> whose volume is
+                not mounted, or under an absent top-level folder); `prune` refuses rather than forget it. Mount roots:
+                $SPLICE87_MOUNT_ROOTS (os.pathsep-separated), default /Volumes, /media, /mnt, /run/media
 
 RETIREMENT GATES (all re-checked for each worktree immediately before removal; any doubt skips it)
   not the main checkout, not locked, not Pathfinder-claimed; HEAD is on a remote-tracking branch, OR every commit
@@ -85,6 +89,26 @@ def temp_roots():
     if os.environ.get("TMPDIR"):
         roots.add(os.environ["TMPDIR"])
     return sorted({real(r) for r in roots})
+
+
+def mount_roots():
+    raw = os.environ.get("SPLICE87_MOUNT_ROOTS")
+    roots = raw.split(os.pathsep) if raw else ["/Volumes", "/media", "/mnt", "/run/media"]
+    return [os.path.abspath(r) for r in roots if r]
+
+
+def unavailable_volume(path):
+    """The unmounted volume an absent path lives on (so the worktree may still exist there), else None."""
+    path = os.path.abspath(str(path))
+    parts = Path(path).parts
+    if len(parts) > 1 and not os.path.lexists(os.path.join(parts[0], parts[1])):
+        return os.path.join(parts[0], parts[1])
+    for root in mount_roots():
+        if path.startswith(root.rstrip(os.sep) + os.sep):
+            volume = os.path.join(root, Path(os.path.relpath(path, root)).parts[0])
+            if not os.path.isdir(volume) or not os.path.ismount(volume):
+                return volume
+    return None
 
 
 def process_cwds():
@@ -219,15 +243,17 @@ def read_owner(private):
         return None
 
 
-def pathfinder_claim(path, ctx):
-    if not ctx.main:
-        return None
-    root = Path(ctx.main) / ".pathfinder" / "worktrees"
-    if not inside(path, root) or real(path) == real(root):
-        return None
-    key = Path(os.path.relpath(real(path), real(root))).parts[0]
-    if git(ctx.repo, "show-ref", "--verify", "--quiet", f"refs/pathfinder/claims/{key}")[0] == 0:
-        return key
+def pathfinder_claim(path, branch, ctx):
+    """A label for a Pathfinder worktree (a path under any .pathfinder/worktrees/ folder, or a ticket/* branch), else
+    None. The claim ref is reported, never required: Pathfinder owns these worktrees, so they are always kept."""
+    parts = Path(path).parts
+    for n in range(len(parts) - 2):
+        if parts[n:n + 2] == (".pathfinder", "worktrees"):
+            key = parts[n + 2]
+            has_ref = git(ctx.repo, "show-ref", "--verify", "--quiet", f"refs/pathfinder/claims/{key}")[0] == 0
+            return key + ("" if has_ref else " (no claim ref)")
+    if branch and branch.startswith("ticket/"):
+        return f"branch {branch}"
     return None
 
 
@@ -272,13 +298,20 @@ def assess(entry, ctx):
         info.update(state="KEEP(main checkout)")
         info["blockers"] = ["main checkout"]
         return info
+    claim = pathfinder_claim(path, info["branch"], ctx)
     if not info["exists"]:
-        info.update(state="MISSING")
-        info["blockers"] = ["directory missing (prune forgets it)"]
+        volume = unavailable_volume(entry["worktree"])
+        if volume:
+            info.update(state=f"UNAVAILABLE(volume {volume} not mounted)")
+            info["blockers"] = [f"volume {volume} not mounted; never pruned"]
+        else:
+            info.update(state="MISSING")
+            info["blockers"] = ["directory missing (prune forgets it)"]
+        if claim:
+            info["blockers"].append(f"pathfinder claim {claim}")
         return info
     if info["locked"]:
         keep.append("locked" + (f": {entry['locked']}" if entry.get("locked") else ""))
-    claim = pathfinder_claim(path, ctx)
     if claim:
         keep.append(f"pathfinder claim {claim}")
 
@@ -441,7 +474,13 @@ def cmd_retire(a, ctx):
 
 def cmd_prune(a, ctx):
     entries = ctx.refresh()
-    missing = {real(e["worktree"]) for e in entries if not os.path.isdir(real(e["worktree"]))}
+    absent = [e for e in entries if not os.path.isdir(real(e["worktree"]))]
+    offline = [real(e["worktree"]) for e in absent if unavailable_volume(e["worktree"]) and "locked" not in e]
+    if offline:
+        raise Refusal("on a volume that is not mounted, so git would wrongly forget them: " + ", ".join(offline)
+                      + ". Mount the volume, or keep them with `git worktree lock --reason 'offline volume' PATH`, "
+                      "then prune again; nothing pruned")
+    missing = {real(e["worktree"]) for e in absent if not unavailable_volume(e["worktree"])}
     by_id = {Path(d).name: p for p, d in ctx.private.items() if d != ctx.common}
     rc, out, err = git(ctx.repo, "worktree", "prune", "--dry-run", "--verbose")
     if rc:

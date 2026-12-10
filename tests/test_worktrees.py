@@ -25,7 +25,8 @@ class Worktrees(unittest.TestCase):
         self.fake_tmp = self.tmp / "faketmp"
         self.fake_tmp.mkdir()
         self.managed = self.tmp / "managed"
-        env = dict(GIT_ENV, SPLICE87_WORKTREE_ROOT=str(self.managed))
+        self.volumes = self.tmp / "Volumes"
+        env = dict(GIT_ENV, SPLICE87_WORKTREE_ROOT=str(self.managed), SPLICE87_MOUNT_ROOTS=str(self.volumes))
         for p in (mock.patch.dict(os.environ, env),
                   mock.patch.object(wt, "temp_roots", lambda: [str(self.fake_tmp)]),
                   mock.patch.object(wt, "process_cwds", lambda: [])):
@@ -44,10 +45,10 @@ class Worktrees(unittest.TestCase):
         sh(self.main, "push", "-q", "-u", "origin", "main")
 
     # helpers ---------------------------------------------------------------------------------------------------
-    def run_tool(self, *argv):
+    def run_tool(self, *argv, repo=None):
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = wt.main([*argv, "--repo", str(self.main)])
+            code = wt.main([*argv, "--repo", str(repo or self.main)])
         return code, out.getvalue(), err.getvalue()
 
     def allocate(self, name):
@@ -276,6 +277,58 @@ class Worktrees(unittest.TestCase):
         self.assertEqual([r["path"] for r in receipt["retired"]], [str(done)])
         self.assertFalse(done.exists())
         self.assertTrue(busy.is_dir())
+
+    def test_pathfinder_worktrees_kept_without_claim_ref(self):
+        unclaimed = self.main / ".pathfinder" / "worktrees" / "T-2"
+        sh(self.main, "worktree", "add", "-q", "-b", "plain-name", str(unclaimed), "origin/main")
+        ticket = self.tmp / "elsewhere"
+        sh(self.main, "worktree", "add", "-q", "-b", "ticket/T-3-y", str(ticket), "origin/main")
+        for path in (unclaimed, ticket):
+            self.age(path)
+        self.assertIn("pathfinder claim T-2 (no claim ref)", self.state(unclaimed)["state"])
+        self.assert_skipped(unclaimed, "pathfinder claim T-2")
+        self.assert_skipped(ticket, "pathfinder claim branch ticket/T-3-y")
+
+    def test_pathfinder_worktrees_kept_in_a_bare_repository(self):
+        bare = self.tmp / "bare.git"
+        subprocess.run(["git", "clone", "-q", "--bare", str(self.origin), str(bare)], check=True)
+        claimed = self.tmp / "bare-wts" / ".pathfinder" / "worktrees" / "T-4"
+        sh(bare, "worktree", "add", "-q", "-b", "w4", str(claimed), "main")
+        ticket = self.tmp / "bare-ticket"
+        sh(bare, "worktree", "add", "-q", "-b", "ticket/T-5-z", str(ticket), "main")
+        for path in (claimed, ticket):
+            self.age(path)
+        for path, fragment in ((claimed, "pathfinder claim T-4"), (ticket, "pathfinder claim branch ticket/T-5-z")):
+            receipt = self.tmp / "bare-receipt.json"
+            code, out, err = self.run_tool("retire", str(path), "--apply", "--receipt", str(receipt), repo=bare)
+            self.assertEqual(code, wt.SKIP_EXIT, out + err)
+            self.assertTrue(path.is_dir())
+            self.assertIn(fragment, json.loads(receipt.read_text())["skipped"][0]["why"])
+
+    def test_unmounted_volume_is_unavailable_and_never_pruned(self):
+        volume = self.volumes / "External"
+        volume.mkdir(parents=True)
+        offline = volume / "wt"
+        sh(self.main, "worktree", "add", "-q", "-b", "offline", str(offline), "origin/main")
+        gone = self.allocate("gone")
+        shutil.rmtree(volume)                                      # the volume is "unplugged"
+        shutil.rmtree(gone)
+        self.assertTrue(self.state(offline)["state"].startswith("UNAVAILABLE"))
+        self.assertEqual(self.state(gone)["state"], "MISSING")
+        code, _, err = self.run_tool("prune")
+        self.assertEqual(code, 1)
+        self.assertIn("not mounted", err)
+        self.assertEqual(len(wt.registered(self.main)), 3)       # nothing pruned
+        sh(self.main, "worktree", "lock", "--reason", "offline volume", str(offline))
+        code, out, err = self.run_tool("prune")
+        self.assertEqual(code, 0, out + err)
+        paths = [os.path.realpath(e["worktree"]) for e in wt.registered(self.main)]
+        self.assertIn(os.path.realpath(offline), paths)
+        self.assertNotIn(str(gone), paths)
+
+    def test_absent_top_level_folder_counts_as_unavailable(self):
+        self.assertEqual(wt.unavailable_volume("/no-such-top-level-s87/x/y"), "/no-such-top-level-s87")
+        self.assertIsNone(wt.unavailable_volume(str(self.tmp / "missing-but-local")))
 
     # budget --------------------------------------------------------------------------------------------------------
     def test_budget_exit_code(self):
