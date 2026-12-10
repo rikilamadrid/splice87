@@ -3,27 +3,31 @@
 
 Standard library plus ffmpeg/ffprobe. Reads only the export; writes nothing.
 
-    title_hold.py EXPORT --box X,Y,W,H --window T0-T1 --words N [--id ID] [--behind-subject [--readable-share R]]
-                  [--frames] [--json]
+    title_hold.py EXPORT --box X,Y,W,H --window T0-T1 (--words N | --text TEXT) [--id ID]
+                  [--behind-subject [--readable-share R]] [--frames] [--json]
     title_hold.py EXPORT --titles TITLES.json [--json]
 
-TITLES.json is a list of {id, box: [x, y, w, h] in export pixels, t0, t1 (seconds in the export), words,
+TITLES.json is a list of {id, box: [x, y, w, h] in export pixels, t0, t1 (seconds in the export), words or text,
 behind_subject, readable_share}; `story_review.py qa PLAN --export FILE` builds the same list from the plan's titles
-and runs this on them.
+and runs this on them. The word count is `words`, else counted from `text`; a title with neither is UNMEASURED.
 
-What is measured, per title (the window is t0-t1 widened by 0.5 s each side, inside the file):
+What is measured, per title (the window is t0-t1 widened by 0.5 s each side, inside the file, and never past the
+plan times of another title whose box overlaps it: the end of the one before, the start of the one after):
   1. the luma (Y plane, as stored) of the title's box, frame by frame, scaled down to at most 256 px wide;
   2. the REFERENCE frame, where the box carries the most edge energy (the title fully up), and the BACKGROUND frame,
      where it carries the least (the title gone); the glyph pixels are those that differ by at least 24 code values
      between the two, so bright text on a dark picture and dark text on a light one both work;
   3. for every frame, the share of glyph pixels that are within 5 % of their span (at least 4 code values, for
      compression noise) of the reference: the title is FULLY READABLE in a frame when 95 % of its glyph pixels are.
-From that: entrance completion (the first fully readable frame), exit start (the frame after the last one of that
-readable run), readable hold (the run's length in seconds), the frame the title is gone (under 5 % of its glyph
-pixels are even 15 % of the way up), and the exit's shape (a one-frame cut or a fade of N frames).
+From that, on the readable run that overlaps the title's own t0-t1 most (the longest on a tie): entrance completion
+(its first frame), exit start (the frame after its last), readable hold (its length in seconds), the frame the title
+is gone (under 5 % of its glyph pixels are even 15 % of the way up), and the exit's shape (a one-frame cut or a fade
+of N frames). A title fully readable on the export's very first frame has its entrance at the start of the export
+(`entrance: start-of-export`): a cold open is measured from frame 0.
 
 The hold passes when it is at least motion_lifecycle.reading_time(words) (1.0 s + 0.3 s per word). A title that is
-never absent or never fully up inside the window is reported UNMEASURED, never passed.
+never absent or never fully up inside the window, or whose word count is unknown, is reported UNMEASURED, never
+passed.
 
 TEXT BEHIND A SUBJECT (--behind-subject, or behind_subject in TITLES.json). The glyph pixels hidden by the subject are
 not in the reference frame, so the hold above is measured on the part that is visible. How much of the text is
@@ -111,15 +115,30 @@ def _clip_box(box, W, H):
     return x, y, w, h
 
 
-def measure(export, box, t0, t1, words=0, fps=None, size=None, frame_count=None, keep_frames=False):
-    """The readable hold of one title in the export. Returns a dict; status is pass, fail or unmeasured."""
+def word_count(title):
+    """`words` if given, else the words of `text`; None when neither is known."""
+    if title.get("words"):
+        return int(title["words"])
+    text = title.get("text")
+    if isinstance(text, (list, tuple)):
+        text = " ".join(map(str, text))
+    n = len(str(text).split()) if text else 0
+    return n or None
+
+
+def measure(export, box, t0, t1, words=0, fps=None, size=None, frame_count=None, keep_frames=False, lo=None, hi=None):
+    """The readable hold of one title in the export. Returns a dict; status is pass, fail or unmeasured.
+    lo/hi (seconds) bound the search window, so it never reaches into a neighbouring title in the same box."""
     if fps is None or size is None:
         W, H, fps, frame_count = probe(export)
     else:
         W, H = size
     box = _clip_box(box, W, H)
-    first = max(0, int(round((float(t0) - PAD_S) * fps)))
-    last = int(round((float(t1) + PAD_S) * fps))
+    t0, t1 = float(t0), float(t1)
+    start_s = t0 - PAD_S if lo is None else max(t0 - PAD_S, min(float(lo), t0))
+    end_s = t1 + PAD_S if hi is None else min(t1 + PAD_S, max(float(hi), t1))
+    first = max(0, int(round(start_s * fps)))
+    last = int(round(end_s * fps))
     if frame_count:
         last = min(last, frame_count - 1)
     if last <= first:
@@ -158,7 +177,15 @@ def measure(export, box, t0, t1, words=0, fps=None, size=None, frame_count=None,
         elif not r and start is not None:
             runs.append((start, i))
             start = None
-    a, b = max(runs, key=lambda r: r[1] - r[0])           # the hold: the longest fully readable run
+    if not runs:
+        out.update(status="unmeasured", why=f"never fully readable in the window: at most {max(up):.0%} of the glyph "
+                   f"pixels are up at once (needs {FULL_SHARE:.0%}); the title is cut off, moving, or the box is wrong")
+        return out
+    f0, f1 = t0 * fps - first, t1 * fps - first               # the title's own interval, in window frames
+
+    def overlap(r):
+        return max(0.0, min(r[1], f1) - max(r[0], f0))
+    a, b = max(runs, key=lambda r: (overlap(r), r[1] - r[0]))   # the hold: the run that is this title's
     hold_s = (b - a) / fps
     gone = next((i for i in range(b, len(frames)) if on[i] < GONE_SHARE), None)
     arrived_from = next((i for i in range(a, -1, -1) if on[i] < GONE_SHARE), None)
@@ -179,12 +206,17 @@ def measure(export, box, t0, t1, words=0, fps=None, size=None, frame_count=None,
         out.update(status="unmeasured", why="the title is still fully readable at the end of the window: its exit "
                    "is not inside it (check t1, or the export ends on the title)")
         return out
-    if a == 0:
+    if a == 0 and first == 0:
+        out["entrance"] = "start-of-export"                    # a cold open: readable on the export's first frame
+    elif a == 0:
         out.update(status="unmeasured", why="the title is already fully readable at the start of the window: its "
-                   "entrance is not inside it (check t0)")
+                   "entrance is not inside it (check t0, or a neighbouring title in the same box)")
         return out
+    else:
+        out["entrance"] = "measured"
     if need is None:
-        out.update(status="unchecked", why="no word count: the hold is measured but not compared with reading time")
+        out.update(status="unmeasured", why=f"no word count or text: the {hold_s:.2f}s hold cannot be compared with "
+                   "the reading time")
         return out
     ok = hold_s + EPS >= need
     out.update(status="pass" if ok else "fail",
@@ -211,6 +243,23 @@ def behind_subject_check(readable_share, vertical):
     return res
 
 
+def _boxes_overlap(a, b):
+    return a[0] < b[0] + b[2] and b[0] < a[0] + a[2] and a[1] < b[1] + b[3] and b[1] < a[1] + a[3]
+
+
+def neighbours(t, titles):
+    """(lo, hi): the end of the title before and the start of the title after this one in an overlapping box."""
+    lo = hi = None
+    for o in titles:
+        if o is t or not _boxes_overlap(t["box"], o["box"]):
+            continue
+        if float(o["t0"]) < float(t["t0"]):
+            lo = float(o["t1"]) if lo is None else max(lo, float(o["t1"]))
+        elif float(o["t0"]) > float(t["t0"]):
+            hi = float(o["t0"]) if hi is None else min(hi, float(o["t0"]))
+    return lo, hi
+
+
 def measure_titles(export, titles, keep_frames=False):
     """Measure every title of a list ({id, box, t0, t1, words, behind_subject, readable_share}) in one export."""
     need_tools()
@@ -218,7 +267,8 @@ def measure_titles(export, titles, keep_frames=False):
     out = []
     for t in titles:
         try:
-            r = measure(export, t["box"], t["t0"], t["t1"], t.get("words") or 0, fps, (W, H), n, keep_frames)
+            lo, hi = neighbours(t, titles)
+            r = measure(export, t["box"], t["t0"], t["t1"], word_count(t) or 0, fps, (W, H), n, keep_frames, lo, hi)
         except (HoldError, KeyError, TypeError, ValueError) as e:
             r = dict(status="unmeasured", why=str(e))
         r["id"] = t.get("id")
@@ -261,6 +311,7 @@ def main(argv=None):
     ap.add_argument("--box", help="X,Y,W,H of the title in export pixels (from the graphic's own alpha, not by eye)")
     ap.add_argument("--window", help="T0-T1 seconds: when the title is planned to be on screen")
     ap.add_argument("--words", type=int, default=0)
+    ap.add_argument("--text", help="the title's text, to count its words when --words is not given")
     ap.add_argument("--id")
     ap.add_argument("--behind-subject", action="store_true")
     ap.add_argument("--readable-share", type=float)
@@ -277,7 +328,7 @@ def main(argv=None):
             t0, t1 = (float(v) for v in a.window.split("-"))
             if len(box) != 4 or t1 <= t0:
                 raise ValueError("bad --box or --window")
-            titles = [dict(id=a.id, box=box, t0=t0, t1=t1, words=a.words, behind_subject=a.behind_subject,
+            titles = [dict(id=a.id, box=box, t0=t0, t1=t1, words=a.words, text=a.text, behind_subject=a.behind_subject,
                            readable_share=a.readable_share)]
         else:
             ap.error("give --titles, or --box and --window")

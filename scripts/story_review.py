@@ -26,7 +26,7 @@ that are reused when the export is unchanged.
 
 PLAN items (native_build's schema) may add: `beat` (story beat), `details` [{label, rect [x,y,w,h] as fractions of the
 oriented source, story: true}], `focus`; graphics layers `role: "title"`, `box` [x,y,w,h] in sequence pixels, `font_px`,
-`words`, `in`/`out` (entrance and exit seconds), `anchor` (id of the picture it belongs to), `behind_subject` and
+`words` (else counted from `text`), `in`/`out` (entrance and exit seconds), `anchor` (id of the picture it belongs to), `behind_subject` and
 `readable_share` (a type_behind title: the manifest's honesty.subject.readable_text_ratio). Plan key `story_beats`
 lists the beat names in order. Plan times are export times (the export starts at the sequence start); a box is scaled
 when the export's size differs from the plan's.
@@ -301,7 +301,8 @@ def export_titles(plan, graphics, export):
     PW, PH = plan.get("size") or (W, H)
     sx, sy = W / PW, H / PH
     titles = [dict(id=g.get("id"), box=[g["box"][0] * sx, g["box"][1] * sy, g["box"][2] * sx, g["box"][3] * sy],
-                   t0=g["t0"], t1=g["t1"], words=g.get("words") or 0, behind_subject=bool(g.get("behind_subject")),
+                   t0=g["t0"], t1=g["t1"], words=g.get("words") or 0, text=g.get("text"),
+                   behind_subject=bool(g.get("behind_subject")),
                    readable_share=g.get("readable_share"))
               for g in graphics if g.get("role") == "title" and g.get("box")]
     res = title_hold.measure_titles(export, titles)
@@ -315,9 +316,6 @@ def export_titles(plan, graphics, export):
         elif status == "unmeasured":
             out.append(finding("title-hold-unmeasured", "fail", f"the title's hold could not be measured on the "
                                f"export: {r.get('why')}", t["id"], t["t0"]))
-        elif status == "unchecked":
-            out.append(finding("title-hold-unchecked", "warn", f"held {r['hold_s']:.2f}s on the export; no word "
-                               "count to compare with reading time", t["id"], t["t0"]))
         b = r.get("behind_subject")
         if b and b["status"] in ("fail", "warn", "unchecked"):
             out.append(finding("title-behind-subject", "fail" if b["status"] == "fail" else "warn",

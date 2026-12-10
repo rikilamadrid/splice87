@@ -43,13 +43,29 @@ def make_title(path, size=(360, 640), box=BOX, fade_in=(1.0, 0.5), out_at=4.0, o
                ground="0x303030", ink="white", subject=None):
     """A title over a plain ground: fades in from fade_in[0] over fade_in[1] s, leaves at out_at with a fade of out_d s
     (0: a one-frame cut). `subject` is an x,y,w,h box drawn over the title, as a subject in front of the text."""
+    return make_titles(path, [(fade_in, out_at, out_d)], size, box, dur, ground, ink, subject)
+
+
+def make_titles(path, segments, size=(360, 640), box=BOX, dur=6.0, ground="0x303030", ink="white", subject=None):
+    """Several titles one after another in the same box: each segment is ((in_at, in_d), out_at, out_d); a duration of
+    0 is a one-frame cut in or out."""
     W, H = size
-    layer = (f"color=c=black@0:s={W}x{H}:r={FPS}:d={dur},format=rgba,{strokes(box, ink)},"
-             f"fade=t=in:st={fade_in[0]}:d={fade_in[1]}:alpha=1")
-    if out_d:
-        layer += f",fade=t=out:st={out_at}:d={out_d}:alpha=1"
-    over = "overlay=shortest=1" + ("" if out_d else f":enable='lt(t,{out_at})'")
-    graph = f"color=c={ground}:s={W}x{H}:r={FPS}:d={dur}[bg];{layer}[t];[bg][t]{over}"
+    graph, prev = f"color=c={ground}:s={W}x{H}:r={FPS}:d={dur}[v0]", "v0"
+    for n, ((in_at, in_d), out_at, out_d) in enumerate(segments):
+        layer = f"color=c=black@0:s={W}x{H}:r={FPS}:d={dur},format=rgba,{strokes(box, ink)}"
+        if in_d:
+            layer += f",fade=t=in:st={in_at}:d={in_d}:alpha=1"
+        if out_d:
+            layer += f",fade=t=out:st={out_at}:d={out_d}:alpha=1"
+        enable = []
+        if not in_d:
+            enable.append(f"gte(t,{in_at})")
+        if not out_d:
+            enable.append(f"lt(t,{out_at})")
+        over = "overlay=shortest=1" + (f":enable='{'*'.join(enable)}'" if enable else "")
+        graph += f";{layer}[t{n}];[{prev}][t{n}]{over}[v{n + 1}]"
+        prev = f"v{n + 1}"
+    graph += f";[{prev}]null"
     if subject:
         sx, sy, sw, sh = subject
         graph += f",drawbox=x={sx}:y={sy}:w={sw}:h={sh}:color=0x806040@1:t=fill"
@@ -129,6 +145,56 @@ class DecodedHold(unittest.TestCase):
         titles[0]["readable_share"] = 0.6
         self.assertEqual(th.verdict(th.measure_titles(p, titles)[0]), "pass")
 
+    def test_a_cold_open_title_is_measured_from_frame_0_like_the_same_title_later(self):
+        # cut in, readable 2.04 s, then a 0.3 s fade; 2 words need 1.6 s. At t=0 and at t=1 it must pass alike.
+        for at in (0.0, 1.0):
+            with self.subTest(at=at):
+                p = make_title(self.tmp / f"cold{at}.mp4", fade_in=(at, 0), out_at=at + 2.04, out_d=0.3)
+                r = th.measure(p, BOX, at, at + 2.34, 2)
+                self.assertEqual(r["status"], "pass", r)
+                self.assertAlmostEqual(r["hold_s"], 2.04, delta=2 / FPS)
+                self.assertAlmostEqual(r["entrance_complete_s"], at, delta=1 / FPS)
+                self.assertEqual(r["entrance"], "start-of-export" if at == 0 else "measured")
+
+    def test_two_adjacent_titles_in_one_box_are_each_measured_on_their_own_interval(self):
+        # A: fades in 0.5-0.8 s, cut out at 2.6 s (1.8 s readable, 2 words need 1.6 s). B: a 0.1 s flash at 2.8 s.
+        # Widened by 0.5 s, B's window would start inside A's hold and lock onto it.
+        p = make_titles(self.tmp / "adjacent.mp4", [((0.5, 0.3), 2.6, 0), ((2.8, 0), 2.9, 0)], dur=4.0)
+        titles = [dict(id="a", box=list(BOX), t0=0.5, t1=2.6, words=2),
+                  dict(id="b", box=list(BOX), t0=2.8, t1=2.9, text="Flash")]
+        a, b = th.measure_titles(p, titles)
+        self.assertEqual(a["status"], "pass", a)
+        self.assertAlmostEqual(a["hold_s"], 1.8, delta=2 / FPS)
+        self.assertEqual(b["status"], "fail", b)
+        self.assertEqual(b["words"], 1, "the word count comes from the text")
+        self.assertAlmostEqual(b["entrance_complete_s"], 2.8, delta=1 / FPS)
+        self.assertAlmostEqual(b["hold_s"], 0.1, delta=1 / FPS)
+        self.assertEqual(th.neighbours(titles[1], titles), (2.6, None))
+        self.assertEqual(b["window_s"][0], 2.6, "B's window starts where A's plan time ends, not 0.5 s before B")
+        self.assertEqual(a["window_s"][1], 2.8, "A's window ends where B starts")
+
+    def test_a_title_without_words_or_text_is_unmeasured_not_passed(self):
+        p = make_title(self.tmp / "fade.mp4")
+        r = th.measure_titles(p, [dict(id="t", box=list(BOX), t0=1.0, t1=4.5)])[0]
+        self.assertEqual(r["status"], "unmeasured", r)
+        self.assertIn("no word count", r["why"])
+        self.assertEqual(th.word_count({"text": "Four synthetic test words"}), 4)
+        self.assertEqual(th.word_count({"words": 3, "text": "ignored"}), 3)
+        self.assertIsNone(th.word_count({"text": "  "}))
+
+    def test_a_title_never_fully_readable_says_so(self):
+        # the reference frame is always readable against itself, so force the empty case: no frame can reach the bar
+        p = make_title(self.tmp / "fade.mp4")
+        saved = th.FULL_SHARE
+        th.FULL_SHARE = 1.01
+        try:
+            r = th.measure(p, BOX, 1.0, 4.5, 4)
+        finally:
+            th.FULL_SHARE = saved
+        self.assertEqual(r["status"], "unmeasured", r)
+        self.assertIn("never fully readable", r["why"])
+        self.assertNotIn("max()", r["why"])
+
     def test_cli_exit_codes_and_json(self):
         p = make_title(self.tmp / "fade.mp4")
         args = [sys.executable, str(SCRIPT), str(p), "--box", ",".join(map(str, BOX)), "--window", "1-4.5", "--json"]
@@ -203,6 +269,14 @@ class StoryQaExport(unittest.TestCase):
         found, held = sr.export_titles(p, p["video"][1:], self.good)
         self.assertEqual(held[0]["status"], "pass", held)
         self.assertEqual(found, [])
+
+    def test_the_word_count_comes_from_the_text_and_without_either_the_title_blocks(self):
+        p = plan([picture("a", 0, 6), title("t", 1.0, 4.5, anchor="a", words=None, text="Four synthetic test words")])
+        found, held = sr.export_titles(p, p["video"][1:], self.good)
+        self.assertEqual((held[0]["status"], held[0]["words"], found), ("pass", 4, []))
+        p = plan([picture("a", 0, 6), title("t", 1.0, 4.5, anchor="a", words=None)])
+        found, _ = sr.export_titles(p, p["video"][1:], self.good)
+        self.assertEqual([(f["code"], f["severity"]) for f in found], [("title-hold-unmeasured", "fail")])
 
     def test_a_title_behind_a_subject_needs_more_in_front_of_it_in_vertical(self):
         p = plan([picture("a", 0, 6), title("t", 1.0, 4.5, anchor="a", behind_subject=True, readable_share=0.45)])
