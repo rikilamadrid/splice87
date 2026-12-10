@@ -10,6 +10,7 @@ All notable changes to SPLICE87 (formerly Film Editor), by Lamadrid Labs. The fo
 
 ### Added
 
+- `tools/worktrees.py`, a maintainer tool for the engineering worktree lifecycle: `list` shows every worktree with its state (ACTIVE, RETIREABLE, KEEP, MISSING) and exits 3 over budget or for any worktree in a temporary directory; `allocate` creates worktrees only under the managed root with an owner record; `retire` (dry run by default) removes only clean, preserved, idle worktrees with plain `git worktree remove` and writes a receipt; `prune` forgets only registrations whose directory is gone. CONTRIBUTING gains the matching closeout and location rules.
 - An opt-in Blender 5.2 Grease Pencil pilot with a self-contained native fixture, one CPU thread, independent frame and alpha verification, bounded resume and a canonical plate handoff.
 
 ## 1.28.0

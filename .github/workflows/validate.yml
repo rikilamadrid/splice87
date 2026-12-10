@@ -156,6 +156,8 @@ jobs:
         run: python3 splice87/tests/test_source_conform.py
       - name: Release gate logic
         run: python3 splice87/tests/test_release_gate.py
+      - name: Worktree lifecycle tool (throwaway repositories)
+        run: python3 splice87/tests/test_worktrees.py
       - name: Whole suite in one process (test isolation)
         run: python3 -m unittest discover -s splice87/tests
       - name: Shell syntax

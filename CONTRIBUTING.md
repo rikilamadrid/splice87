@@ -35,6 +35,7 @@ python3 tests/test_photos.py     # Apple Photos import with a mocked osxphotos
 python3 tests/test_media_intelligence.py  # catalogue, fake PhotoKit fetch, triage, transcription, sheets
 python3 tests/test_photo_ingest.py   # photo ingest, EXIF, contact sheets (needs ffmpeg)
 python3 tests/test_motion_render.py  # geo layer and title regression (macOS with swift; skips elsewhere)
+python3 tests/test_worktrees.py      # worktree lifecycle tool on throwaway repositories
 ```
 
 CI also runs the official [`skills-ref`](https://github.com/agentskills/agentskills/tree/main/skills-ref) validator. To run it locally, install it into a virtual environment from that repository and run `skills-ref validate <path to a folder named splice87>`.
@@ -48,6 +49,8 @@ Changes that touch Premiere behaviour should be exercised in a **disposable sand
 - **No accumulation of open PRs.** Open a PR only for work that will be reviewed and merged in the same sitting; if five are open, stop and consolidate before opening a sixth. A freeze on new PRs is declared in the coordination log.
 - **Delivered means installed.** A feature is delivered only after implementation, independent review (by a reviewer that did not write it), merge, release and installation. A PR is not delivery.
 - **Capability labels stay honest.** Passing CI does not make a capability `verified`: that label needs native evidence (see `docs/adobe-validation.md`). Offline-tested work is `experimental`.
+- **Worktrees live under the managed root.** Create engineering worktrees with `python3 tools/worktrees.py allocate NAME` (under `<repo-parent>/<repo-name>-worktrees/`, or `$SPLICE87_WORKTREE_ROOT`), never in `/tmp`, `/private/tmp` or `$TMPDIR`. Pathfinder ticket worktrees keep their own claims and are left to Pathfinder. Git's worktree metadata is the only registry.
+- **A task closes with its worktree.** An engineering task is closed only when its worktree is retired with `python3 tools/worktrees.py retire PATH --apply` (dry run first; it removes only clean worktrees whose commits are on a remote branch, patch-equivalent in `origin/main`, or in a verified `--bundle`, and never deletes branches) or explicitly handed over to a named owner in the hand-off note. `python3 tools/worktrees.py list` exits 3 when worktrees exceed `$SPLICE87_WORKTREE_BUDGET` (default 20) or any sits in a temporary directory; a hand-off is not complete while it does. `prune` forgets registrations whose directory is already gone.
 - **One system per concern.** Before adding a mechanism, search for the existing one (for example storage: `docs/storage.md`) and extend it.
 
 ## Pull requests
