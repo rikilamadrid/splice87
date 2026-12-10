@@ -6,8 +6,11 @@
                                     --out preview.mp4 [--alpha preview.mov] [--scale 0.5]
   python -m episode_rituals timings --template opening [--params p.json] [--cues c.json]
 
-`check` and `timings` need only the standard library for parameter validation and cue arithmetic when the
-template does not load fonts; `preview` needs skia-python, numpy and ffmpeg. Previews use neutral placeholder
+`check` needs only the standard library: it validates the template id, the parameters a production must supply
+(required keys, types, ranges) and the cue sheet, prints {"ok": true} or {"ok": false, "errors": [...]} and exits
+non-zero on errors. `timings` and `preview` validate the values present first (previews fill neutral
+placeholders) and need skia-python and numpy; `preview` also needs ffmpeg, and its master is written under a
+temporary name and renamed only once verified. Previews use neutral placeholder
 art and colours — productions pass their own palettes, texts, shapes and art callbacks from private scripts.
 """
 from __future__ import annotations
@@ -21,8 +24,20 @@ NEUTRAL = {"left": "#8FA3C7", "right": "#E3A57E", "gold": "#F4C95D", "spark": "#
            "highlight": "#FFFFFF", "bg": "#F4F1EA", "ink": "#25232A", "paper": "#F2EEE6"}
 
 
-def _load(path):
-    return json.loads(Path(path).read_text(encoding="utf-8")) if path else {}
+def _load(path, what):
+    if not path:
+        return {}
+    try:
+        return json.loads(Path(path).read_text(encoding="utf-8"))
+    except OSError as e:
+        raise SystemExit(f"{what}: cannot read {path}: {e.strerror or e}")
+    except json.JSONDecodeError as e:
+        raise SystemExit(f"{what}: {path} is not valid JSON ({e.msg}, line {e.lineno})")
+
+
+def _fail(errors, template):
+    print(json.dumps({"ok": False, "template": template, "errors": errors}, ensure_ascii=False, indent=2))
+    return 2
 
 
 def build(name, params, cues, fonts):
@@ -107,7 +122,7 @@ def build(name, params, cues, fonts):
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="episode_rituals")
     ap.add_argument("cmd", choices=["check", "preview", "timings"])
-    ap.add_argument("--template", required=True, choices=["opening", "overlap_resolution", "board_to_world", "archive", "findings", "credits"])
+    ap.add_argument("--template", required=True)
     ap.add_argument("--params")
     ap.add_argument("--cues")
     ap.add_argument("--sans")
@@ -117,17 +132,24 @@ def main(argv=None):
     ap.add_argument("--alpha")
     ap.add_argument("--scale", type=float, default=1.0)
     a = ap.parse_args(argv)
-    params, cues = _load(a.params), (_load(a.cues) or None)
+    from .validate import validate
+    params, cues = _load(a.params, "--params"), (_load(a.cues, "--cues") or None)
+    errors = validate(a.template, params, cues, require_content=a.cmd == "check")
+    if errors:
+        return _fail(errors, a.template)
+    if a.cmd == "check":
+        print(json.dumps({"ok": True, "template": a.template}))
+        return 0
     fonts = {"sans": a.sans, "serif": a.serif}
     if a.serif_italic:
         fonts["serif_italic"] = a.serif_italic
-    if a.cmd == "check":
-        from . import core as C
-        C.load_cues(cues or {}, {})
-        print(json.dumps({"ok": True, "template": a.template}))
-        return 0
     if not (a.sans and a.serif):
         raise SystemExit("--sans and --serif font files are required")
+    missing = [f"{k}: {v}" for k, v in fonts.items() if not Path(v).is_file()]
+    if missing:
+        return _fail([f"font file not found ({m})" for m in missing], a.template)
+    if a.cmd == "preview" and not a.out:
+        raise SystemExit("--out is required for preview")
     tpl = build(a.template, params, cues, fonts)
     if a.cmd == "timings":
         print(json.dumps(tpl.hit_times() if hasattr(tpl, "hit_times") else getattr(tpl, "cues", {}), indent=2))

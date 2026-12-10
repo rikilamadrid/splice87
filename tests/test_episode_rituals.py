@@ -18,6 +18,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from episode_rituals import core as C  # noqa: E402
 
 HAVE_RASTER = all(importlib.util.find_spec(m) for m in ("skia", "numpy")) and shutil.which("ffmpeg")
+HAVE_FFMPEG = bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
 
 
 def _private_denylist_path():
@@ -156,6 +157,134 @@ class Core(unittest.TestCase):
         self.assertEqual(len(hits), 0, f"{len(hits)} private term(s) from the local denylist in the package")
 
 
+class Check(unittest.TestCase):
+    """`check` validates template, parameters and cues with the standard library alone."""
+
+    VALID = {
+        "opening": {"palette": {"left": "#8FA3C7", "right": "#E3A57E", "gold": "#F4C95D", "spark": "#2C2A35"},
+                    "title": {"kicker": "THE SERIES", "name": "TITLE", "tagline": None},
+                    "variant": {"entry": "rise", "look": "ink", "layout": "below"}, "fps": 24, "size": [1280, 720]},
+        "overlap_resolution": {"palette": {"left": "#8FA3C7", "right": "#E3A57E", "gold": "#F4C95D",
+                                           "spark": "#2C2A35"}, "stations": [{"year": "1900", "text": "a clue"}]},
+        "board_to_world": {"strokes": [{"d": "M0 0 L10 10", "width": 4, "paint": "#2C2A35"}], "focal": [0.4, 0.6]},
+        "archive": {"texts": {"title": "Episode title"}, "cues": {"plate": 4.9, "motif": [5.0, 7.4]}},
+        "findings": {"discoveries": [{"title": "A first finding"}], "cues": {"d1": 2.0, "l1": 9.0}},
+        "credits": {"cards": [{"kind": "note", "lines": ["x"], "bars": 2}], "bar": 2.0},
+    }
+
+    def _cli(self, *argv, params=None, cues=None):
+        import contextlib
+        import io
+        from episode_rituals import __main__ as M
+        tmp = Path(tempfile.mkdtemp(prefix="rituals-check-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        args = list(argv)
+        if params is not None:
+            (tmp / "p.json").write_text(json.dumps(params))
+            args += ["--params", str(tmp / "p.json")]
+        if cues is not None:
+            (tmp / "c.json").write_text(json.dumps(cues))
+            args += ["--cues", str(tmp / "c.json")]
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = M.main(args)
+        return rc, json.loads(buf.getvalue())
+
+    def test_valid_parameters_pass_for_every_template(self):
+        from episode_rituals.validate import TEMPLATES, validate
+        self.assertEqual(sorted(self.VALID), sorted(TEMPLATES))
+        for name, params in self.VALID.items():
+            self.assertEqual(validate(name, params), [], name)
+            rc, out = self._cli("check", "--template", name, params=params)
+            self.assertEqual((rc, out["ok"]), (0, True), out)
+
+    def test_cli_rejects_unknown_template_missing_keys_and_bad_values(self):
+        rc, out = self._cli("check", "--template", "nope", params={})
+        self.assertEqual(rc, 2)
+        self.assertIn("unknown template", out["errors"][0])
+        rc, out = self._cli("check", "--template", "opening", params={})
+        self.assertEqual(rc, 2)
+        self.assertIn("palette: required for opening", out["errors"])
+        self.assertIn("title: required for opening", out["errors"])
+        bad = dict(self.VALID["opening"], fps=0, size=[1280, "720"], palette={"left": "#zz0000"},
+                   variant={"entry": "fly"}, title_notes=[4.0, 3.0, 5.0, 6.0])
+        rc, out = self._cli("check", "--template", "opening", params=bad)
+        text = "\n".join(out["errors"])
+        for needle in ("fps: 0 is below", "size: expected [width, height]", "palette: missing",
+                       "palette.left: not a hex colour", "variant.entry: 'fly'", "title_notes: times must ascend"):
+            self.assertIn(needle, text)
+        rc, out = self._cli("check", "--template", "opening", params=self.VALID["opening"],
+                            cues={"cues": [{"id": "spark", "t": -1}, {"id": "title", "t": 4, "fin_t": 3},
+                                           {"t": 2}]})
+        text = "\n".join(out["errors"])
+        self.assertEqual(rc, 2)
+        for needle in ("cue sheet.cues[0].t: -1 is below", "fin_t 3 is before t 4", "cues[2]: missing id"):
+            self.assertIn(needle, text)
+
+    def test_template_specific_ranges(self):
+        from episode_rituals.validate import validate
+        self.assertTrue(any("1–4" in e for e in validate("overlap_resolution", dict(
+            self.VALID["overlap_resolution"], stations=[{"text": "x"}] * 5))))
+        self.assertTrue(any("strokes[0].d" in e for e in validate("board_to_world", {"strokes": [{"d": "10 10"}]})))
+        self.assertTrue(any("cards[0].kind" in e for e in validate("credits", {"cards": [{"kind": "crawl"}]})))
+        self.assertTrue(any("cues.l1" in e for e in validate("findings", dict(self.VALID["findings"],
+                                                                               cues={"l1": "soon"}))))
+        self.assertEqual(validate("opening", "not an object"), ["params: expected a JSON object, got str"])
+        # previews fill placeholders: without require_content only present values are checked
+        self.assertEqual(validate("opening", {}, require_content=False), [])
+
+
+@unittest.skipUnless(HAVE_FFMPEG, "needs ffmpeg and ffprobe")
+class Verify(unittest.TestCase):
+    """verify() compares what decodes with what was rendered, on synthetic ffmpeg-generated files."""
+
+    @classmethod
+    def setUpClass(cls):
+        import subprocess
+        cls.tmp = Path(tempfile.mkdtemp(prefix="rituals-verify-"))
+        cls.mp4, cls.mov = cls.tmp / "opaque.mp4", cls.tmp / "alpha.mov"
+        ff = ["ffmpeg", "-y", "-v", "error", "-f", "lavfi"]
+        subprocess.run(ff + ["-i", "testsrc=size=64x48:rate=24", "-frames:v", "12", "-c:v", "libx264",
+                             "-pix_fmt", "yuv420p", str(cls.mp4)], check=True)
+        subprocess.run(ff + ["-i", "color=c=red@0.5:size=64x48:rate=24,format=rgba", "-frames:v", "12",
+                             "-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le",
+                             "-alpha_bits", "16", str(cls.mov)], check=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def test_matching_expectations_pass(self):
+        from episode_rituals import encode as E
+        v = E.verify(self.mp4, {"frames": 12, "width": 64, "height": 48, "fps": 24, "codec": "h264", "alpha": False})
+        self.assertTrue(v["ok"], v)
+        self.assertEqual(v["frames"], 12)
+        va = E.verify(self.mov, {"frames": 12, "width": 64, "height": 48, "fps": 24, "codec": "prores",
+                                 "alpha": True})
+        self.assertTrue(va["ok"], va)
+        self.assertTrue(E.has_alpha(va["pix_fmt"]))
+
+    def test_differences_fail_with_reasons(self):
+        from episode_rituals import encode as E
+        v = E.verify(self.mp4, {"frames": 13, "width": 32, "height": 48, "fps": 25})
+        self.assertFalse(v["ok"])
+        text = " ".join(v["mismatches"])
+        for needle in ("frames: expected 13", "width: expected 32", "fps: expected 25"):
+            self.assertIn(needle, text)
+        self.assertNotIn("height", text)
+        no_alpha = E.verify(self.mp4, {"alpha": True})
+        self.assertFalse(no_alpha["ok"])
+        self.assertIn("alpha", no_alpha["mismatches"][0])
+
+    def test_missing_and_truncated_files_fail(self):
+        from episode_rituals import encode as E
+        self.assertFalse(E.verify(self.tmp / "absent.mov", {"alpha": True})["ok"])
+        cut = self.tmp / "cut.mov"
+        data = self.mov.read_bytes()
+        cut.write_bytes(data[: len(data) // 3])
+        self.assertFalse(E.verify(cut, {"frames": 12, "alpha": True})["ok"])
+
+
 @unittest.skipUnless(HAVE_RASTER and _font_pair(), "needs skia-python, numpy, ffmpeg and two TrueType fonts")
 class Render(unittest.TestCase):
     def setUp(self):
@@ -174,7 +303,10 @@ class Render(unittest.TestCase):
         tpl.duration = min(tpl.duration, 2.0) if name != "opening" else tpl.duration
         out = self.tmp / f"{name}.mp4"
         mov = self.tmp / f"{name}.mov" if alpha else None
-        RN.render(tpl, out, out_alpha=mov, scale=0.25, progress=False)
+        info = RN.render(tpl, out, out_alpha=mov, scale=0.25, progress=False)
+        self.assertTrue(all(c["ok"] for c in info["verify"]), info["verify"])
+        self.assertEqual(info["verify"][0]["frames"], info["frames"])
+        self.assertEqual(sorted(x.name for x in self.tmp.iterdir() if ".partial" in x.name), [])
         v = E.verify(out)
         self.assertTrue(v["ok"], v)
         self.assertEqual(v["codec"], "h264")
@@ -184,6 +316,35 @@ class Render(unittest.TestCase):
             self.assertTrue(va["ok"], va)
             self.assertTrue(va["pix_fmt"].startswith("yuva"), va)
         return tpl
+
+    def test_failed_render_leaves_no_master_under_its_final_name(self):
+        from episode_rituals import __main__ as M
+        from episode_rituals import render as RN
+        tpl = M.build("board_to_world", {}, None, self.fonts)
+        tpl.duration = 1.0
+        draw, calls = tpl.draw, []
+
+        def failing(canvas, t):
+            calls.append(t)
+            if len(calls) > 5:
+                raise RuntimeError("boom")
+            return draw(canvas, t)
+        tpl.draw = failing
+        out, mov = self.tmp / "fail.mp4", self.tmp / "fail.mov"
+        with self.assertRaises(RuntimeError):
+            RN.render(tpl, out, out_alpha=mov, scale=0.25, progress=False)
+        self.assertEqual(list(self.tmp.iterdir()), [])
+        # an unverified render (here: a wrong frame expectation) is not renamed into place either
+        tpl.draw = draw
+        real = RN.E.verify
+        RN.E.verify = lambda path, expect=None: dict(real(path, expect), ok=False, mismatches=["forced"])
+        try:
+            with self.assertRaises(RuntimeError) as e:
+                RN.render(tpl, out, scale=0.25, progress=False)
+        finally:
+            RN.E.verify = real
+        self.assertIn("forced", str(e.exception))
+        self.assertEqual(list(self.tmp.iterdir()), [])
 
     def test_opening_with_alpha_and_hit_times_follow_the_cue_sheet(self):
         cues = {"cues": [{"id": "spark", "t": 3.2}, {"id": "title", "t": 3.8, "fin_t": 5.0}]}

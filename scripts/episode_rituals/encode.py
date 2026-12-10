@@ -63,16 +63,69 @@ def probe(path):
     return json.loads(out.stdout)
 
 
-def verify(path):
-    """ffprobe summary plus a full decode; returns a dict with ok, errors and stream facts."""
-    info = probe(path)
+ALPHA_PIX_PREFIXES = ("yuva", "rgba", "bgra", "argb", "abgr", "gbrap", "ya")
+
+
+def has_alpha(pix_fmt):
+    return bool(pix_fmt) and pix_fmt.startswith(ALPHA_PIX_PREFIXES)
+
+
+def _rate(r):
+    try:
+        n, d = (str(r).split("/") + ["1"])[:2]
+        return float(n) / float(d)
+    except (ValueError, ZeroDivisionError):
+        return None
+
+
+def _decoded_frames(path):
+    """Frames actually decoded (ffprobe -count_frames decodes the whole stream)."""
+    out = subprocess.run(["ffprobe", "-v", "error", "-count_frames", "-select_streams", "v:0", "-show_entries",
+                          "stream=nb_read_frames", "-of", "json", str(path)], capture_output=True, text=True)
+    try:
+        return int(json.loads(out.stdout)["streams"][0]["nb_read_frames"])
+    except (ValueError, KeyError, IndexError, TypeError):
+        return None
+
+
+def verify(path, expect=None):
+    """ffprobe facts plus a full decode; returns a dict with ok, errors and stream facts.
+
+    `expect` (optional) is compared with what was decoded: `frames`, `width`, `height`, `fps`, `alpha` (True: the
+    pixel format must carry an alpha channel), `codec`. Any difference is listed in `mismatches` and makes ok False.
+    """
+    expect = expect or {}
+    path = Path(path)
+    if not path.is_file() or path.stat().st_size == 0:
+        return {"path": str(path), "ok": False, "decode_errors": "file missing or empty", "mismatches": ["missing"]}
+    try:
+        info = probe(path)
+    except subprocess.CalledProcessError as e:
+        return {"path": str(path), "ok": False, "decode_errors": (e.stderr or "ffprobe failed").strip()[:500],
+                "mismatches": ["unreadable"]}
     dec = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-f", "null", "-"], capture_output=True,
                          text=True)
     v = next((s for s in info.get("streams", []) if s.get("codec_type") == "video"), {})
-    return {"path": str(path), "ok": dec.returncode == 0 and not dec.stderr.strip(),
-            "decode_errors": dec.stderr.strip()[:500], "codec": v.get("codec_name"), "pix_fmt": v.get("pix_fmt"),
-            "size": f"{v.get('width')}x{v.get('height')}", "fps": v.get("r_frame_rate"),
-            "frames": v.get("nb_frames"), "duration": float(info.get("format", {}).get("duration", 0) or 0),
+    frames = _decoded_frames(path) if v else None
+    fps = _rate(v.get("r_frame_rate"))
+    facts = {"codec": v.get("codec_name"), "pix_fmt": v.get("pix_fmt"), "width": v.get("width"),
+             "height": v.get("height"), "fps": fps, "frames": frames}
+    mismatches = []
+    if not v:
+        mismatches.append("no video stream")
+    for k in ("frames", "width", "height", "codec"):
+        if k in expect and expect[k] is not None and facts[k] != expect[k]:
+            mismatches.append(f"{k}: expected {expect[k]}, decoded {facts[k]}")
+    if expect.get("fps") is not None and (fps is None or abs(fps - float(expect["fps"])) > 1e-3):
+        mismatches.append(f"fps: expected {expect['fps']}, decoded {fps}")
+    if "alpha" in expect and expect["alpha"] is not None and has_alpha(facts["pix_fmt"]) != bool(expect["alpha"]):
+        mismatches.append(f"alpha: expected {'an' if expect['alpha'] else 'no'} alpha channel, "
+                          f"pix_fmt {facts['pix_fmt']}")
+    decoded = dec.returncode == 0 and not dec.stderr.strip()
+    return {"path": str(path), "ok": decoded and not mismatches, "decode_errors": dec.stderr.strip()[:500],
+            "mismatches": mismatches, "codec": facts["codec"], "pix_fmt": facts["pix_fmt"],
+            "size": f"{v.get('width')}x{v.get('height')}", "fps": v.get("r_frame_rate"), "frames": frames,
+            "duration": float(info.get("format", {}).get("duration", 0) or 0),
             "audio": any(s.get("codec_type") == "audio" for s in info.get("streams", []))}
 
 
