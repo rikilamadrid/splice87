@@ -13,10 +13,15 @@ account. It never switches accounts or credentials and never kills a process.
   session.py task      start|update|done|list|reclaim --project ROOT [--id SLUG] [--files F ...] [--note TEXT]
                        A phase adds --criteria FILE ... . Record worker runs with dispatch and complete-worker.
   session.py link      --project ROOT [--check]
-  session.py recover   --project ROOT [--premiere] [--claim [--acknowledge-inflight]] [--json]
+  session.py recover   --project ROOT [--premiere] [--claim [--acknowledge-inflight]] [--idle-hours H] [--json]
+  session.py recover   --app after-effects|photoshop|blender [--project ROOT] [--claim [--acknowledge-inflight]]
                        why a lease cannot be claimed and whether it is safely recoverable: process state (zombie,
                        reused pid, absent), start time, heartbeat age and unconfirmed native operations. Never stops
-                       or signals any process, and never needs a parent daemon terminated.
+                       or signals any process, and never needs a parent daemon terminated. A live holder whose last
+                       heartbeat is older than --idle-hours (default SPLICE87_IDLE_LEASE_HOURS or 4) is reported as an
+                       IDLE HOLDER with the command to run once the director confirms that session has stopped; an
+                       idle holder is never taken over. --app clears an application lease only when its holder is
+                       provably gone; an operation it left running or uncertain needs --acknowledge-inflight.
   session.py checkpoint save|show|recover [--id SLUG | --project ROOT]  private harness continuity
   session.py connector [--node PATH --server PATH] [--check]   where this machine's premiere-connector lives
   session.py preflight --project ROOT [--wait S] [--timeout S]  live get_status probe and denied-tool refusal check
@@ -57,11 +62,13 @@ enforces the Premiere lease against a session that ignores it.
 import argparse
 import contextlib
 import datetime as dt
+import fcntl
 import hashlib
 import io
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -82,6 +89,9 @@ PORT = int(os.environ.get("FILM_EDITOR_CONNECTOR_PORT", "8095"))   # prmcp's pan
 HARNESS_NAMES = {"claude": "claude-code", "codex": "codex"}
 STABLE_ENV = {**os.environ, "LC_ALL": "C", "TZ": "UTC"}  # ps prints start times by locale and time zone
 SERVER = "premiere-connector"
+IDLE_LEASE_HOURS = 4.0                     # a live holder silent this long is reported idle (never taken over)
+OPERATION_APPS = ("after-effects", "photoshop")    # per-operation leases written by adobe_common.application_operation
+RECOVERABLE_APPS = ("after-effects", "photoshop", "blender")   # media-encoder: persistent by design, never reclaimed here
 
 
 def sh(*cmd):
@@ -392,10 +402,10 @@ def describe(holder):
 
 
 def application_lease_path(app):
-    """Adobe app lease path. Premiere retains its established machine-wide path."""
+    """Application lease path (Adobe apps and Blender). Premiere retains its established machine-wide path."""
     if app == "premiere":
         return PREMIERE_LEASE
-    if app not in {"after-effects", "photoshop", "media-encoder"}:
+    if app not in {"after-effects", "photoshop", "media-encoder", "blender"}:
         raise ValueError("unsupported application")
     return DATA / "leases" / (app + ".json")
 
@@ -877,9 +887,25 @@ def cmd_status(a):
             continue
         if state == "held":
             blockers.append(f"{name} is held by a live session ({who}); work read-only or have the director close it")
+            idle = diagnose(name, path, env, project, idle_after(getattr(a, "idle_hours", None))).get("idle")
+            if idle:
+                print(f"IDLE HOLDER : {idle['holder']} started {idle['pid_started']}, {idle['process']}, "
+                      f"last heartbeat {idle['heartbeat_age_s']} s ago")
+                notes.append(f"{name}: {idle['advice']}: {idle['command']}")
         if state == "stale":
             notes.append(f"{name} was left by a session that is gone without a handoff (unclean stop, e.g. a usage limit). "
                          "`claim` takes it over and logs that; check that environment for scheduled continuations first")
+
+    for app in RECOVERABLE_APPS + ("media-encoder",):   # application leases: reported, never a blocker for this project's work
+        if not application_lease_path(app).exists():
+            continue
+        row = diagnose_app(app, env, None, idle_after(getattr(a, "idle_hours", None)))
+        print(f"{row['lease']:<12}: {row['verdict']}" + (f" — {row['holder']}" if row.get("holder") else ""))
+        if row.get("idle"):
+            notes.append(f"{row['lease']}: {row['idle']['advice']}: {row['idle']['command']}")
+        elif row["verdict"] == "recoverable" and app in RECOVERABLE_APPS:
+            notes.append(f"{row['lease']} was left by a session that is gone ({row['why']}): "
+                         f"{recover_command(row['lease'], None, app)}")
 
     port = port_owner(env)
     print(f"port {PORT}   : {port['state']}" + (f" — pid {port['pid']}, {port['harness']}" if port["state"] in ("mine", "other") else ""))
@@ -1051,8 +1077,11 @@ def claim_aftermath(project, env, gates):
 
 def lease_flight_project(path, lease, project):
     """The project whose journals show what a lease holder left in flight: the machine-wide Premiere lease belongs
-    to the project recorded in it, which may not be the one this command runs from."""
-    return (lease or {}).get("project") or project if path == PREMIERE_LEASE else project
+    to the project recorded in it, which may not be the one this command runs from. Other application leases have no
+    native build journal (an Adobe operation lease carries its own state): None."""
+    if path == PREMIERE_LEASE:
+        return (lease or {}).get("project") or project
+    return None if Path(path).parent == DATA / "leases" else project
 
 
 def retirement_record(lease):
@@ -1099,7 +1128,8 @@ def claim_one(path, env, project, note, acknowledge_inflight=False, *, already_l
             return None
         flight = []
         if state == "stale":
-            flight = inflight_operations(lease_flight_project(path, lease, project))
+            fp = lease_flight_project(path, lease, project)
+            flight = inflight_operations(fp) if fp else []
             if flight and not acknowledge_inflight:
                 print(f"HELD BACK: {path.name} is stale and its holder left {len(flight)} native operation(s) started and "
                       "never confirmed; it may have left Premiere mid-operation. Nothing was taken. Claim again with "
@@ -1445,8 +1475,35 @@ def heartbeat_age(lease):
         return None
 
 
-def diagnose(name, path, env, project):
-    """One lease's recovery verdict, from process state, identity, start time, heartbeat and in-flight operations."""
+def idle_after(hours=None):
+    """Seconds without a heartbeat after which a live holder is reported idle: --idle-hours, else
+    SPLICE87_IDLE_LEASE_HOURS, else IDLE_LEASE_HOURS. Reporting only: an idle holder is never taken over."""
+    if hours is None:
+        try:
+            hours = float(os.environ.get("SPLICE87_IDLE_LEASE_HOURS", IDLE_LEASE_HOURS))
+        except ValueError:
+            hours = IDLE_LEASE_HOURS
+    return max(0, int(float(hours) * 3600))
+
+
+def recover_command(name, project=None, app=None):
+    """The exact command a director runs to recover a lease once they have confirmed its holder stopped."""
+    if app and app not in RECOVERABLE_APPS:
+        return f"none here: the {app} lease is persistent by design; its operator reconciles it (adobe_ame.py)"
+    cmd = ["python3", str(SKILL / "scripts" / "session.py"), "recover"]
+    if project:
+        cmd += ["--project", str(project)]
+    if app:
+        cmd += ["--app", app]
+    elif name == "premiere lease":
+        cmd.append("--premiere")
+    return shlex.join(cmd + ["--claim"])
+
+
+def diagnose(name, path, env, project, idle_after_s=None, app=None):
+    """One lease's recovery verdict, from process state, identity, start time, heartbeat and in-flight operations.
+    A live holder silent for idle_after_s (default idle_after()) also gets `idle`: who it is, how long since its last
+    heartbeat and the command to run once the director confirms that session has stopped. The verdict is unchanged."""
     state, lease = lease_state(path, env)
     if not lease:
         return dict(lease=name, verdict="free", detail="no lease is held")
@@ -1456,9 +1513,24 @@ def diagnose(name, path, env, project):
     retired = retired_thread(lease.get("project"), h.get("thread_id"))
     if retired:
         st["why"] = "the production thread was retired after verified transfer"
+    pending = retired or st["state"] != "alive"
+    flight = [dict(o, project=str(Path(fp).resolve())) for o in inflight_operations(fp)] if pending and fp else []
+    if pending and app in OPERATION_APPS and lease.get("state") in ("running", "uncertain"):
+        flight.append(dict(journal=Path(path).name, key=f"{app} operation {lease['state']}", at=lease.get("claimed_at"),
+                           project=lease.get("project")))
     row = dict(lease=name, holder=describe(h), generation=lease.get("generation"),
                thread_id=h.get("thread_id"), process=st["state"], why=st["why"],
-               heartbeat_age_s=heartbeat_age(lease), inflight=[dict(o, project=str(Path(fp).resolve())) for o in inflight_operations(fp)] if retired or st["state"] != "alive" else [])
+               heartbeat_age_s=heartbeat_age(lease), inflight=flight)
+    age, limit = row["heartbeat_age_s"], idle_after() if idle_after_s is None else idle_after_s
+    same_station = not h.get("workstation") or h["workstation"] == env.get("workstation")
+    if state == "held" and same_station and st["state"] in ("alive", "unknown") and age is not None and age >= limit:
+        target = lease.get("project") if name == "premiere lease" else project
+        row["idle"] = dict(holder=describe(h), pid=h.get("pid"), pid_started=h.get("pid_started"),
+                           harness=h.get("harness"), process=st["state"], alive=True, heartbeat_age_s=age,
+                           threshold_s=limit, command=recover_command(name, target, app),
+                           advice=(f"the holder is still running but has not written for {age // 3600} h {age % 3600 // 60} min. "
+                                   "Nothing is taken from it. Ask the director whether that session is still working; "
+                                   f"once they have ended it (pid {h.get('pid')}), run the command"))
     if h.get("workstation") and h["workstation"] != env.get("workstation") and not retired:
         row.update(verdict="blocked", detail="the lease was recorded on a different workstation")
     elif state == "mine":
@@ -1469,6 +1541,105 @@ def diagnose(name, path, env, project):
     else:
         row.update(verdict="recoverable", detail=st["why"] + "; the lease is stale and can be taken over without stopping anything")
     return row
+
+
+def diagnose_app(app, env, project=None, idle_after_s=None):
+    """diagnose() for an application lease. Premiere keeps its project-paired rules; an unreadable lease is blocked."""
+    path = application_lease_path(app)
+    name = "premiere lease" if app == "premiere" else f"{app} lease"
+    try:
+        return diagnose(name, path, env, project, idle_after_s, None if app == "premiere" else app)
+    except ValueError as exc:
+        return dict(lease=name, verdict="blocked", detail=f"unreadable: {exc}; inspect {path.name} by hand", inflight=[])
+
+
+@contextlib.contextmanager
+def operation_lock(app):
+    """The non-blocking lock adobe_common.application_operation holds for the length of an Adobe operation."""
+    if app not in OPERATION_APPS:
+        yield
+        return
+    root = DATA / "leases"
+    refuse_real_state(root)
+    root.mkdir(parents=True, exist_ok=True)
+    with (root / (app + ".operation.lock")).open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise LockBusy(f"an {app} operation is running now") from None
+        yield
+
+
+def recover_app_lease(app, env, project=None, claim=False, acknowledge_inflight=False, note="", as_json=False):
+    """Diagnose an application lease and, with claim, clear it when its holder is provably gone. A live, unknown or
+    other-workstation holder is never touched; an operation the vanished holder left running or uncertain (Adobe may
+    still be executing it) is held back until acknowledged. Nothing is stopped or signalled."""
+    path = application_lease_path(app)
+    refuse_real_state(path)
+    row = diagnose_app(app, env, project)
+    if as_json:
+        print(json.dumps([row], indent=1))
+    else:
+        print(f"{row['lease']}: {row['verdict']}: {row['detail']}")
+        if row.get("heartbeat_age_s") is not None:
+            print(f"  last heartbeat {row['heartbeat_age_s']} s ago; holder {row.get('holder')}")
+        for o in row.get("inflight", []):
+            print(f"  in flight: {o['key']} ({o['journal']}, {o['at']})")
+        if row.get("idle"):
+            print(f"IDLE HOLDER: {row['idle']['advice']}: {row['idle']['command']}")
+    if row["verdict"] == "blocked":
+        return 2
+    if not claim or row["verdict"] != "recoverable":
+        return 4 if row["verdict"] == "recoverable" else 0
+    try:
+        with operation_lock(app), locked(path):
+            row = diagnose_app(app, env, project)          # decided again under both locks
+            if row["verdict"] != "recoverable":
+                print(f"BLOCKED: the {app} lease changed while it was inspected ({row['verdict']}); nothing was cleared.")
+                return 2
+            if row["inflight"] and not acknowledge_inflight:
+                print(f"HELD BACK: the vanished holder left its {app} operation {row['inflight'][-1]['key'].split()[-1]}; "
+                      "the application may still be executing it. Inspect the application, then recover again with "
+                      "--acknowledge-inflight. Nothing was cleared.")
+                return 2
+            lease = load_lease(path)
+            path.unlink()
+            event = {"event": "recover-app-lease", "at": now(), "lease": path.name, "from": lease.get("holder"),
+                     "by": owner_of(env), "reason": row["why"], "generation": lease.get("generation"),
+                     "state": lease.get("state"), "inflight": row["inflight"], "note": note}
+            with (DATA / "leases" / "recoveries.jsonl").open("a") as f:
+                f.write(json.dumps(event) + "\n")
+            if project:
+                log_event(project, event)
+    except LockBusy as exc:
+        print(f"BLOCKED: {exc}; its lease is in use. Nothing was cleared.")
+        return 2
+    print(f"recovered: the stale {path.name} was cleared (holder gone: {row['why']}). Nothing was stopped.")
+    return 0
+
+
+@contextlib.contextmanager
+def application_lease(app, env, project, note):
+    """Hold an application lease (claim_one: a live holder refuses, a provably gone one is taken over and logged) for
+    a with-block and give it up afterwards. Used by single-entry engines such as the Blender pilot.
+
+    The holder is the running process itself (pid and start time), with its harness recorded beside it: a second run
+    from the same harness is another process, so it is refused while the first lives, and only the process that took
+    the lease releases it. One that dies leaves a stale lease the next run (or `recover --app`) takes over."""
+    path = application_lease_path(app)
+    me = proc(os.getpid())
+    if not me:
+        raise LockBusy(f"this process cannot be identified (ps refused), so it cannot hold the {app} lease")
+    env = dict(env, pid=os.getpid(), pid_started=me[1], harness_pid=env.get("pid"),
+               harness_pid_started=env.get("pid_started"))
+    with contextlib.redirect_stdout(sys.stderr):
+        gen = claim_one(path, env, project, note)
+    if gen is None:
+        raise LockBusy(f"the {app} lease is held by another live session; `session.py recover --app {app}` explains it")
+    try:
+        yield gen
+    finally:
+        release_one(path, env, project)
 
 
 def file_identity(path):
@@ -1583,16 +1754,22 @@ def retire_codex_thread(a, env, project):
 def cmd_recover(a):
     """Diagnose the project (and Premiere) lease and, with --claim, take over a stale one safely."""
     env = environment(a.harness)
+    if getattr(a, "app", None):
+        return recover_app_lease(a.app, env, project_dir(a.project) if a.project else None, a.claim,
+                                 a.acknowledge_inflight, a.note, a.json)
+    if not a.project:
+        sys.exit("recover needs --project (or --app for an application lease)")
     project = project_dir(a.project)
+    idle_s = idle_after(getattr(a, "idle_hours", None))
     if getattr(a, "transfer_thread", None):
         try:
             retire_codex_thread(a, env, project)
         except (OSError, ValueError, TypeError, KeyError) as exc:
             print(f"BLOCKED: {exc}")
             return 2
-    rows = [diagnose("project lease", lease_path(project), env, project)]
+    rows = [diagnose("project lease", lease_path(project), env, project, idle_s)]
     if a.premiere:
-        rows.append(diagnose("premiere lease", PREMIERE_LEASE, env, project))
+        rows.append(diagnose("premiere lease", PREMIERE_LEASE, env, project, idle_s))
     if a.json:
         print(json.dumps(rows, indent=1))
     else:
@@ -1604,6 +1781,8 @@ def cmd_recover(a):
                 print(f"  last heartbeat {r['heartbeat_age_s']} s ago; holder {r.get('holder')}")
             for o in r.get("inflight", []):
                 print(f"  in flight: {o['key']} ({o['journal']}, {o['at']})")
+            if r.get("idle"):
+                print(f"IDLE HOLDER: {r['idle']['advice']}: {r['idle']['command']}")
     flight, seen = [], set()
     for r in rows:
         for o in r.get("inflight", []):
@@ -2416,8 +2595,13 @@ def main(argv=None):
     sub = p.add_subparsers(dest="cmd", required=True)
     for name in ("status", "claim", "check", "release", "handoff", "link", "recover"):
         s = sub.add_parser(name)
-        s.add_argument("--project", required=True, help="project root (holds a .prproj or CLAUDE.md)")
+        s.add_argument("--project", required=name != "recover", help="project root (holds a .prproj or CLAUDE.md)")
+        if name in ("status", "recover"):
+            s.add_argument("--idle-hours", type=float, help="report a live holder silent this long as idle "
+                           f"(default SPLICE87_IDLE_LEASE_HOURS or {IDLE_LEASE_HOURS:g}); it is never taken over")
         if name == "recover":
+            s.add_argument("--app", choices=RECOVERABLE_APPS,
+                           help="diagnose (and with --claim clear, if its holder is provably gone) an application lease")
             s.add_argument("--premiere", action="store_true", help="also diagnose the machine-wide Premiere lease")
             s.add_argument("--claim", action="store_true", help="take over a stale lease (nothing is stopped or killed)")
             s.add_argument("--acknowledge-inflight", action="store_true",

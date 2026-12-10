@@ -1,7 +1,11 @@
 """Constrained Adobe operation transport. Root operator only; no arbitrary script CLI.
 
-An operation lease survives timeouts/crashes. Never reclaim one by age or dead PID:
-Adobe may still be executing the request after its client exits.
+An operation lease survives timeouts/crashes. It is never reclaimed by age or automatically:
+Adobe may still be executing the request after its client exits. Its holder is the session's
+identity (session.environment: harness pid and start time), so `session.py recover --app APP`
+can tell a provably gone holder (absent, zombie, pid reused) from a live one; it clears the
+lease only then, under this operation lock, and only with --acknowledge-inflight once the
+director has inspected the application. A live holder's lease is never cleared.
 """
 import contextlib
 import fcntl
@@ -207,7 +211,9 @@ def application_operation(app, output_dir, reserve=512 * 1024**2, estimate=None)
         except BlockingIOError as e:
             raise AdobeError('Application busy; another operation holds its lock') from e
         if lease.exists():
-            raise AdobeError('Application lease already exists. Inspect application and coordinate recovery; never retry blindly: ' + str(lease))
+            raise AdobeError('Application lease already exists. Inspect application and coordinate recovery '
+                             '(`session.py recover --app ' + app + '` shows whether its holder is gone); '
+                             'never retry blindly: ' + str(lease))
         token = uuid.uuid4().hex
         record = {'holder': env, 'project': str(Path(output_dir).resolve()), 'generation': token,
                   'claimed_at': session.now(), 'state': 'running', 'app': app}

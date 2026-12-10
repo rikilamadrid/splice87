@@ -291,6 +291,29 @@ class Lifecycle(unittest.TestCase):
         for ok in ("free", "mine", "stale"):
             self.assertEqual(al.lease_gate(lambda ok=ok: (ok, None)), ok)
 
+    def test_an_idle_live_premiere_holder_still_refuses_and_a_reused_pid_does_not(self):
+        """Nine hours without a heartbeat is reported, never a reason to take Premiere from a live holder; a pid now
+        used by another process (other start time) is no holder at all."""
+        import subprocess, time, session
+        p = subprocess.Popen(["sleep", "60"])
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        time.sleep(0.2)
+        began = " ".join((session.sh("ps", "-o", "lstart=", "-p", str(p.pid)) or "").split())
+        lease = self.tmp / "premiere-lease.json"
+        old = "2026-01-01T00:00:00+00:00"
+        holder = {"pid": p.pid, "pid_started": began, "harness": "codex", "config_dir": "~/.codex"}
+        lease.write_text(json.dumps({"holder": holder, "project": str(self.root), "claimed_at": old,
+                                     "heartbeat_at": old, "generation": 95}))
+        me = {"pid": os.getpid(), "pid_started": "x", "harness": "claude-code", "config_dir": "c", "account": "a"}
+        with self.assertRaises(al.Refused):
+            al.lease_gate(lambda: session.lease_state(lease, me))
+        self.assertIn("idle", session.diagnose("premiere lease", lease, me, self.root))
+        self.assertIsNone(p.poll(), "the idle holder was not signalled")
+        holder["pid_started"] = "Mon Jan  1 00:00:00 2001"
+        lease.write_text(json.dumps({"holder": holder, "project": str(self.root), "claimed_at": old, "generation": 95}))
+        self.assertEqual(al.lease_gate(lambda: session.lease_state(lease, me)), "stale")
+
     # --- test boundary (2026-12-02: the suite launched the real Premiere) -----------------------------------
     def test_boundary_refuses_real_launch(self):
         self.assertTrue(al.fake_boundary())

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run the optional, fixed synthetic Grease Pencil Phase 1 fixture."""
 import argparse
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import fcntl
 from fractions import Fraction
 import hashlib
@@ -571,18 +571,23 @@ def run_pilot(path, metadata, project, job_id, rate, *, adapter):
                    for row in lease["leases"]):
             raise Refused("a check-only project lease cannot run the pilot")
         leased = LeasedStorage(mount, project, device, owner, record)
-        token = resource_ledger.reserve("blender-phase1", str(project), LIMIT_BYTES, volume=project,
-                                        io_limit=1, expected_device=device)
-        try:
-            job = project
-            for name in (".film-editor", "independent", "blender-phase1", job_id):
-                leased.check("save")
-                job = job / name
-                identity = directory(job, device)
-            with job_lock(job / ".lock"), interruptible():
-                return run_locked(path, metadata, job, leased, identity, lease, rate, adapter=adapter)
-        finally:
-            resource_ledger.release(token)
+        with ExitStack() as held:
+            try:   # the machine Blender lease: a live holder refuses; one provably gone is taken over and logged
+                held.enter_context(session.application_lease("blender", owner, project, "synthetic Blender Phase 1"))
+            except session.LockBusy as exc:
+                raise Refused(str(exc)) from None
+            token = resource_ledger.reserve("blender-phase1", str(project), LIMIT_BYTES, volume=project,
+                                            io_limit=1, expected_device=device)
+            try:
+                job = project
+                for name in (".film-editor", "independent", "blender-phase1", job_id):
+                    leased.check("save")
+                    job = job / name
+                    identity = directory(job, device)
+                with job_lock(job / ".lock"), interruptible():
+                    return run_locked(path, metadata, job, leased, identity, lease, rate, adapter=adapter)
+            finally:
+                resource_ledger.release(token)
 
 
 def run_locked(path, metadata, job, mount, identity, lease, rate, *, adapter):
