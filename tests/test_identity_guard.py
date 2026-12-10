@@ -40,6 +40,16 @@ class Guard(unittest.TestCase):
             self.SHA: ("author",),
             "3470010a010c4b3fc171110e167af24507354acc": ("author",),
             "0c9589ff11acc6ce53e6764ec0699c21047bdc53": ("author",),
+            "349c0b31789ce9c7730086ef8d05f6d4fedc362d": ("author",),
+            "b6e88a2ab1ea84f22964c1fca63da97f77836013": ("committer",),
+            "c9f85bc29e93a899e45e1fd3a9274d495d46cb0e": ("committer",),
+            "c6f28e08ac0b7e59ea2a4c97ccb2425a73947b16": ("committer",),
+            "35d991197f391e643e5b466849bfcea64a556d83": ("committer",),
+            "8402a0c3bf15bd7ac75dc681fa1199217d47dc31": ("committer",),
+            "610c237780daccb01a81b63e85baf5b5a663f8cc": ("committer",),
+            "f6d88f75115e6353ef63fcd5c0ccda825c794cdd": ("committer",),
+            "d538bb1ec0f8687380e9574ef8d94dd9de0bc639": ("committer",),
+            "9632d72a05b19f979f7b2238d6794ae7d8639aa8": ("committer",),
         })
 
     def test_exception_covers_only_that_sha_and_role(self):
