@@ -21,7 +21,8 @@ Commands
   init      CATALOG
   discover  CATALOG --source photos [--via auto|index|osxphotos] [--from DATE] [--to DATE] [--videos-only]
                     [--library PATH] [--refresh]
-            CATALOG --source fs --dir DIR
+            CATALOG --source fs --dir DIR    (a still's own EXIF capture time and GPS go to meta.exif and lat/lon;
+                                              `created` stays the file time and is not a capture time)
             auto (default): the PhotoKit index (no download, no osxphotos) enriched by osxphotos when installed
   fetch     CATALOG --dest DIR [--ids-file F] [--limit N] [--kind video|photo] [--floor-gb N] [--dry-run]
             [--timeout S] [--recheck] [--storage-override]
@@ -338,6 +339,35 @@ def discover_photos(con, a):
     log_run(con, "discover", res); print(json.dumps(res))
 
 
+def still_exif(path):
+    """{captured_at, lat, lon, orientation} from a still's own EXIF (read in pure Python by photo_ingest); {} when it
+    carries none, None when it cannot be read. Nothing is inferred: the file's modification time is not a capture."""
+    import photo_ingest as PI
+    try:
+        with open(path, "rb") as f:
+            head = f.read(512 * 1024)
+    except OSError:
+        return None
+    ex = PI.read_exif(head)
+    out = {}
+    if (when := PI.capture(ex)):
+        out["captured_at"] = when
+    if isinstance(ex.get("gps"), dict):
+        out["lat"], out["lon"] = ex["gps"]["lat"], ex["gps"]["lon"]
+    if ex.get("orientation"):
+        out["orientation"] = ex["orientation"]
+    return out
+
+
+def record_exif(con, aid, path):
+    """Store a still's EXIF in meta.exif (and its GPS in lat/lon), so later steps read the catalogue, not the file."""
+    got = still_exif(path)
+    if got is None:
+        return
+    con.execute("UPDATE assets SET meta=json_set(coalesce(meta,'{}'),'$.exif',json(?)), lat=?, lon=? WHERE id=?",
+                (json.dumps(got), got.get("lat"), got.get("lon"), aid))
+
+
 def discover_fs(con, a):
     if not a.dir:
         sys.exit("discover --source fs needs --dir DIR")
@@ -361,6 +391,8 @@ def discover_fs(con, a):
                         (aid, "fs", str(p), kind, p.name, st.st_size, fp,
                          dt.datetime.fromtimestamp(st.st_mtime).astimezone().isoformat(), str(p), str(p), "done", t, t))
             new += 1
+            if kind == "photo":
+                record_exif(con, aid, p)
         else:
             seen += 1
             if old[0] == old_format:
@@ -372,6 +404,11 @@ def discover_fs(con, a):
                             "decode_state='pending', decode_stamp=NULL, decode_error=NULL WHERE id=?",
                             (fp, st.st_size, aid))
                 con.execute("DELETE FROM segments WHERE asset_id=? AND kind='sound'", (aid,))
+                if kind == "photo":
+                    record_exif(con, aid, p)
+            if kind == "photo" and con.execute("SELECT json_type(coalesce(meta,'{}'),'$.exif') IS NULL FROM assets "
+                                                 "WHERE id=?", (aid,)).fetchone()[0]:
+                record_exif(con, aid, p)                  # catalogued before stills carried their EXIF
             con.execute("UPDATE assets SET last_seen=? WHERE id=?", (t, aid))
     con.commit()
     res = dict(source="fs", dir=str(root), new=new, already=seen, changed=changed)

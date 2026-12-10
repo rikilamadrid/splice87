@@ -128,7 +128,7 @@
    "name": "Apple system frameworks (Vision, Photos/PhotoKit, AVFoundation, SoundAnalysis, CoreGraphics, CoreText, ImageIO, Accelerate, CryptoKit)",
    "kind": "library",
    "distribution": "not-bundled",
-   "use": "on-device image, sound and photo-library analysis from the Swift helpers",
+   "use": "on-device image, sound and photo-library analysis from the Swift helpers; the macOS sips command as working_copy.py's fallback picture converter",
    "licence": "Apple macOS Software License Agreement and Xcode and Apple SDKs Agreement, as applicable",
    "licence_status": "verified",
    "note": "The Swift helpers use the operating system's frameworks and installed SDK. SPLICE87 ships no Apple framework, SDK, model or data file.",

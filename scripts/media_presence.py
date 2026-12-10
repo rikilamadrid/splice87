@@ -13,9 +13,14 @@ caller already holds, and an exported master):
   frames     the EXPORTED MASTER: one frame from the middle of every planned picture span (bounded, evenly spread);
              a flat black or flat white frame where a picture was planned is a finding.
 
-    python3 scripts/media_presence.py preflight --plan PLAN | PATH...
+    python3 scripts/media_presence.py preflight --plan PLAN | PATH... [--project ROOT [--make-copies]]
     python3 scripts/media_presence.py timeline  --plan PLAN --clips CLIPS.json
     python3 scripts/media_presence.py frames    --plan PLAN --export MASTER.mp4 [--limit 40]
+
+preflight --project ROOT offers a compatible working copy (working_copy.py) for an encoding a copy can fix: a recorded,
+still-valid copy is used instead of a finding; with --make-copies a missing one is made (baseline RGB JPEG or PNG,
+orientation applied, provenance in intent.py lineage). The original is never changed. A copy is `decoder-compatible`
+until native evidence makes it `adobe-verified`.
 
 Exit 0 clean, 2 findings. Compatibility rules live in RULES below as data: add a rule there, not a new checker.
 """
@@ -207,6 +212,34 @@ def preflight_plan(plan, decode=True):
     return out
 
 
+def offer_copies(found, project, create=False):
+    """Working copies for the findings a copy can fix. Returns (findings left, copies used). A file whose copy exists
+    (or is made, with `create`) leaves the findings; one without a copy keeps its findings, with the command that
+    would make one added to the fix."""
+    import working_copy
+    by_path = {}
+    for f in found:
+        by_path.setdefault(f["where"], []).append(f)
+    left, used = [], []
+    for where, group in by_path.items():
+        copy = None
+        if working_copy.convertible(group):
+            try:
+                copy = working_copy.resolve(project, where, group, create)
+            except working_copy.CopyError as e:
+                group = [dict(f, problem=f"{f['problem']}; no working copy: {e}") for f in group]
+            if copy is None and not create:
+                group = [dict(f, fix=f"{f['fix']}; or make a working copy: working_copy.py make --project "
+                                     f"{project} {where}") for f in group]
+        if copy:
+            used.append(dict(source=where, copy=copy["path"], label=copy["label"], reason=group[0]["id"],
+                             items=[f.get("item") for f in group if f.get("item") is not None],
+                             reused=copy.get("reused", True)))
+        else:
+            left += group
+    return left, used
+
+
 # ---- 2. timeline readback ----
 def clip_is_offline(clip):
     for k in OFFLINE_FLAGS:
@@ -370,6 +403,8 @@ def main(argv=None):
     p.add_argument("paths", nargs="*")
     p.add_argument("--plan")
     p.add_argument("--no-decode", action="store_true")
+    p.add_argument("--project", help="production root: use its compatible working copies (working_copy.py)")
+    p.add_argument("--make-copies", action="store_true", help="with --project: make a missing working copy")
     q = sub.add_parser("cues")
     q.add_argument("--plan", required=True)
     q.add_argument("--clips", required=True)
@@ -387,6 +422,13 @@ def main(argv=None):
         found = [x for path in a.paths for x in preflight_file(path, True, not a.no_decode)]
         if a.plan:
             found += preflight_plan(_plan(a.plan), not a.no_decode)
+        if a.make_copies and not a.project:
+            ap.error("--make-copies needs --project")
+        if a.project:
+            found, copies = offer_copies(found, a.project, a.make_copies)
+            for c in copies:
+                print(f"working copy ({c['label']}): {c['source']} -> {c['copy']} [{c['reason']}]"
+                      + ("" if c["reused"] else " (made now)"), file=sys.stderr if a.json else sys.stdout)
     elif a.cmd == "cues":
         data = json.loads(Path(a.clips).read_text())
         rows = audit_cues(_plan(a.plan).get("audio"), data["clips"] if isinstance(data, dict) else data)

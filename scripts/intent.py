@@ -14,7 +14,8 @@ every session reads the same file. Writes go through splice.update_brief (sessio
     intent.py withdraw --project ROOT ID --reason "..."          the director lifted it (kept in history)
     intent.py list --project ROOT [--all] [--json]
     intent.py participant --project ROOT --id P2 --label "aunt" [--confirmed-by director] [--reference FILE@SECONDS]
-    intent.py lineage --project ROOT --derived FILE --source FILE [--range A-B]    record what a derived asset contains
+    intent.py lineage --project ROOT --derived FILE --source FILE [--range A-B] [--tool T --parameters JSON]
+                                                                    record what a derived asset contains
     intent.py check --project ROOT (--plan PLAN.json | --production production.json) [--readback TIMELINE.json]
                     [--render RESULT.json] [--review REVIEW.json --export FILE] [--json] [--out REPORT.json]
 
@@ -48,7 +49,8 @@ sys.path.insert(0, str(HERE))
 KINDS = ("objective", "protagonist", "participant", "treatment", "exclusion", "inclusion", "sound", "tone",
          "humour", "pacing", "geography", "format", "other")
 MEDIA_KINDS = ("exclusion", "inclusion")
-DERIVED_DIRS = ("stills", "graphics", "renders", "proxies", "proxy", "composites", "freeze", "exports")
+DERIVED_DIRS = ("stills", "graphics", "renders", "proxies", "proxy", "composites", "freeze", "exports",
+                "working-copies")
 IMAGE = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".heic", ".webp", ".psd"}
 
 
@@ -328,23 +330,46 @@ def cmd_participant(a):
     return 0
 
 
-def cmd_lineage(a):
-    root = Path(a.project).resolve()
-    hashes = Hashes(root)
-    d, s = hashes.identity(a.derived), hashes.identity(a.source)
-    hashes.save()
+def record_lineage(root, derived, source, *, range_=None, tool=None, parameters=None, hashes=None):
+    """Record that `derived` contains `source` (both identified by size and SHA-256) in the production's lineage.
+    `tool` and `parameters` say how it was made (a working-copy conversion, for example). Recording the same source
+    again for the same derived bytes is idempotent. Returns the source entry, or None when a file is unreadable."""
+    root = Path(root).resolve()
+    own = hashes is None
+    hashes = hashes or Hashes(root)
+    d, s = hashes.identity(derived), hashes.identity(source)
+    if own:
+        hashes.save()
     if d is None or s is None:
-        raise SystemExit("both --derived and --source must be readable files")
+        return None
     path = meta_dir(root) / "lineage.json"
     data = _jload(path, {"derived": {}})
-    entry = {"sha256": s["sha256"], "size": s["size"], "path": str(Path(a.source).resolve())}
-    if a.range:
-        entry["range"] = _parse_range(a.range)
-    record = data["derived"].setdefault(d["sha256"], {"path": str(Path(a.derived).resolve()), "sources": []})
+    entry = {"sha256": s["sha256"], "size": s["size"], "path": str(Path(source).resolve())}
+    if range_:
+        entry["range"] = list(range_)
+    if tool:
+        entry["tool"] = tool
+    if parameters:
+        entry["parameters"] = parameters
+    record = data["derived"].setdefault(d["sha256"], {"path": str(Path(derived).resolve()), "sources": []})
     record["size"] = d["size"]
-    record["sources"].append(entry)
-    _jsave(path, data)
-    print(f"{Path(a.derived).name} contains {Path(a.source).name}" + (f" {a.range} s" if a.range else ""))
+    if entry not in record["sources"]:
+        record["sources"].append(entry)
+        _jsave(path, data)
+    return entry
+
+
+def cmd_lineage(a):
+    try:
+        params = json.loads(a.parameters) if a.parameters else None
+    except ValueError as e:
+        raise SystemExit(f"--parameters must be JSON ({e})")
+    entry = record_lineage(a.project, a.derived, a.source, range_=_parse_range(a.range) if a.range else None,
+                           tool=a.tool, parameters=params)
+    if entry is None:
+        raise SystemExit("both --derived and --source must be readable files")
+    print(f"{Path(a.derived).name} contains {Path(a.source).name}" + (f" {a.range} s" if a.range else "")
+          + (f" (made by {a.tool})" if a.tool else ""))
     return 0
 
 
@@ -813,6 +838,8 @@ def main(argv=None):
     p.add_argument("--derived", required=True)
     p.add_argument("--source", required=True)
     p.add_argument("--range")
+    p.add_argument("--tool", help="what made the derived file (for example a working-copy conversion)")
+    p.add_argument("--parameters", help="JSON: how it was made")
     p.set_defaults(f=cmd_lineage)
     p = sub.add_parser("check")
     p.add_argument("--project", required=True)

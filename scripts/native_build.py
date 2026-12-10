@@ -66,6 +66,7 @@ import premiere_client as prc  # noqa: E402
 import premiere_levels as levels  # noqa: E402
 import production_roots as production_storage  # noqa: E402
 import storage  # noqa: E402
+import working_copy  # noqa: E402
 
 PICTURE_TIERS = ["background", "picture", "panel", "photo"]     # bottom to top; graphics go above all of them
 AUDIO_TIERS = ["spine", "secondary", "ambience"]
@@ -987,6 +988,7 @@ class Builder:
         self.since = 0                           # mutations since the last lease check
         self.lean_scope = False                  # inside a lean placement: its own overwrite/unlink/remove keep the model
         self.halted = None                       # once set, nothing more is sent to Premiere
+        self.working_copies = []                 # working_copy.substitute rows: journaled before any import
         self.resume = bool(getattr(args, "resume", False))
         self.redo = bool(getattr(args, "redo_unverified", False))
         self._clips = None
@@ -1561,7 +1563,10 @@ class Builder:
             shown = "; ".join(f"{f.get('src') or f['where']}: {f['problem']} -> {f['fix']}" for f in found[:6])
             raise BuildError(f"{len(found)} source file(s) cannot be imported as they are ({shown}"
                              f"{'; ...' if len(found) > 6 else ''}). Nothing was sent to Premiere. "
-                             "Fix the sources (media_presence.py preflight --plan PLAN lists all)", 2)
+                             "Fix the sources (media_presence.py preflight --plan PLAN lists all)"
+                             + ("" if getattr(self.a, "working_copies", False) else
+                                ", or rerun with --working-copies to place verified working copies of the pictures "
+                                "a copy can fix (working_copy.py; the originals are not changed)"), 2)
 
     def import_all(self):
         """Reuse what the project already holds (by name, media path and size), import the rest in small batches."""
@@ -2340,6 +2345,12 @@ class Builder:
     def run(self, vmap, vt, nv, amap, at, na):
         return self.guarded(self._run, vmap, vt, nv, amap, at, na)
 
+    def journal_working_copies(self):
+        """Each picture placed from a working copy instead of its original, in the journal before any import, so the
+        record survives a build that fails afterwards."""
+        for row in self.working_copies:
+            self.j.append(ev="working-copy", **row)
+
     def _run(self, vmap, vt, nv, amap, at, na):
         a = self.a
         self.project_path = check_open_project(self.call, a.expect_project, a.project)["path"]
@@ -2365,6 +2376,7 @@ class Builder:
                                  "reconcile against. Bump the version", 2)
             self.require_signature(self.j.last("start"), signature)
             self.j.append(ev="resume")
+        self.journal_working_copies()
         self.seqname = a.name
         self.report_progress(phase="importing", force=True)
         self.import_all()
@@ -2459,6 +2471,7 @@ class Builder:
             if src and str(self.j.last("update").get("sourceId")) != str(src["id"]):
                 raise BuildError(f"{src_name!r} no longer matches the journaled source sequence ID", 2)
             self.j.append(ev="resume")
+        self.journal_working_copies()
         upd = self.j.last("update")
         base = upd["base"]
 
@@ -2852,6 +2865,11 @@ def main(argv=None):
     ap.add_argument("--key-guard-frames", type=int, default=0,
                     help="keep the first and last Volume key this many frames inside each audio clip (use 1 after a "
                          "connector rejection of a key at a clip boundary)")
+    ap.add_argument("--working-copies", action="store_true",
+                    help="place a verified, re-encoded working copy (working_copy.py: baseline RGB JPEG or PNG, "
+                         "lineage to the original) of a picture whose encoding the importer rejects, instead of "
+                         "refusing the build. Off by default: a build never re-encodes pictures unasked")
+    ap.add_argument("--no-working-copies", action="store_true", help=argparse.SUPPRESS)   # the default; kept as a no-op
     ap.add_argument("--facts", help="source-evidence inventory JSON for fact_check.py (default: facts-inventory.json beside "
                     "the plan or in <project>/editing)")
     ap.add_argument("--repair", action="store_true",
@@ -3017,6 +3035,17 @@ def main(argv=None):
         volumes.check()
         log = Path(a.plan).resolve().parent / f"build_{target.replace(' ', '_')}.calls.jsonl"
         journal = Journal(journal_file, storage_check=volumes.check)
+        copies_used = []
+        if a.project and a.working_copies:
+            # opt-in: an encoding the importer refuses (progressive or CMYK JPEG, ...) is placed from a verified,
+            # re-encoded working copy with lineage to its original; the original was checked above and is never
+            # changed. The builder journals each substitution before anything is imported or placed, so a build that
+            # then fails still records it.
+            vids, copies_used = working_copy.substitute(a.project, vids, create=True, hashes=hashes)
+            for c in copies_used:
+                print(f"native_build: {c['src']} uses a working copy ({c['label']}, {c['reason']}): {c['copy']}",
+                      file=sys.stderr)
+            volumes.check()
         with prc.open_client(a.project, a.timeout, log=log, storage_check=volumes.check) as client:
             connected, text = client.status(wait=15)
             if not connected:
@@ -3032,6 +3061,7 @@ def main(argv=None):
                                 stream=sys.stderr if a.progress_every > 0 else None,
                                 storage_check=volumes.check)
             b = Builder(client, plan, fps, vids, auds, a, journal=journal, lease=lease, gate=gate, progress=progress)
+            b.working_copies = copies_used
             try:
                 report = (b.update if a.update else b.run)(vmap, vt, nv, amap, at, na)
             except BuildError as e:
@@ -3041,6 +3071,8 @@ def main(argv=None):
                               saved=False, journal=str(journal.path))
                 if isinstance(e, Paused):
                     report["paused"] = dict(e.info, message=str(e))
+            if copies_used:
+                report["working_copies"] = copies_used
             report["mutation_accounting"] = dict(max_ops=b.max_ops, checkpoint_every=b.ckpt_every,
                                                  attempted_mutations=b.ops, last_checkpoint=b.last_checkpoint)
             if (report.get("saved") and not report.get("readback_problems") and not report.get("paused")
