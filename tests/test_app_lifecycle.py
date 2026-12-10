@@ -89,7 +89,7 @@ class Lifecycle(unittest.TestCase):
         self.assertEqual(c.calls, [])
 
     def test_refuses_when_unrelated_project_is_open(self):
-        other = "/Users/x/Movies/Home Videos/Personal/Personal.prproj"
+        other = "/Users/x/Movies/Other Films/Unrelated/Unrelated.prproj"
         c = FakeConn(open_paths=[other], active=other)
         with self.assertRaises(al.Refused) as e:
             self.ensure(c)
@@ -130,7 +130,7 @@ class Lifecycle(unittest.TestCase):
     # --- quit: the 2026-12-02 regression ---------------------------------------------------------------------
     def test_quit_refused_with_unrelated_project_open(self):
         al.record_own(self.root, self.target)
-        other = "/Users/x/Movies/Home Videos/Personal/Personal.prproj"
+        other = "/Users/x/Movies/Other Films/Unrelated/Unrelated.prproj"
         Path(self.target).write_text("x")
         c = FakeConn(open_paths=[self.target, other], active=other)
         with NoBoundary(), self.assertRaises(al.Refused):
