@@ -38,7 +38,7 @@ disk-intensive jobs (below).
 Productions can live in several places: the internal disk, a fast external SSD, an archive drive. They are listed,
 in priority order, in `~/.splice87/storage-roots.json` (example with placeholder paths:
 `assets/templates/storage-roots.example.json`); each root has `path`, `kind` (`internal` or `external`), an optional
-`volume_uuid` (the drive must carry it), `min_free_gib` (a floor) and `role` (`active-productions` or `archive`).
+`volume_uuid` (the drive must carry it), `min_free_gib` (a floor) and `role` (`active-productions`, `archive`, or `scratch` for job scratch, below).
 Without the file, the storage policy's `production_roots` are the roots, so existing productions keep working
 unchanged. Every active root is also a policy production root: lifecycle, cleanup, relocation and this preflight
 accept productions under any of them.
@@ -275,7 +275,11 @@ removed when the job ends, never loose into a session scratchpad. A mix simulati
 - `scratch.py report [--json]`: the largest job folders (marking orphans whose process is gone) and the largest
   harness scratch folders (`/private/tmp/claude-*/**/scratchpad`). Report only: another session's scratch is never
   touched; stale folders go through `storage.py hygiene`. `session.py status` prints the one-line summary.
-- Root: `$SPLICE87_SCRATCH_ROOT`, else the policy's `job_scratch_root`, else `$TMPDIR/splice87-jobs`.
+- Root: `$SPLICE87_SCRATCH_ROOT`, else the first `scratch` role root in `storage-roots.json`, else the policy's
+  `job_scratch_root`, else `$TMPDIR/splice87-jobs` (the internal disk; `splice.py doctor` warns about it). A
+  configured scratch root that is unavailable (drive not mounted, another UUID, folder missing) refuses the job
+  (exit 2, not overridable); scratch never falls back to the internal disk in its place. `scratch.py root` prints
+  the root and where it comes from.
 
 ## When to check
 

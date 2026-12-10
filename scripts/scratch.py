@@ -18,7 +18,10 @@ a job folder that has a size budget and is removed when the job ends, also when 
                  least of all another session's scratch (`storage.py hygiene` handles stale folders)
   scratch.py root                          print the scratch root
 
-Scratch root: $SPLICE87_SCRATCH_ROOT, else the storage policy's `job_scratch_root`, else $TMPDIR/splice87-jobs.
+Scratch root: $SPLICE87_SCRATCH_ROOT, else the first `scratch` role root in storage-roots.json (production_roots.py),
+else the storage policy's `job_scratch_root`, else $TMPDIR/splice87-jobs (the internal disk: `splice.py doctor` warns).
+A configured scratch root that is unavailable (its drive is not mounted, swapped, or the folder is missing) refuses
+the job (exit 2); job scratch never falls back to the internal disk in its place. `root` also says where it comes from.
 Exit codes: 0 ok, 2 refused by the storage gate, 3 budget exceeded, 1 usage or internal error. See
 references/storage.md ("Job scratch") and references/orchestration.md.
 """
@@ -51,10 +54,19 @@ class BudgetExceeded(Exception):
     pass
 
 
-def scratch_root(policy=None):
+def scratch_choice(policy=None, roots_file=None):
+    """Where job scratch goes and why: {'path', 'source', 'root'}. source is env | storage-roots | storage-policy |
+    default; root is the configured scratch root (storage-roots) whose availability `scratch_problems` checks."""
+    import production_roots as PR
     env = os.environ.get("SPLICE87_SCRATCH_ROOT")
     if env:
-        return Path(env).expanduser()
+        return {"path": Path(env).expanduser(), "source": "env", "root": None}
+    try:
+        roots = PR.scratch_roots(roots_file)
+    except PR.RootsError as e:
+        raise storage.StorageRefused(f"scratch: REFUSED — {e}")
+    if roots:
+        return {"path": Path(roots[0]["path"]), "source": "storage-roots", "root": roots[0]}
     if policy is None:
         try:
             policy = storage.load_policy()
@@ -62,8 +74,38 @@ def scratch_root(policy=None):
             policy = {}
     configured = (policy or {}).get("job_scratch_root")
     if configured:
-        return Path(configured).expanduser()
-    return Path(tempfile.gettempdir()) / "splice87-jobs"
+        return {"path": Path(configured).expanduser(), "source": "storage-policy", "root": None}
+    return {"path": Path(tempfile.gettempdir()) / "splice87-jobs", "source": "default", "root": None}
+
+
+def scratch_root(policy=None):
+    return scratch_choice(policy)["path"]
+
+
+def scratch_problems(choice, probe=None):
+    """Why a configured scratch root cannot be used now ([] when it can, or when nothing is configured)."""
+    import production_roots as PR
+    if choice["root"] is not None:
+        return PR.check(choice["root"], probe)["problems"]
+    if choice["source"] == "storage-policy":
+        # no UUID recorded here: at least the volume the path names must be mounted, never a stand-in folder
+        entry = PR._volume_entry(Path(os.path.abspath(choice["path"])), PR.volumes_dir())
+        if entry is not None and not entry.is_symlink() and not os.path.ismount(entry):
+            return [f"the volume {entry} is not mounted (drive disconnected or renamed?)"
+                    + (" — a folder of that name exists on the internal disk; never use it" if entry.is_dir() else "")]
+    return []
+
+
+def require_available(choice, probe=None):
+    """Refuse (StorageRefused, not overridable) when the configured scratch root is unavailable."""
+    problems = scratch_problems(choice, probe)
+    if problems:
+        where = ("storage-roots.json (role scratch)" if choice["source"] == "storage-roots"
+                 else "the storage policy's job_scratch_root")
+        raise storage.StorageRefused(
+            f"scratch: REFUSED — the configured scratch root {choice['path']} (from {where}) is unavailable: "
+            + "; ".join(problems) + ". Reconnect the drive or change the scratch root; job scratch never falls "
+            "back to the internal disk (not overridable)")
 
 
 def tree_bytes(path):
@@ -102,7 +144,8 @@ class JobDir:
             raise ValueError("budget_gib must be positive")
         self.name = re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip("-.") or "job"
         self.budget_bytes = int(budget_gib * GIB)
-        self.root = Path(root) if root else scratch_root()
+        self.choice = None if root else scratch_choice()
+        self.root = Path(root) if root else self.choice["path"]
         self.keep, self.override, self.quiet = keep, override, quiet
         self.path = None
         self.peak_bytes = 0
@@ -145,6 +188,8 @@ class JobDir:
             return False
 
     def open(self):
+        if self.choice is not None:
+            require_available(self.choice)
         base = self.root.resolve()
         while not base.exists():
             base = base.parent
@@ -368,8 +413,15 @@ def main(argv=None):
     sub.add_parser("root", help="print the scratch root")
     a = p.parse_args(argv)
     if a.cmd == "root":
-        print(scratch_root())
-        return 0
+        try:
+            c = scratch_choice()
+        except storage.StorageRefused as e:
+            print(str(e), file=sys.stderr)
+            return 2
+        problems = scratch_problems(c)
+        print(c["path"])
+        print(f"source: {c['source']}" + ("; UNAVAILABLE: " + "; ".join(problems) if problems else ""), file=sys.stderr)
+        return 2 if problems else 0
     return {"report": cmd_report, "run": cmd_run}[a.cmd](a)
 
 
