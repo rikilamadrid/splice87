@@ -994,6 +994,14 @@ def transition(prod, to, by, pol, note=None, approved_by=None, deliverables=(), 
         entry["evidence"] = {"delivery": {"package": d.get("package"), "verified": d.get("verified", []),
                                           "stage": d.get("stage", "definitive"), "exceptions": d.get("exceptions", []),
                                           "verified_at": now()}}
+        # the four facts stay separate: technical validation passed; factual and creative findings the director did
+        # not resolve are carried as open findings under his creative approval and archival authorization
+        if d.get("director_acceptance"):
+            entry["evidence"]["delivery"]["director_acceptance"] = d["director_acceptance"]
+        if d.get("open_findings"):
+            entry["evidence"]["delivery"]["open_findings"] = d["open_findings"]
+        if d.get("facets"):
+            entry["evidence"]["delivery"]["facets"] = d["facets"]
     if to in ("local-cleanup", "archived") and final_products_kind(doc):
         rep = verify_final_products(prod, doc, pol, vault_config, inspector, hasher)
         if not rep["ok"]:
