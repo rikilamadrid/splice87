@@ -1598,7 +1598,7 @@ def recover_app_lease(app, env, project=None, claim=False, acknowledge_inflight=
                 print(f"BLOCKED: the {app} lease changed while it was inspected ({row['verdict']}); nothing was cleared.")
                 return 2
             if row["inflight"] and not acknowledge_inflight:
-                print(f"HELD BACK: the vanished holder left an {app} operation {row['inflight'][-1]['key'].split()[-1]}; "
+                print(f"HELD BACK: the vanished holder left its {app} operation {row['inflight'][-1]['key'].split()[-1]}; "
                       "the application may still be executing it. Inspect the application, then recover again with "
                       "--acknowledge-inflight. Nothing was cleared.")
                 return 2
