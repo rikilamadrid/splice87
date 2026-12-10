@@ -28,3 +28,7 @@ scripts/web/node_modules/
 
 # FableCut driver call logs (generated per run)
 *calls.jsonl
+
+# local private denylist for the publication scan (never committed; the synthetic example stays)
+private-denylist*.txt
+!private-denylist.example.txt

@@ -7,8 +7,11 @@ to a temporary folder; nothing in the real HOME, FILM_EDITOR_HOME or any project
     python3 tests/test_skill.py            # all cases
     python3 tests/test_skill.py -k install # cases whose name contains "install"
 
-Optional, local only: FILM_EDITOR_PRIVATE_DENYLIST=/path/to/words.txt adds one case-insensitive
-term per line (names, places, project titles) to the publication scan. Keep that file out of the repo.
+Optional, local only: a private denylist adds one case-insensitive term per line (names, places, project
+titles, volume names) to the publication scan. It is read from SPLICE87_PRIVATE_DENYLIST, else
+FILM_EDITOR_PRIVATE_DENYLIST, else ~/.splice87/private-denylist.txt when that file exists (so it runs on the
+owner's machine without setup and is skipped elsewhere). Keep that file out of the repo; the shape, with made-up
+terms only, is assets/templates/private-denylist.example.txt.
 """
 import json
 import os
@@ -612,6 +615,13 @@ SECRET_PATTERNS = {
     "absolute home path": r"(?<![\w<])/(?:Users|home)/(?!runner\b|<|USER\b|you\b|me\b|example\b)[a-z][\w.-]+",
     "email address": r"(?<![\w.+-])(?!noreply@github\.com\b)[\w.+-]+@(?!example\.(?:com|org)\b|users\.noreply\.github\.com\b|anthropic\.com\b)(?:[\w-]+\.)+[A-Za-z]{2,}\b",
 }
+# A hard-coded volume path names somebody's drive. Documentation and tests may use only generic placeholders:
+# X, Y, NAME, Vault, Archive, Backup, Media, Studio SSD, Old/New (Name|Drive), Example..., "...", each optionally with
+# macOS's " 1" twin suffix. A name with any other word (or a longer number, such as a private "Vault 87") is refused.
+VOLUME_PATH = re.compile(r"(?<![\w<])/Volumes/([A-Za-z0-9_.-]+(?: [A-Za-z0-9_.-]+)*)")
+GENERIC_VOLUME = re.compile(r"(?:X|Y|Z|NAME|Name|Vault|Archive Drive|Archive|Backup|Media|Studio SSD|"
+                            r"Old Drive|Old Name|Old|New Name|New|Example[\w-]*(?: [A-Z][\w-]*)*|\.\.\.)"
+                            r"(?: \d)?(?![\w]| \d)")
 MEDIA = {".mp4", ".mov", ".m4v", ".mxf", ".wav", ".aif", ".aiff", ".mp3", ".m4a", ".prproj", ".jpg", ".jpeg",
          ".png", ".heic", ".tif", ".tiff", ".psd", ".aep", ".mogrt", ".cube"}
 
@@ -623,13 +633,68 @@ def tracked_files():
     return [p for p in ROOT.rglob("*") if p.is_file() and not {".git", "__pycache__"} & set(p.parts)]
 
 
+def private_denylist_path(environ=None, home=None):
+    """The local private denylist, or None: SPLICE87_PRIVATE_DENYLIST, FILM_EDITOR_PRIVATE_DENYLIST (a named file
+    must exist), else ~/.splice87/private-denylist.txt when present."""
+    environ = os.environ if environ is None else environ
+    for var in ("SPLICE87_PRIVATE_DENYLIST", "FILM_EDITOR_PRIVATE_DENYLIST"):
+        if environ.get(var):
+            return Path(environ[var]).expanduser()
+    default = Path(home or Path.home()) / ".splice87" / "private-denylist.txt"
+    return default if default.is_file() else None
+
+
+def load_denylist(path):
+    """Terms of a denylist file: one per line, blank lines and # comments ignored."""
+    if path is None:
+        return []
+    return [w.strip() for w in Path(path).read_text().splitlines() if w.strip() and not w.strip().startswith("#")]
+
+
+def private_hits(text, deny):
+    return [w for w in deny if re.search(rf"(?i)(?<!\w){re.escape(w)}(?!\w)", text)]
+
+
+def volume_paths(text):
+    """Hard-coded /Volumes/<Name> paths whose name is not a generic placeholder."""
+    return [m.group(0) for m in VOLUME_PATH.finditer(text) if not GENERIC_VOLUME.match(m.group(1).rstrip("."))
+            and m.group(1).rstrip(".")]
+
+
+@case
+def publication_denylist_loader_and_volume_pattern_work():
+    example = ROOT / "assets" / "templates" / "private-denylist.example.txt"
+    deny = load_denylist(example)
+    assert deny and "example-show" in deny and not any(w.startswith("#") for w in deny), deny
+    assert private_hits("a cut of the Example-Show pilot", deny) == ["example-show"]
+    assert private_hits("an example-shows list and a showcase", deny) == []     # whole words only
+    assert private_hits("rendered to /Volumes/Example Disk/Jobs", deny) == ["/Volumes/Example Disk"]
+    with tempfile.TemporaryDirectory() as t:
+        home = Path(t)
+        assert private_denylist_path({}, home) is None                          # skipped silently elsewhere
+        (home / ".splice87").mkdir()
+        (home / ".splice87" / "private-denylist.txt").write_text("x\n")
+        assert private_denylist_path({}, home) == home / ".splice87" / "private-denylist.txt"
+        assert private_denylist_path({"FILM_EDITOR_PRIVATE_DENYLIST": str(example)}, home) == example
+        assert private_denylist_path({"SPLICE87_PRIVATE_DENYLIST": "/a", "FILM_EDITOR_PRIVATE_DENYLIST": "/b"},
+                                     home) == Path("/a")
+    for ok in ("/Volumes/X/Films", "/Volumes/X 1", "/Volumes/Studio SSD/Productions", "/Volumes/Old Name\" --to",
+               "/Volumes/Example Studio SSD/P", "/Volumes/...", "/Volumes/Archive.", "/Volumes/<name>",
+               "/Volumes/{v}", "under /Volumes/Vault/Jobs"):
+        assert volume_paths(ok) == [], ok
+    for bad in ("/Volumes/MyDrive2024/Films", "/Volumes/Vault 87/Films", "/Volumes/Smith Family/x",
+                "/Volumes/XDISK/a"):
+        assert volume_paths(bad), bad
+    rc, out = run("git", "-C", ROOT, "check-ignore", "-q", "--no-index", "private-denylist.txt")
+    assert rc == 0, "an in-repo private-denylist.txt must be gitignored"
+    rc, out = run("git", "-C", ROOT, "check-ignore", "-q", "--no-index", "assets/templates/private-denylist.example.txt")
+    assert rc == 1, "the synthetic example must stay tracked"
+
+
 @case
 def publication_no_secrets_private_paths_or_media():
     found = []
-    deny = []
-    if os.environ.get("FILM_EDITOR_PRIVATE_DENYLIST"):
-        deny = [w.strip() for w in Path(os.environ["FILM_EDITOR_PRIVATE_DENYLIST"]).read_text().splitlines()
-                if w.strip() and not w.startswith("#")]
+    deny = load_denylist(private_denylist_path())
     for p in tracked_files():
         rel = p.relative_to(ROOT)
         if p.suffix.lower() in MEDIA:
@@ -652,9 +717,10 @@ def publication_no_secrets_private_paths_or_media():
         for label, pat in SECRET_PATTERNS.items():
             for m in re.finditer(pat, text):
                 found.append(f"{rel}: {label}: {m.group(0)[:40]}")
-        for w in deny:
-            if re.search(rf"(?i)(?<!\w){re.escape(w)}(?!\w)", text):
-                found.append(f"{rel}: private term from the local denylist")
+        for m in volume_paths(text):
+            found.append(f"{rel}: hard-coded volume path: {m[:40]}")
+        for _ in private_hits(text, deny):
+            found.append(f"{rel}: private term from the local denylist")
     assert not found, "\n  ".join(["publication scan:"] + found)
 
 

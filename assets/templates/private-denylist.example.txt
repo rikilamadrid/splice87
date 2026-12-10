@@ -1,0 +1,11 @@
+# SPLICE87 private denylist: an EXAMPLE with made-up terms only. Never put real private words in this repository.
+#
+# Copy it to ~/.splice87/private-denylist.txt (outside any checkout), or point SPLICE87_PRIVATE_DENYLIST at a file
+# of your own, and replace these terms with the names you never want published: people, places, project and show
+# titles, private volume names. One term per line, matched case-insensitively as a whole word; lines starting
+# with # are comments. `python3 tests/test_skill.py -k publication` then refuses any tracked file that contains one,
+# and reports only "private term from the local denylist", never the term itself.
+example-show
+example-character
+Example Hometown
+/Volumes/Example Disk
