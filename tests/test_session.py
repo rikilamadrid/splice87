@@ -81,12 +81,32 @@ def unconfigure():
 
 
 def real_snapshot():
-    """Size and mtime of the real shared files: the suite must leave them exactly as found."""
+    """The real shared files: the suite must leave them exactly as found.
+
+    A live Premiere holder in another session legitimately refreshes `heartbeat_at` and `claimed_at` and rewrites the
+    unchanged generation counter while the suite runs. So the real lease is compared by everything except those two
+    timestamps (any change of holder, generation, project or note still fails), the generation counter by its bytes,
+    and every other file by size and mtime."""
     out = {}
     for n in ("environments.json", "premiere-lease.json", "premiere-lease.json.generation", "outstanding.json"):
+        path = REAL_HOME / n
         try:
-            st = (REAL_HOME / n).stat()
-            out[n] = (st.st_size, st.st_mtime_ns)
+            if n == "premiere-lease.json":
+                raw = path.read_bytes()
+                try:
+                    data = json.loads(raw)
+                except ValueError:
+                    out[n] = ("unparseable", raw)
+                    continue
+                if isinstance(data, dict):
+                    data.pop("heartbeat_at", None)
+                    data.pop("claimed_at", None)
+                out[n] = ("lease", json.dumps(data, sort_keys=True))
+            elif n == "premiere-lease.json.generation":
+                out[n] = ("bytes", path.read_bytes())
+            else:
+                st = path.stat()
+                out[n] = (st.st_size, st.st_mtime_ns)
         except OSError:
             out[n] = None
     return out
@@ -1007,6 +1027,40 @@ def n2d_unreadable_machine_index_fails_closed_and_is_not_overwritten():
                   "--acknowledge")
     has(out, "cannot be read; not updated")
     assert (home / "outstanding.json").read_text() == '{"projects": {"/x": ['
+
+
+@case
+def n2f_real_state_guard_ignores_only_a_live_heartbeat():
+    global REAL_HOME
+    saved, REAL_HOME = REAL_HOME, Path(tempfile.mkdtemp(dir=SCRATCH))
+    try:
+        lease_file = REAL_HOME / "premiere-lease.json"
+        base = {"holder": {"pid": 4242, "start": "x"}, "project": "/p", "claimed_at": "t0",
+                "heartbeat_at": "t0", "generation": 7}
+        lease_file.write_text(json.dumps(base))
+        (REAL_HOME / "outstanding.json").write_text("{}")
+        before = real_snapshot()
+        lease_file.write_text(json.dumps(dict(base, heartbeat_at="t1")))
+        (REAL_HOME / "premiere-lease.json.generation").write_text("7")
+        before = real_snapshot()
+        lease_file.write_text(json.dumps(dict(base, heartbeat_at="t1", claimed_at="t1")))
+        (REAL_HOME / "premiere-lease.json.generation").write_text("7")
+        assert real_snapshot() == before, "a live holder's refresh alone must not trip the guard"
+        (REAL_HOME / "premiere-lease.json.generation").write_text("8")
+        assert real_snapshot() != before, "guard missed a generation counter change"
+        (REAL_HOME / "premiere-lease.json.generation").write_text("7")
+        for change in ({"generation": 8}, {"holder": {"pid": 1, "start": "y"}}, {"project": "/q"}, {"note": "other"}):
+            lease_file.write_text(json.dumps(dict(base, **change)))
+            assert real_snapshot() != before, f"guard missed a lease change: {change}"
+        lease_file.write_text("{not json")
+        assert real_snapshot() != before
+        lease_file.write_text(json.dumps(base))
+        time.sleep(0.01)
+        (REAL_HOME / "outstanding.json").write_text('{"x": 1}')
+        assert real_snapshot() != before, "guard missed a change to another shared file"
+    finally:
+        shutil.rmtree(REAL_HOME, ignore_errors=True)
+        REAL_HOME = saved
 
 
 @case
