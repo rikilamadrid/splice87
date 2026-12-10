@@ -433,7 +433,9 @@ class Lifecycle(unittest.TestCase):
         status = self.sx(s3, "status")
         self.assertIn("file retention (last checkpoint: export-qa v2", status)
         self.assertIn("kept everything: independent retention requires verified project dependencies", status)
-        self.assertIn("retention: kept everything (independent editor project dependencies are unverified", status)
+        # the built Kdenlive project's media inventory is read, so its dependencies no longer block the storage engine
+        self.assertNotIn("independent editor project dependencies are unverified", status)
+        self.assertIn("retention: no superseded edition beyond the latest validated version and one rollback", status)
         self.assertNotIn("choose a look", status)
         self.assertIn("delivery", self.one_next(status))
         self.assert_no_done_phase_without_evidence()
