@@ -76,6 +76,10 @@ director's word; the reason, versions and commit are logged in the project's `.f
 **Newer than the release** (running from main): a note. **Unknown:** a note. Updating is never automatic: run the
 printed command (`git -C <checkout> pull --ff-only` for a checkout install; for a copy install, a fresh clone and
 `install.sh`) between productions, never mid-session.
+**Unvalidated runtime:** a checkout install whose working tree has uncommitted changes, or whose HEAD is not a
+`vX.Y.Z` release tag (a development checkout or a branch), is reported as `UNVALIDATED` with the reasons. This is a
+warning, not a refusal: the verdict and exit code are unchanged. A validated runtime is a clean checkout of a release
+tag, kept apart from the checkout used for development.
 
 ## Resuming after a pause: `check` before writing
 
