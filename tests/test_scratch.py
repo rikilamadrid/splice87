@@ -185,6 +185,75 @@ class JobDirs(unittest.TestCase):
         self.assertEqual([p for p in ROOT.iterdir()] if ROOT.exists() else [], [])
 
 
+class ConfiguredScratchRoot(unittest.TestCase):
+    """A scratch root configured in storage-roots.json (role scratch) or the policy's job_scratch_root is used, and
+    when its drive is missing the job is refused: never a silent fall back to $TMPDIR on the internal disk."""
+
+    def setUp(self):
+        p = mock.patch.object(S, "disk", healthy)
+        p.start()
+        self.addCleanup(p.stop)
+        self.base = Path(tempfile.mkdtemp(prefix="cfg-", dir=TMP))
+        self.vols = self.base / "Volumes"
+        self.vols.mkdir()
+        self.roots_file = HOME / "storage-roots.json"
+        env = mock.patch.dict(os.environ, {"SPLICE87_SCRATCH_ROOT": "", "SPLICE87_VOLUMES_DIR": str(self.vols)})
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("SPLICE87_STORAGE_ROOTS", None)
+        self.addCleanup(lambda: self.roots_file.unlink(missing_ok=True))
+        self.addCleanup(lambda: (HOME / "storage-policy.json").unlink(missing_ok=True))
+
+    def configure(self, path, kind="internal", role="scratch"):
+        self.roots_file.write_text(json.dumps({"roots": [{"name": "scratch", "path": str(path), "kind": kind,
+                                                          "role": role}]}))
+
+    def test_the_scratch_role_root_is_used(self):
+        root = self.base / "drive" / "Scratch"
+        root.mkdir(parents=True)
+        self.configure(root)
+        c = SC.scratch_choice()
+        self.assertEqual((c["path"], c["source"]), (root, "storage-roots"))
+        with SC.job_dir("sim", quiet=True) as d:
+            self.assertEqual(Path(d.path).parent, root)
+
+    def test_an_active_root_alone_does_not_become_scratch(self):
+        root = self.base / "Productions"
+        root.mkdir()
+        self.configure(root, role="active-productions")
+        self.assertEqual(SC.scratch_choice()["source"], "default")
+
+    def test_a_missing_scratch_drive_refuses_instead_of_falling_back(self):
+        root = self.base / "Gone Drive" / "Scratch"
+        self.configure(root, kind="external")
+        before = sorted(Path(tempfile.gettempdir()).glob("splice87-jobs/gone-*"))
+        with self.assertRaisesRegex(S.StorageRefused, r"(?s)scratch root .*unavailable.*never falls back"):
+            with SC.job_dir("gone", quiet=True):
+                self.fail("job ran without its scratch drive")
+        self.assertFalse(root.exists())
+        self.assertEqual(sorted(Path(tempfile.gettempdir()).glob("splice87-jobs/gone-*")), before)
+        rc = subprocess.run([sys.executable, str(SKILL / "scripts" / "scratch.py"), "root"], capture_output=True,
+                            text=True, env=dict(os.environ))
+        self.assertEqual(rc.returncode, 2, rc.stderr)
+        self.assertIn("UNAVAILABLE", rc.stderr)
+
+    def test_a_policy_scratch_root_on_an_unmounted_volume_is_refused(self):
+        stray = self.vols / "Scratch Disk"
+        stray.mkdir()                                   # a plain folder where the drive used to mount
+        (HOME / "storage-policy.json").write_text(json.dumps({"job_scratch_root": str(stray / "jobs")}))
+        c = SC.scratch_choice()
+        self.assertEqual(c["source"], "storage-policy")
+        with self.assertRaisesRegex(S.StorageRefused, "not mounted"):
+            with SC.job_dir("stray", quiet=True):
+                self.fail("job wrote to a stand-in folder")
+        self.assertFalse((stray / "jobs").exists())
+
+    def test_without_configuration_the_tmpdir_default_stays(self):
+        c = SC.scratch_choice({})
+        self.assertEqual((c["path"], c["source"]), (Path(tempfile.gettempdir()) / "splice87-jobs", "default"))
+        self.assertEqual(SC.scratch_problems(c), [])
+
+
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "needs ffmpeg")
 class StreamedMix(unittest.TestCase):
     @classmethod

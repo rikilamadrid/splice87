@@ -17,7 +17,8 @@ placeholder paths is assets/templates/storage-roots.example.json. Roots in prior
   kind          internal | external
   volume_uuid   optional; the volume must carry this UUID (diskutil / findmnt), so a swapped drive is refused
   min_free_gib  optional floor (default 0); below it the root is not chosen by `default` and long jobs are warned
-  role          active-productions | archive
+  role          active-productions | archive | scratch (job scratch for scratch.py; the first scratch root is used,
+                and a scratch root that is unavailable refuses the job rather than falling back to the internal disk)
   allow_fallback  internal roots only: true lets `default` choose this root while an external active root is unusable
                   (otherwise production never falls back to the internal disk silently)
 Without the file, the storage policy's `production_roots` are the roots (kind measured, role active-productions),
@@ -54,7 +55,7 @@ from splice_home import data_home  # noqa: E402
 GIB = 1024 ** 3
 MIB = 1024 ** 2
 KINDS = ("internal", "external")
-ROLES = ("active-productions", "archive")
+ROLES = ("active-productions", "archive", "scratch")
 CONFIG_FILE = "storage-roots.json"
 PERF_FILE = "storage-roots-perf.json"
 PERF_MAX_MIB = 4096
@@ -135,6 +136,11 @@ def configured(path=None):
 def active_paths(path=None):
     """The configured active-productions root paths (what storage.load_policy adds to production_roots)."""
     return [r["path"] for r in configured(path) if r["role"] == "active-productions"]
+
+
+def scratch_roots(path=None):
+    """The configured scratch-role roots, in priority order (scratch.py uses the first)."""
+    return [r for r in configured(path) if r["role"] == "scratch"]
 
 
 def roots(pol=None, path=None, probe=None):
@@ -321,6 +327,8 @@ def resolve(name, rs=None, probe=None):
     want = unicodedata.normalize("NFC", name).casefold()
     found, offline = [], []
     for st in sts:
+        if st["role"] == "scratch":
+            continue                                  # job scratch folders are never productions
         if not st["available"]:
             offline.append(st)
             continue

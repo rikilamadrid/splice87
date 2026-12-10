@@ -330,6 +330,21 @@ class Resolution(Base):
         with self.assertRaises(self.PR.Unavailable):
             self.PR.resolve("Other Film 1", probe=self.probe)
 
+    def test_a_scratch_role_root_is_scratch_only_never_a_production_root(self):
+        scratch = self.tmp / "Scratch Drive" / "Jobs"
+        scratch.mkdir(parents=True)
+        self.film(scratch, "My Film")                               # a job folder that happens to share the name
+        self.config([{"name": "studio", "path": str(self.ext), "kind": "external", "role": "active-productions"},
+                     {"name": "jobs", "path": str(scratch), "kind": "external", "role": "scratch"}])
+        self.film(self.ext, "My Film")
+        self.assertEqual([r["name"] for r in self.PR.scratch_roots()], ["jobs"])
+        self.assertEqual(self.PR.active_paths(), [str(self.ext)])
+        self.assertEqual(self.PR.resolve("My Film", probe=self.probe)["root"], "studio")
+        self.assertEqual(self.PR.default(probe=self.probe)["name"], "studio")
+        self.config([{"name": "x", "path": str(scratch), "kind": "external", "role": "temp"}])
+        with self.assertRaisesRegex(self.PR.RootsError, "role must be one of"):
+            self.PR.configured()
+
     def test_not_found_names_the_unavailable_roots_that_might_hold_it(self):
         self.standard()
         shutil.rmtree(self.ext.parent)
