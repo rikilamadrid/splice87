@@ -231,7 +231,16 @@
   "notice": "Adapted from Lemo-Opuscar by Lemomo (LemoLab), MIT (commit 8814b84, before v2.0.0); see LICENSES/THIRD-PARTY.md",
   "changed": "condensed; dialog boxes quote real speech, photographs never pixelated; no game assets; kit approximation without an indexed pixel renderer"
  },
- "resources": "light (kit renderer); a true indexed framebuffer is planned for the optional web backend",
- "validation": "compose and kit specs tested; style frames reviewed; pixel rendering, dither and palette stepping are not rendered yet (system fonts approximate the pixel face)",
- "status": "experimental"
+ "resources": "light (kit renderer) plus an independent ffmpeg pass for the framebuffer (scripts/style_looks.py pixel)",
+ "validation": "compose and kit specs tested; style frames reviewed; the indexed framebuffer (flat cells, palette set only, Bayer dither, 12 fps stepping) renders with style_looks.py pixel on generated stills and clips (tests/test_style_looks.py); system fonts still approximate the pixel face; founder review of the rendered look is pending, so the style stays experimental",
+ "status": "experimental",
+ "look": {
+  "id": "pixel",
+  "applies_to": "frames",
+  "params": {
+   "cell_px": 6,
+   "bayer": 2,
+   "step_fps": 12
+  }
+ }
 }

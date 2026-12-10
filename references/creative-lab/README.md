@@ -82,6 +82,10 @@ every photograph, the same map look or title treatment.
 | Subject cut-out, type behind the subject, 2.5D depth | `scripts/subject_mask.py`, kit `type_behind` / `cutout_depth` | working (K; Vision on generated figures only) |
 | Map treatments (chosen per film, Natural Earth only) | `scripts/map_treatments.py`, `motion_kit.py treatments` | working (K); topographic experimental |
 | Style library (compose, borrow facets, style frames) | `references/creative-lab/styles/`, `scripts/creative_styles.py` | working (K); riso and light table experimental |
+| Signature looks (riso plates, pixel framebuffer, CRT and glyph screen, light table and loupe, pop-up page), applied to style frames | `scripts/style_looks.py`, style `look` blocks | experimental (rendered and measured on generated media; the styles stay experimental until the director accepts the looks) |
+| Textured dissolve exit | `motion_lifecycle.py` exit `dissolve`, renderer `animate.dissolve` | working (K) |
+| Map delayed-bearing orbit and archival double-stroke border | `motion_kit.py` content `orbit`, treatment option `border_double` | working (K) |
+| Gesture sound envelopes (whoosh and impact as separate cues) and the 2-3 frame visual lead | `sound_plan.py gesture`, `sfx_synth.py whoosh`, `av_timeline.py lead / lead-check` | experimental / working (synthetic tests; no listening claimed) |
 | Creative identity across films (fingerprint, catalogue, near-repeat check, suggestions; declared and pixel facets) | `scripts/creative_identity.py`, `scripts/identity_pixels.py` | working (K; synthetic productions and videos) |
 | Shared audiovisual timeline (merge, to-cues, verify placement) | `scripts/av_timeline.py`, `references/creative-lab/timeline.md` | experimental (synthetic tests) |
 | Procedural web backend (optional: node + playwright-core + local Chrome) | `scripts/web_render.py`, `scripts/web/render.mjs`, `references/creative-lab/web-backend.md` | working (rendered on this Mac; skipped without the backend) |

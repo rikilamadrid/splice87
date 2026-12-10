@@ -232,7 +232,10 @@ def palette(name, fam):
 OPTIONS = {"highlight_alpha": (float, 0.0, 1.0), "highlight_width": (float, 0.0, 8.0), "border_alpha": (float, 0.0, 1.0),
            "glow": (bool, None, None), "glow_radius": (float, 0.0, 40.0), "glow_intensity": (float, 0.0, 2.0), "label_scale": (float, 0.5, 3.0), "sub_scale": (float, 0.4, 1.5), "graticule": (bool, None, None),
            "graticule_alpha": (float, 0.0, 1.0), "relief_brightness": (float, -0.5, 0.5), "relief_contrast": (float, 0.5, 2.0),
-           "relief_saturation": (float, 0.0, 2.0), "relief_tint": (str, None, None), "relief_steps": (int, 3, 12)}
+           "relief_saturation": (float, 0.0, 2.0), "relief_tint": (str, None, None), "relief_steps": (int, 3, 12),
+           "border_double": (bool, None, None)}
+# border_double: the archival double stroke on highlighted borders (a heavy line with a thin feathered companion a few
+# pixels inside it, after old printed atlases). Regions too small to carry two lines get the single line.
 
 
 def check_options(options):

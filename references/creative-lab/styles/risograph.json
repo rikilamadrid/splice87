@@ -212,7 +212,15 @@
   "notice": "Adapted from Lemo-Opuscar by Lemomo (LemoLab), MIT (commit 8814b84, before v2.0.0); see LICENSES/THIRD-PARTY.md",
   "changed": "condensed; adapted to personal films (photographs keep their colour); kit-native approximation without a print shader"
  },
- "resources": "light (kit renderer); a true halftone/plate shader is planned for the optional web backend",
- "validation": "compose and kit specs tested; halftone and plate separation are not rendered yet",
- "status": "experimental"
+ "resources": "light (kit renderer) plus an independent ffmpeg pass for the print surface (scripts/style_looks.py riso)",
+ "validation": "compose and kit specs tested; halftone plates, misregistration and overprint render with style_looks.py riso on generated stills and clips (tests/test_style_looks.py); founder review of the rendered look is pending, so the style stays experimental",
+ "status": "experimental",
+ "look": {
+  "id": "riso",
+  "applies_to": "frames",
+  "params": {
+   "dot_px": 7,
+   "misreg_px": 3
+  }
+ }
 }

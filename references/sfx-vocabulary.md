@@ -19,6 +19,7 @@ Use a sound when a viewer could picture the physical act. If not, leave it out. 
 | `shutter` | a photo freezes, as if taken | the photo is simply shown |
 | `typewriter-key`, `typewriter-bell` | typed text on screen (one key per word at most); the bell is a rare full stop | long passages; never a key per character |
 | `air-soft` | a camera move of 1 s or more | short moves; a cut; at most one per 4 s |
+| `whoosh` | an object, title or transition visibly crosses the frame; any length, sized by the gesture, loudest at 54 % (on the visual speed peak); planned by `sound_plan.py gesture` with its impact as a separate cue | a camera creep; a quiet or reflective film; a cut that needs no help; more than one per beat |
 | `swell` | a reveal that needs a breath (title, map, chapter), up to 2 s | under music that already rises; do not use as a riser for energy |
 | `soft-impact` | a title lands with weight | no cinematic boom; one per chapter at most |
 | `room-tone`, `paper-room` | a quiet bed where a graphic sits in silence; the second adds faint paper handling | a place with its own real bed (`sound-design.md` §3) |

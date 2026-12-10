@@ -6,6 +6,17 @@ All notable changes to SPLICE87 (formerly Film Editor), by Lamadrid Labs. The fo
 - **MINOR**: new backward-compatible capabilities and integrations.
 - **MAJOR**: breaking changes, with migration instructions.
 
+## Unreleased
+
+### Added
+
+- Creative Lab (#50): `scripts/style_looks.py` renders the signature surfaces five styles name but the kit cannot draw, as independent ffmpeg passes over stills and clips: riso (two halftone spot-ink plates, misregistered, overprinted on paper), pixel (an indexed framebuffer in the palette set, Bayer dither, 12 fps steps), crt and ascii-crt (afterglow, bloom, aperture mask, scanlines, curvature; a built-in 5x7 glyph density grid), light-table (a backlit transparency with a travelling loupe) and popup (a card hinged on the fold, rising with perspective, shadow and depth of field). Risograph, ascii-crt, pixel-rpg, archive-light-table and paper-popup name their look; `creative_styles.py frames` applies it to the style frames. The styles stay experimental until the director accepts the rendered looks.
+- A textured dissolve exit: `dissolve` in the lifecycle vocabulary (8-14 frames, long ease tail, cleared before the exit ends) and the renderer's `animate.dissolve`, which eats any layer away through a fixed noise texture.
+- Maps: a delayed-bearing orbit (`orbit` on `globe_zoom` and `region_highlight`: 8-35 degrees, starting a quarter to two fifths into the arrival push), with billboard labels that stay upright and rasters drawn past the frame under a roll; `route_map` refuses it. The `border_double` treatment option draws the archival double stroke, a thin feathered companion inside the subject's border.
+- Sound: a `whoosh` synth category (any length, loudest at 54 %); `sound_plan.py gesture` plans a whoosh sized by the gesture with `prepare`, `cross` and `release` markers on the visual speed peak and a separate impact where the motion stops, shortened so tails clear the next sound; `sound_plan.py check` refuses an envelope whose tail overruns, whose peak misses its cross or that peaks on an impact.
+- `av_timeline.py lead` keys picture 2-3 frames ahead of its sounds; `lead-check` reports visual hits that land late or early.
+- Six Creative Lab recipes for these techniques; `tests/test_style_looks.py` and `tests/test_creative_wave2b.py` (synthetic and generated media; renders on macOS).
+
 ## 1.30.0 — 2026-12-10
 
 Release notes: [docs/releases/1.30.0.md](docs/releases/1.30.0.md).

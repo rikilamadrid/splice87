@@ -744,6 +744,39 @@ class K:
             z.append({"f": self.f(t0), "v": z[-1]["v"]})
         z.append({"f": self.f(t1), "v": round(z[-1]["v"] + amount, 4), "ease": ease})
 
+    def orbit(self, spec, t0, t1):
+        """A delayed-bearing orbit (Creative Lab wave 2b): the camera rolls `deg` degrees as the push completes, starting
+        `delay` of the move after it began (the bearing lags the zoom, so the place is brought out rather than spun).
+        spec: true (22 degrees, delay 0.33) or {"deg": 8..35 or -35..-8, "delay": 0.25..0.4}. Every text layer and every
+        geo layer carrying labels becomes a billboard, so names stay upright while the map turns under them."""
+        if spec is None or spec is False:
+            return None
+        o = {"deg": 22.0, "delay": 0.33} if spec is True else dict(spec) if isinstance(spec, dict) else None
+        if o is None:
+            raise KitError("orbit is true or {deg, delay}")
+        unknown = set(o) - {"deg", "delay"}
+        if unknown:
+            raise KitError(f"orbit takes deg and delay, not {', '.join(sorted(unknown))}")
+        deg, delay = float(o.get("deg", 22.0)), float(o.get("delay", 0.33))
+        if not 8.0 <= abs(deg) <= 35.0:
+            raise KitError("orbit deg must be 8 to 35 degrees either way: less reads as drift, more turns labels and "
+                           "north far enough to disorient")
+        if not 0.25 <= delay <= 0.4:
+            raise KitError("orbit delay is the share of the move before the bearing starts: 0.25 to 0.4")
+        if t1 - t0 < 1.5:
+            raise KitError("an orbit needs a camera move of at least 1.5 s")
+        ts = t0 + delay * (t1 - t0)
+        self.cam["rot"] = [{"f": 0, "v": 0.0}, {"f": self.f(ts), "v": 0.0}, {"f": self.f(t1), "v": round(deg, 3), "ease": "inOutCubic"}]
+        for L in self.layers:
+            if L.get("type") == "text" and L.get("z", 1) != 0:
+                L["billboard"] = True
+            elif L.get("type") == "geo" and (L.get("areaLabels") or L.get("markers")):
+                L["billboard"] = True
+        rec = {"deg": round(deg, 3), "delay": delay, "starts_s": round(ts, 3), "ends_s": round(t1, 3),
+               "move_s": [round(t0, 3), round(t1, 3)], "labels": "billboard (upright)"}
+        self.meta["orbit"] = rec
+        return rec
+
     def camera_move(self, t0, t1, amount=None):
         """The family's camera behaviour on whatever is held: a creep (slow push), a drift (push plus a slow lateral slide) or a stepped push."""
         amount = self.mo.get("push", 0.05) if amount is None else amount
@@ -2673,6 +2706,12 @@ def region_layer(k, view, scale, names, color, t, draw_s, labels=None, glow=True
                      "hi": [{"f": k.f(t + draw_s * 0.55), "v": 0}, {"f": k.f(t + draw_s * 0.55 + 1.3), "v": 1, "ease": "outCubic"}]}}
     if labels:
         L["areaLabels"] = labels
+    if m.get("border_double") and not quiet:
+        # the archival double stroke (wave 2b): a thin feathered companion inside the heavy border, reading as one line at
+        # distance and as a glow close up; its offset grows a little with the line weight
+        w = float(L["highlightWidth"])
+        L["highlightDouble"] = {"offset": round(max(3.0, 1.4 * w + 1.0), 2), "width": 1.6, "blur": 1.5,
+                                "opacity": 0.65, "color": color}
     return k.add(L, base), admin
 
 
@@ -2983,6 +3022,8 @@ def timeline_route(k, ct, view, places, route_pts, kind, has_hi, has_counter, n_
 
 
 def c_route_map(k, ct, freeze_at=None):
+    if ct.get("orbit"):
+        raise KitError("orbit is for arriving at one place (globe_zoom, region_highlight); turning a long route disorients")
     map_ground(k)
     places = resolve_places(k, ct)
     kind = ct.get("route_kind", "symbolic")
@@ -3178,6 +3219,9 @@ def c_region_highlight(k, ct, freeze_at=None):
                base="map-label", shadow={}, glow=glow, color=k.pal["ink"])
     if freeze_at is None:
         k.camera_move(0.8, end, k.mo.get("push", 0.05))
+        k.orbit(ct.get("orbit"), 0.8, end)
+    elif ct.get("orbit"):
+        raise KitError("orbit is for a map that holds on screen; a map window freezes its map")
     k.meta["honesty"]["borders"] = "Natural Earth admin-0 boundaries as drawn by Natural Earth (public domain); check any border the story depends on"
     return end
 
@@ -3250,6 +3294,7 @@ def c_globe_zoom(k, ct):
         if L["type"] == "text":
             L.setdefault("animate", {})["fade"] = [{"f": k.f(end) - k.f(0.55), "v": 1}, {"f": k.f(end), "v": 0}]
     k.camera_move(t_x + x_dur, end, k.mo.get("push", 0.05))
+    k.orbit(ct.get("orbit"), t_x + x_dur, end)
     k.meta["globe"] = {"from": frm, "to": to, "region_view": view, "region_span_deg": span, "visible_span_deg": round(sl if not k.vertical else sa, 3),
                        "highlight": "none (explicit empty list)" if explicit_none else (hl or "unset")}
     k.meta["preview_t"] = [1.0, 2.6, t_x + 0.75, t_mark + 0.5, t_text + 1.2, end - 1.0]
@@ -4142,9 +4187,11 @@ COMPONENTS = {
         "region_label_dy?": "0: slide a highlighted region's name by a fraction of the frame height, -0.3..0.3 (positive down, negative up); warns if the name leaves the frame or lands on another label or marker"}},
     "globe_zoom": {"fn": c_globe_zoom, "opaque": True, "job": "arrive at a place from space", "schema": {
         "to": "place name (Natural Earth) or {name, lon, lat}", "from?": "[lon, lat, zoom]",
-        "region_span_deg?": "24: degrees visible across the frame's long side when the zoom ends (7 = a city and its surroundings; relief softens below about 15)", "highlight?": "[names]; an explicit [] means no country fill and no border emphasis", "country?": "to disambiguate", "hold_s?": "3"}},
+        "region_span_deg?": "24: degrees visible across the frame's long side when the zoom ends (7 = a city and its surroundings; relief softens below about 15)", "highlight?": "[names]; an explicit [] means no country fill and no border emphasis", "country?": "to disambiguate", "hold_s?": "3",
+        "orbit?": "true or {deg: 8-35, delay: 0.25-0.4}: the bearing turns as the arrival push completes, labels stay upright"}},
     "region_highlight": {"fn": c_region_highlight, "opaque": True, "job": "say which countries or regions the story is about", "schema": {
-        "regions": "[country names]", "counter?": "[country names]", "label?": "a line of type", "duration_s?": "total", "hold_s?": "3.2"}},
+        "regions": "[country names]", "counter?": "[country names]", "label?": "a line of type", "duration_s?": "total", "hold_s?": "3.2",
+        "orbit?": "true or {deg: 8-35, delay: 0.25-0.4}: a delayed-bearing orbit over the push (labels stay upright)"}},
     "annotate": {"fn": c_annotate, "opaque": False, "job": "point at something in footage or a still", "schema": {
         "items": "[{kind: arrow|circle|underline|bracket|box, at: [x, y] | rect: [x, y, w, h], text?, hand?: bool, from?: [x, y]}] frame fractions",
         "gap_s?": "seconds between items (>= 1.5)", "hold_s?": "2.2"}},
