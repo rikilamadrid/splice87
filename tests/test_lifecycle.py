@@ -193,6 +193,23 @@ class Transitions(Base):
                               delivery=stub("definitive", [waiver]))
         self.assertEqual(doc["history"][-1]["evidence"]["delivery"]["exceptions"], [dict(waiver)])
 
+    def test_approval_records_open_findings_and_the_directors_statements_separately(self):
+        self.set("editing")
+        self.set("review")
+        acc = {k: {"approved_by": "director", "at": "2026-12-10", "statement": "archive exactly as delivered"}
+               for k in ("creative_approval", "archival_authorization")}
+        found = [{"facet": "factual verification", "class": "unresolved", "code": "place-unresolved", "item": "a",
+                  "finding": "no GPS"}]
+        d = lambda prod: {"ok": True, "problems": [], "verified": [], "stage": "definitive", "exceptions": [],  # noqa: E731
+                          "open_findings": found, "director_acceptance": acc,
+                          "facets": {"factual_verification": "open findings carried forward"}}
+        doc, _ = L.transition(self.prod, "approved", "me", self.pol, approved_by="director", deliverables=["Film Master"],
+                              delivery=d)
+        ev = doc["history"][-1]["evidence"]["delivery"]
+        self.assertEqual(ev["open_findings"], found)
+        self.assertEqual(ev["director_acceptance"], acc)
+        self.assertEqual(ev["exceptions"], [])
+
     def test_by_is_required(self):
         with self.assertRaisesRegex(L.Refused, "--by"):
             L.transition(self.prod, "editing", " ", self.pol)

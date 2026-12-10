@@ -423,6 +423,71 @@ class PackageCheck(Base):
         (self.root / "editing/facts-inventory.json").write_text(json.dumps(inv))
         self.assertIn("[unresolved] claim-unsupported", self.problems()[0])
 
+    def _accepted(self, p, keys=("creative_approval", "archival_authorization")):
+        p["director_acceptance"] = {k: {"approved_by": "Director", "at": "2026-12-10",
+                                        "statement": "approved for archival exactly as delivered"} for k in keys}
+        return p
+
+    def test_archival_authorization_keeps_factual_findings_open_never_approved(self):
+        plan = {"video": [{"kind": "clip", "id": "a", "src": "a.mp4", "t0": 0, "t1": 2,
+                           "claims": [{"kind": "date", "value": "2025-08-01"}]}]}
+        inv = {"sources": [{"src": "a.mp4", "captured_at": "2025-07-01T10:00:00Z"}]}
+        (self.root / "editing/plan.json").write_text(json.dumps(plan))
+        (self.root / "editing/facts-inventory.json").write_text(json.dumps(inv))
+        p = self.pkg()
+        p["factual_integrity"] = {"plan": "editing/plan.json", "inventory": "editing/facts-inventory.json"}
+        self.write(self._accepted(p, ("creative_approval",)))     # creative approval alone does not authorise archival
+        self.assertIn("[contradiction] date-contradicted", self.problems()[0])
+        self.write(self._accepted(p))
+        text, r = self.problems()
+        self.assertTrue(r["ok"], text)
+        self.assertEqual([(f["facet"], f["code"]) for f in r["open_findings"]], [("factual verification", "date-contradicted")])
+        self.assertEqual(r["exceptions"], [])                      # never manufactured into per-claim approvals
+        self.assertEqual(r["facets"]["factual_verification"], "open findings carried forward")
+        self.assertTrue(any("open finding(s) carried forward" in v for v in r["verified"]))
+
+    def test_archival_authorization_still_needs_the_fact_check_run_and_technical_validation(self):
+        p = self._accepted(self.pkg())
+        del p["factual_integrity"]
+        self.write(p)
+        self.assertIn("needs factual_integrity", self.problems()[0])
+        p = self._accepted(self.pkg())
+        self.write(p)
+        (self.root / "exports/qa/instagram.qa.json").write_text(json.dumps({"results": [{"level": "FAIL", "check": "true peak"}]}))
+        self.assertIn("instagram technical QA fails: true peak", self.problems()[0])
+
+    def test_reviewer_failed_sections_become_open_findings_but_a_stale_review_still_blocks(self):
+        import story_review
+        master = self.root / "exports/Synthetic Trip master.mp4"
+        rec = story_review.review_init(master, "Independent", "Editor")
+        for c in story_review.CATEGORIES:
+            rec["observations"][c].update(status="pass", at=["00:00:03"])
+        rec["observations"]["framing"].update(status="fail", notes="title over a face at 0:03")
+        (self.root / "editing/review-record.json").write_text(json.dumps(rec))
+        p = self.pkg()
+        p["creative_review"]["record"] = "editing/review-record.json"
+        self.write(p)
+        self.assertIn("the reviewer failed it", self.problems()[0])
+        self.write(self._accepted(p))
+        text, r = self.problems()
+        self.assertTrue(r["ok"], text)
+        self.assertEqual([f["facet"] for f in r["open_findings"]], ["creative review"])
+        self.assertFalse(any("bound to the final master" in v for v in r["verified"]))   # not reported as a pass
+        master.write_bytes(master.read_bytes() + b"\0")
+        self.assertTrue(any("stale review" in x for x in self.problems()[1]["problems"]))
+
+    def test_director_acceptance_must_be_signed_dated_and_stated(self):
+        p = self.pkg()
+        p["director_acceptance"] = {"creative_approval": {"approved_by": "Director", "at": "2026-12-10"}}
+        self.write(p)
+        self.assertIn("the director's statement", self.problems()[0])
+        p["director_acceptance"] = {"archival_authorization": {"approved_by": "Director", "at": "soon", "statement": "ok"}}
+        self.write(p)
+        self.assertIn("must be a date", self.problems()[0])
+        p["director_acceptance"] = {"factual_approval": {}}
+        self.write(p)
+        self.assertIn("unknown key", self.problems()[0])
+
     def test_video_integrity_and_qa(self):
         f = self.root / "exports/Synthetic Trip youtube.mp4"
         f.write_bytes(f.read_bytes()[: f.stat().st_size // 3])                          # truncated

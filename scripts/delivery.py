@@ -28,11 +28,26 @@ Package (exports/delivery.json, paths relative to the project root):
                        "exception": {"reason": "...", "approved_by": "...", "at": "YYYY-MM-DD"}},   (instead of a record)
    "factual_integrity": {"plan": "editing/plan.json", "inventory": "editing/facts-inventory.json"},
                                           (or {"not_applicable": {"reason", "approved_by", "at"}}; fact_check.py)
+   "director_acceptance": {"creative_approval": {"approved_by": "...", "at": "YYYY-MM-DD", "statement": "..."},
+                           "archival_authorization": {"approved_by": "...", "at": "YYYY-MM-DD", "statement": "..."}},
+                                          (optional; see "Four separate facts" below)
    "stage": "definitive"}                                          ("review" for an intermediate review export)
 
 A DEFINITIVE delivery (the default, and what lifecycle approval runs) needs a valid creative review record bound to
 the exact master, or a documented exception; missing creative evidence never passes as a finished film. An
 intermediate review export (`"stage": "review"`) may leave it out, with a warning.
+
+Four separate facts, never merged into one "pass":
+  1. technical validation   exports, QA records, assets, safe areas, project: always blocking.
+  2. factual verification   fact_check.py findings: blocking, unless the director authorised archival (4).
+  3. creative approval      the director's acceptance of the cut (director_acceptance.creative_approval).
+  4. archival authorization the director's word that the approved deliverables may be archived as delivered
+                            (director_acceptance.archival_authorization).
+With BOTH 3 and 4 recorded, the fact check must still have been run ({plan, inventory}) and the creative review must
+still exist, but their findings (fact-check `fail` findings, and sections the independent reviewer failed) become
+`open_findings`: carried forward with the package, the lifecycle record and the archive, never converted into
+exceptions or passes, and never attributed to the director as factual approvals. Integrity problems of the review
+record (stale or wrong export, malformed, reviewer = author) stay blocking.
 
 `check` verifies presence, integrity (ffprobe + a full demux for video), dimensions and aspect (YouTube thumbnail
 >= 1280x720, 16:9, JPG under 2 MB; Instagram cover 1080x1920), the safe-area sidecar of every asset (key text and
@@ -668,7 +683,10 @@ def check(root, package=None):
         else:
             verified.append(f"independent creative review by {cr['reviewer']}")
     stage = pkg.get("stage", "definitive")
-    exceptions = []
+    exceptions, open_findings = [], []
+    acceptance, acceptance_problems = director_acceptance(pkg.get("director_acceptance"))
+    problems += acceptance_problems
+    archival_ok = bool(acceptance.get("creative_approval") and acceptance.get("archival_authorization"))
     if stage not in STAGES:
         problems.append(f"stage {stage!r}: use one of {', '.join(STAGES)}")
     if not cr.get("record"):
@@ -707,8 +725,12 @@ def check(root, package=None):
                 plan_rel = cr.get("plan")                         # optional: also checks the plan hash recorded at review
                 plan_file = path(plan_rel, "creative review plan") if plan_rel else None
                 found = story_review.review_check(rec, master, plan_file)
+                creative = [x for x in found if ": the reviewer failed it: " in x]
+                if archival_ok and creative:        # creative findings the director accepted stay open, not passed
+                    open_findings += [{"facet": "creative review", "finding": x} for x in creative]
+                    found = [x for x in found if x not in creative]
                 problems += [f"creative review record: {x}" for x in found]
-                if not found:
+                if not found and not creative:
                     verified_review = rec
                     verified.append("creative review record bound to the final master (sha256)")
     # factual integrity: what the film claims must agree with its evidence (fact_check.py)
@@ -735,8 +757,12 @@ def check(root, package=None):
                     rep = None
                     problems.append(f"factual integrity: cannot read the plan or inventory ({e})")
                 if rep:
-                    problems += [f"factual integrity [{x['class']}] {x['code']}: {x['message']}"
-                                 for x in rep["findings"] if x["severity"] == "fail"]
+                    failing = [x for x in rep["findings"] if x["severity"] == "fail"]
+                    if archival_ok:                 # preserved transparently as open findings, never as approvals
+                        open_findings += [{"facet": "factual verification", "class": x["class"], "code": x["code"],
+                                           "item": x.get("item"), "finding": x["message"]} for x in failing]
+                    else:
+                        problems += [f"factual integrity [{x['class']}] {x['code']}: {x['message']}" for x in failing]
                     exceptions += [dict(x, what="factual integrity") for x in rep["exceptions"]]
                     kinds = {c: sum(1 for x in rep["findings"] if x["class"] == c) for c in
                              ("contradiction", "unresolved", "illustrative", "exception")}
@@ -747,8 +773,47 @@ def check(root, package=None):
     )
     problems += problems_di
     verified += verified_di
+    if open_findings:
+        verified.append(f"WARNING: {len(open_findings)} open finding(s) carried forward under the director's archival "
+                        "authorization (not passes, not exceptions)")
+    for k in ("creative_approval", "archival_authorization"):
+        if acceptance.get(k):
+            verified.append(f"{k.replace('_', ' ')}: {acceptance[k]['approved_by']} on {acceptance[k]['at']}")
     return {"ok": not problems, "problems": problems, "verified": verified, "package": str(pkg_path),
-            "stage": stage, "exceptions": exceptions}
+            "stage": stage, "exceptions": exceptions, "open_findings": open_findings,
+            "director_acceptance": acceptance,
+            "facets": {"technical_validation": "blocking", "factual_verification":
+                       ("open findings carried forward" if any(f["facet"] == "factual verification" for f in open_findings)
+                        else "no open findings"),
+                       "creative_approval": bool(acceptance.get("creative_approval")),
+                       "archival_authorization": bool(acceptance.get("archival_authorization"))}}
+
+
+def director_acceptance(block):
+    """The director's creative approval and archival authorization: two separate, signed, dated statements."""
+    if block is None:
+        return {}, []
+    if not isinstance(block, dict):
+        return {}, ["director_acceptance: an object with creative_approval and/or archival_authorization"]
+    out, problems = {}, []
+    for k in ("creative_approval", "archival_authorization"):
+        v = block.get(k)
+        if v is None:
+            continue
+        if not (isinstance(v, dict) and all(isinstance(v.get(f), str) and v[f].strip()
+                                            for f in ("approved_by", "at", "statement"))):
+            problems.append(f"director_acceptance.{k}: give approved_by, at (YYYY-MM-DD) and the director's statement")
+            continue
+        try:
+            datetime.date.fromisoformat(v["at"])
+        except ValueError:
+            problems.append(f"director_acceptance.{k}: `at` must be a date (YYYY-MM-DD)")
+            continue
+        out[k] = {f: v[f].strip() for f in ("approved_by", "at", "statement")}
+    unknown = sorted(set(block) - {"creative_approval", "archival_authorization"})
+    if unknown:
+        problems.append(f"director_acceptance: unknown key(s) {', '.join(unknown)}")
+    return out, problems
 
 
 def duration_cap_evidence(items, artifact_durations):
