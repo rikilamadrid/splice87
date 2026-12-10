@@ -1008,6 +1008,9 @@ class Builder:
         self.progress = progress or Progress(None, len(vids) + len(auds), every=0, stream=None)
         self.host = {}
         self.repair = bool(getattr(args, "repair", False))
+        self.middle_slot = bool(getattr(args, "middle_slot", False))
+        self.middle_key = None                   # the one repair placement allowed to land before a later neighbour
+        self.duration = None                     # the sequence duration of the last full read, when reported
         self.repaired = []
         self.project_path = None
         self.light_active = None                 # None until the first routine check tells whether get_project_info names the active sequence
@@ -1233,6 +1236,8 @@ class Builder:
             if self.seqid is not None and snapshot.get("sequence") != self.seqname:
                 raise BuildError(f"timeline readback is for {snapshot.get('sequence')!r}, expected {self.seqname!r}", 2)
             self._clips = snapshot["clips"]
+            duration = snapshot.get("duration")
+            self.duration = duration if type(duration) in (int, float) else None
             self.sync(self._clips)
         return self._clips
 
@@ -1341,6 +1346,21 @@ class Builder:
             raise BuildError(f"Premiere did not return the expected new sequence ID for {self.seqname!r}", 2)
         self.j.done(key, id=current["id"])
         return current
+
+    def checkpoint_copy(self, key, label):
+        """create_checkpoint, journaling the one sequence it adds (when it adds one) as this build's temporary sequence:
+        the ownership record native_retention needs to remove it later, only with this build's own sequence. A step that
+        adds anything else is journaled as unattributed, and what it added stays the director's."""
+        before = {str(q.get("id")) for q in self.call("get_sequences")}
+        self.call("create_checkpoint", label=label)
+        new = [q for q in self.call("get_sequences") if str(q.get("id")) not in before and str(q.get("id")) != str(self.seqid)]
+        if len(new) == 1 and isinstance(new[0].get("id"), str) and label.casefold() in str(new[0].get("name")).casefold():
+            self.j.append(ev="temp-sequence", key=key, id=new[0]["id"], name=new[0]["name"], of=self.seqid,
+                          ofName=self.seqname)
+        elif new:
+            self.j.append(ev="temp-sequence-unattributed", key=key,
+                          sequences=[dict(id=q.get("id"), name=q.get("name")) for q in new])
+        return {}
 
     # ---- journalled steps ----
     def step(self, key, info, do, verify=None, safe=False, adopt=None):
@@ -1725,7 +1745,8 @@ class Builder:
     def placement_locks(self, want, clips):
         if any(c.get("clipId") is None for c in clips):
             raise self.placement_error(want, "connector did not identify every existing clip")
-        self.require_clear_target(want, clips)
+        if self.middle_key is None:
+            self.require_clear_target(want, clips)
         other = "audio" if want["trackType"] == "video" else "video"
         # Native range setters can clamp or ignore marks. Protect occupied
         # opposite lanes beyond the requested end as well as inside the range.
@@ -1815,7 +1836,10 @@ class Builder:
             raise self.placement_error(want, "repair refused: the clip belongs to another item")
         # A long overwrite can damage a later neighbour before readback detects it. Check the same lane bound as
         # a new placement, before removing even the clip we intend to repair.
-        self.require_clear_target(want, [c for c in clips if clip is None or c["clipId"] != clip["clipId"]])
+        others = [c for c in clips if clip is None or c["clipId"] != clip["clipId"]]
+        if self.middle_slot and self.later_neighbours(want, others):
+            return self.repair_middle_slot(key, kind, item, track, node_id, want, clip)
+        self.require_clear_target(want, others)
         if self.production or self.a.save:
             self.durable_save([])
         n = 1 + sum(1 for r in self.j.records if r.get("ev") == "repair" and r.get("key") == key)
@@ -1829,6 +1853,128 @@ class Builder:
         res = self.place_checked(f"{key}#r{n}", kind, item, track, node_id, want, {}, fresh, False)
         self.j.done(key, clipId=res["clipId"], halves_removed=res.get("halves_removed", 0), repaired=True)
         self.repaired.append(dict(item=item.get("id") or item["src"], was=clip and clip["clipId"], now=res["clipId"]))
+        return res
+
+    def later_neighbours(self, want, clips):
+        """Clips on the target lane that end after the insertion point: what a clamped or extended overwrite could reach."""
+        return [c for c in clips if c["trackType"] == want["trackType"] and c["trackIndex"] == want["trackIndex"]
+                and c["end"] > want["start"] + READBACK_SECONDS]
+
+    def owned_clip_ids(self):
+        """Clip IDs this build's journal recorded as its own finished placements."""
+        return {str(r["clipId"]) for r in self.j.records if r.get("ev") == "done" and r.get("clipId") is not None}
+
+    def middle_slot_refusal(self, want, why):
+        self.j.append(ev="middle-slot-refused", start=want["start"], track=[want["trackType"], want["trackIndex"]],
+                      reason=why)
+        return self.placement_error(want, f"middle-slot repair refused: {why}; nothing was changed")
+
+    def middle_slot_evidence(self, want, clip):
+        """A full read of the timeline and the proof the guarded middle-slot repair stands on: every clip identified
+        once, a reported sequence duration, and later same-lane neighbours that this build's journal placed. Raises,
+        with nothing sent, when any of it cannot be proven."""
+        self._clips = None
+        clips = self.actual()
+        ids = [c.get("clipId") for c in clips]
+        if any(cid is None for cid in ids):
+            raise self.middle_slot_refusal(want, "the connector did not identify every clip")
+        if len(set(map(str, ids))) != len(ids):
+            raise self.middle_slot_refusal(want, "clip IDs repeat in the timeline readback, so neighbours cannot be "
+                                           "told apart")
+        if self.duration is None:
+            raise self.middle_slot_refusal(want, "the connector does not report the sequence duration, so a shortened "
+                                           "sequence could not be detected")
+        current = None
+        if clip is not None:
+            current = next((c for c in clips if c["clipId"] == clip["clipId"]), None)
+            if current is None or clip_differences(clip, current):
+                raise self.middle_slot_refusal(want, "the damaged clip changed between reads")
+            if current["clipId"] in self.claimed:
+                raise self.middle_slot_refusal(want, "the clip belongs to another item")
+        others = [c for c in clips if current is None or c["clipId"] != current["clipId"]]
+        later = self.later_neighbours(want, others)
+        inside = [c for c in later if c["start"] < want["end"] - READBACK_SECONDS]
+        if inside:
+            raise self.middle_slot_refusal(want, "the slot is not empty ("
+                                           + ", ".join(str(c.get("name")) for c in inside[:3]) + ")")
+        owned = self.owned_clip_ids()
+        foreign = [c for c in later if str(c["clipId"]) not in owned]
+        if foreign:
+            raise self.middle_slot_refusal(want, "a later same-lane neighbour was not placed by this build ("
+                                           + ", ".join(str(c.get("name")) for c in foreign[:3]) + ")")
+        return clips, others, later
+
+    def middle_slot_stop(self, want, stage, problems, save):
+        self.j.append(ev="middle-slot-failed", stage=stage, problems=problems[:20], restore=(save or {}).get("path"))
+        where = f"the verified save taken before it ({save['path']})" if save else "the verified save taken before it"
+        return BuildError(f"{want['name']} at {want['start']:.6f}s: middle-slot repair stopped after the {stage}: "
+                          + "; ".join(problems[:5]) + f". Nothing was saved. Close the project without saving and "
+                          f"reopen {where}; then inspect the timeline before continuing", 2 if self.resume else 6)
+
+    def middle_slot_check(self, want, stage, before, duration, save, *, gone=None, placed=None):
+        """After each mutation: a full read in which every other clip keeps its ID, track and bounds, the sequence keeps
+        its duration, and only the expected clip went away or arrived."""
+        self._clips = None
+        now = self.actual()
+        problems = []
+        live = {c["clipId"]: c for c in now}
+        if gone is not None and gone in live:
+            problems.append(f"the removed clip {gone} is still on the timeline")
+        for cid, c in before.items():
+            if cid not in live:
+                problems.append(f"neighbour {c.get('name')} ({cid}) is missing")
+            elif clip_differences(c, live[cid]):
+                problems.append(f"neighbour {c.get('name')} ({cid}): " + "; ".join(clip_differences(c, live[cid])))
+        extra = [c for cid, c in live.items() if cid not in before and cid != placed]
+        problems += [f"unexpected clip {c.get('clipId')} ({c.get('name')} {c.get('trackType')} {c.get('trackIndex')})"
+                     for c in extra]
+        if self.duration is None:
+            problems.append("the connector stopped reporting the sequence duration")
+        elif abs(self.duration - duration) > READBACK_SECONDS:
+            problems.append(f"the sequence duration changed from {duration:.6f}s to {self.duration:.6f}s")
+        if problems:
+            raise self.middle_slot_stop(want, stage, problems, save)
+        return now
+
+    def repair_middle_slot(self, key, kind, item, track, node_id, want, clip):
+        """Guarded repair of a slot with later same-lane neighbours (opt-in: --middle-slot). Refused, with nothing sent,
+        unless a full read identifies every clip once, reports the sequence duration, and shows the later neighbours are
+        this build's own placements. Then: a verified save (the rollback point), an explicit no-ripple removal of the
+        damaged clip, the placement, and after each step a full read proving every neighbour kept its ID and bounds and
+        the sequence kept its duration. Any difference stops the build without saving and names the save to reopen.
+        Fake-connector tested only: native acceptance in a disposable project is still required."""
+        if not (self.production or self.a.save):
+            raise self.middle_slot_refusal(want, "it needs a verified save to return to: pass --save (or run as a "
+                                           "production build)")
+        self.middle_slot_evidence(want, clip)
+        save = self.durable_save([])
+        clips, others, later = self.middle_slot_evidence(want, clip)   # again, after the save: nothing moved
+        duration = self.duration
+        before = {c["clipId"]: c for c in others}
+        n = 1 + sum(1 for r in self.j.records if r.get("ev") == "repair" and r.get("key") == key)
+        self.j.append(ev="repair", key=key, was=clip and clip["clipId"], n=n, middle_slot=True,
+                      problems=["missing"] if clip is None else clip_differences(want, clip)
+                      or ["the audio levels differ from the planned curve"],
+                      neighbours=sorted(str(c["clipId"]) for c in later), duration=duration,
+                      restore=(save or {}).get("path"))
+        if clip is not None:
+            self.verify_active()
+            self.call("remove_clip", clipId=clip["clipId"], includeLinked=False, ripple=False)
+            fresh = self.middle_slot_check(want, "removal", before, duration, save, gone=clip["clipId"])
+        else:
+            fresh = clips
+        self.middle_key = f"{key}#r{n}"
+        try:
+            res = self.place_checked(self.middle_key, kind, item, track, node_id, want, {}, fresh, False)
+        except BuildError as e:
+            raise self.middle_slot_stop(want, "placement", [str(e)], save) from e
+        finally:
+            self.middle_key = None
+        self.middle_slot_check(want, "placement", before, duration, save, placed=res["clipId"])
+        self.j.done(key, clipId=res["clipId"], halves_removed=res.get("halves_removed", 0), repaired=True,
+                    middle_slot=True)
+        self.repaired.append(dict(item=item.get("id") or item["src"], was=clip and clip["clipId"], now=res["clipId"],
+                                  middle_slot=True, neighbours=len(later), duration=duration))
         return res
 
     def place_checked(self, key, kind, item, track, node_id, want, st, clips, lean_item):
@@ -2322,7 +2468,7 @@ class Builder:
         if self.resume and not self.repair:
             self.check_resume_checkpoint()
         self.step("u:checkpoint", {"label": f"before surgical update {target}"},
-                  lambda: self.call("create_checkpoint", label=f"before surgical update {target}") and {} or {}, safe=True)
+                  lambda: self.checkpoint_copy("u:checkpoint", f"before surgical update {target}"), safe=True)
 
         # 2. which clip of the clone is which plan item (read once, journalled)
         mp = self.j.last("map")
@@ -2711,6 +2857,11 @@ def main(argv=None):
     ap.add_argument("--repair", action="store_true",
                     help="with --resume: re-place only the journaled items whose clip is missing or wrong, refusing any "
                          "occupied slot or later clip on the same lane that a clamped overwrite could damage")
+    ap.add_argument("--middle-slot", dest="middle_slot", action="store_true",
+                    help="with --resume --repair: allow a guarded repair of a slot followed by later same-lane clips "
+                         "this build placed. Needs a verified save (--save or a production build), refuses when clip "
+                         "identity or the sequence duration cannot be read, and stops without saving if any neighbour "
+                         "or the sequence duration changes. Experimental: fake-connector tested, not native-accepted")
     ap.add_argument("--redo-unverified", action="store_true",
                     help="with --resume: repeat a step that was started but cannot be read back (an effect, a marker) "
                          "after you checked in Premiere that it did not apply")
@@ -2811,6 +2962,8 @@ def main(argv=None):
                              "production build never skips its verified saves", 1)
         if a.repair and not a.resume:
             raise BuildError("--repair continues an interrupted or damaged build: pass --resume with it", 1)
+        if a.middle_slot and not a.repair:
+            raise BuildError("--middle-slot is a kind of repair: pass --resume --repair with it", 1)
         a.production = bool(a.production or not (a.assume_lease or a.disposable))
         if a.production:
             host_mb = host_memory.default_sampler()().get("physical_mb")

@@ -24,6 +24,13 @@ Behaviour from the environment:
   FAKE_SLIP       an item name whose source range starts one frame later without moving its timeline bounds
   FAKE_WRONG_ITEM an item name whose placements report a different project item ID under the same clip name
   FAKE_RESIDUAL   an item name whose placement leaves an unreported one-frame clip immediately after it
+  FAKE_DURATION_DROP  an item name whose placement in front of a later clip on the same lane leaves every clip where
+                  it was but makes the reported sequence duration end at the placed clip (Premiere 26.5.3 shortened
+                  a five-second active sequence to three seconds this way in a middle-slot control)
+  FAKE_NO_DURATION  'yes': get_timeline_clips omits the sequence duration
+  FAKE_CHECKPOINT_SEQUENCE  'yes': create_checkpoint also adds a copy of the active sequence named
+                  "<active> · <label>" (a connector checkpoint copy) with a new sequence ID
+  remove_clip with ripple:true closes the gap: later clips on the same track move left by the removed duration
   FAKE_PROJECT_PATH  the open project's path (default /tmp/sandbox.prproj)
   FAKE_OTHER_OPEN  a second open project's name
   FAKE_DUPLICATE  an item name that exists twice (in two bins)
@@ -257,6 +264,9 @@ def overwrite(item, kind, track, start, source_in, source_out):
         else:
             clips().remove(existing)
     clips().append(clip)
+    if item == os.environ.get("FAKE_DURATION_DROP") and any(
+            c["trackType"] == kind and c["trackIndex"] == track and c["start"] >= tail - 1e-6 for c in clips()):
+        seq()["reportedDuration"] = tail
     if item == os.environ.get("FAKE_RESIDUAL"):
         clips().append(dict(clip, clipId=new_id(), name="residual.mov",
                             start=tail, end=tail + 1 / fps, sourceIn=0,
@@ -465,6 +475,13 @@ def tool(name, args):
             return text({}, {"changes": sorted(linked_ids)})
         ids = linked_ids if args.get("includeLinked", True) else {target["clipId"]}
         seq()["clips"] = [c for c in clips() if c["clipId"] not in ids]
+        if args.get("ripple"):
+            gap = target["end"] - target["start"]
+            for c in clips():
+                if (c["trackType"], c["trackIndex"]) == (target["trackType"], target["trackIndex"]) \
+                        and c["start"] >= target["end"] - 1e-6:
+                    c["start"] -= gap
+                    c["end"] -= gap
         return text({"removed": args["clipId"]}, {"changes": [args["clipId"]]})
     if name == "get_clip_info":
         details = timeline_details()
@@ -482,7 +499,19 @@ def tool(name, args):
         q = seq()
         out = [c for c in timeline_details() if args.get("trackType", "all") in ("all", c["trackType"])
                and args.get("trackIndex", c["trackIndex"]) == c["trackIndex"]]
-        return text({"sequence": q["name"], "duration": round(max([c["end"] for c in clips()] or [0]), 4), "clips": out})
+        answer = {"sequence": q["name"], "duration": round(q.get("reportedDuration", max([c["end"] for c in clips()] or [0])), 4),
+                  "clips": out}
+        if os.environ.get("FAKE_NO_DURATION") == "yes":
+            del answer["duration"]
+        return text(answer)
+    if name == "create_checkpoint" and os.environ.get("FAKE_CHECKPOINT_SEQUENCE") == "yes":
+        src = seq()
+        ids = {c["clipId"]: new_id() for c in src["clips"]}
+        copy = dict(deepcopy(src), id=new_seq_id(), name=f"{src['name']} \u00b7 {args.get('label', 'checkpoint')}",
+                    clips=[dict(deepcopy(c), clipId=ids[c["clipId"]]) for c in src["clips"]])
+        state["sequences"].append(copy)
+        state["items"][copy["name"]] = {"nodeId": "s" + copy["id"][4:], "name": copy["name"], "type": "sequence"}
+        return text({"checkpoint": copy["name"]}, {"changes": ["sequence"]})
     if name == "save_project":
         # a real save rewrites the project file; FAKE_SAVE_NOOP leaves it alone, FAKE_SAVE_EMPTY truncates it
         target = os.environ.get("FAKE_PROJECT_PATH")
