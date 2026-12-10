@@ -154,7 +154,10 @@ reported (never credentials, a path or a query). The source and licence are what
 `licences.py assets --project`) the provenance block lists them under `models`, under the registry entries
 `whisper-models` and `local-vlm-server`. A recorded but unverified model only warns, like a system font. A
 transcript whose model has no record is an unrecorded use: it warns, and `--require-provenance` refuses it, as it
-refuses an asset with no recorded source. Drafts built without the flag are not affected.
+refuses an asset with no recorded source. Drafts built without the flag are not affected. `transcribe.py` records
+its model on every run, cached or not. For transcripts made before recording existed, `model_provenance.py declare
+--project ROOT --model PATH` (or `--file NAME --sha256 HEX` when the file is gone) creates the entry. A ledger that
+cannot be read is reported as such; the rest of the provenance block is kept.
 
 ## Production safety (`safety` in each manifest, `scripts/backends/safety.py`)
 

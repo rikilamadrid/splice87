@@ -101,12 +101,17 @@ class Client:
 
 
 def record_provenance(cl, url, project):
-    """Record the endpoint this run used in the production's model provenance ledger."""
+    """Record the endpoint this run used in the production's model provenance ledger. A ledger that cannot be
+    written is a warning on stderr: it never replaces the run's own result."""
     if not cl.answered:
         return None
-    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    import model_provenance as MP
-    return MP.note(project, MP.endpoint_record(url, cl.reported_model or cl.server_model()), 'vlm_client')
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import model_provenance as MP
+        return MP.note(project, MP.endpoint_record(url, cl.reported_model or cl.server_model()), 'vlm_client')
+    except Exception as e:     # noqa: BLE001 - provenance is reported, the answers already written stand
+        print(f'warning: the VLM endpoint provenance was not recorded ({e})', file=sys.stderr)
+        return None
 
 
 def default_project(frames):

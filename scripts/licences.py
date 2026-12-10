@@ -312,11 +312,14 @@ def build_provenance(production, backend, variant="default", registry=None, regi
     engines = engines_record(backend, reg)
     assets = asset_records(production, variant)
     fonts = font_records(production, variant, reg)
-    models = model_records(project)
+    try:
+        models, models_error = model_records(project), None
+    except (OSError, ValueError) as e:            # the ledger, not the registry: keep the rest of the block
+        models, models_error = [], f"model provenance ledger unreadable ({e})"
     return {"schema": PROVENANCE_SCHEMA, "registry": {"path": "LICENSES/registry.json", "sha256": digest,
                                                       "checked_on": reg.get("checked_on")},
             "backend": backend, "variant": variant, "engines": engines, "assets": assets, "fonts": fonts,
-            "models": models,
+            "models": models, **({"models_error": models_error} if models_error else {}),
             "summary": {"assets": len(assets), "assets_unverified": sum(1 for a in assets if a["status"] != "recorded"),
                         "engines_unverified": sum(1 for e in engines if e["licence_status"] == "unverified"),
                         "fonts_unverified": sum(1 for f in fonts if f["licence_status"] == "unverified"),
@@ -333,6 +336,8 @@ def provenance_refusals(block):
             for e in block["engines"] if e["licence_status"] == "unverified"]
     out += [f"{m['kind']} {m.get('file') or m.get('endpoint')}: used by this production but its provenance is not "
             f"recorded (missing {', '.join(m['missing'])})" for m in block.get("models", []) if m["status"] != "recorded"]
+    if block.get("models_error"):
+        out.append(block["models_error"])
     return out
 
 
@@ -346,6 +351,8 @@ def provenance_warnings(block):
         out.append(f"{s['engines_unverified']} engine(s) used have an unverified licence (LICENSES/registry.json)")
     if s["fonts_unverified"]:
         out.append(f"{s['fonts_unverified']} title font(s) are system fonts with no recorded licence")
+    if block.get("models_error"):
+        out.append(f"{block['models_error']}: the build receipt lists no analysis models")
     if s.get("models_unrecorded"):
         out.append(f"{s['models_unrecorded']} analysis model(s) or endpoint(s) were used with no provenance record "
                    "(model_provenance.py)")

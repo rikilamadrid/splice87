@@ -11,7 +11,7 @@ All notable changes to SPLICE87 (formerly Film Editor), by Lamadrid Labs. The fo
 ### Added
 
 - An opt-in Blender 5.2 Grease Pencil pilot with a self-contained native fixture, one CPU thread, independent frame and alpha verification, bounded resume and a canonical plate handoff.
-- Per-production provenance for user-supplied analysis models, under the same policy as system fonts (#72). Transcription records the whisper/ggml model's file name, size and SHA-256 with its declared source and licence, else "user-supplied, unverified". The VLM client records the endpoint's `scheme://host:port` and the model id the server reported, without credentials. The build's provenance block lists them under `models`. `--require-provenance` refuses a transcript whose model was never recorded. The registry entries `whisper-models` and `local-vlm-server` stay unverified.
+- Per-production provenance for user-supplied analysis models, under the same policy as system fonts (#72). Transcription records the whisper/ggml model's file name, size and SHA-256 with its declared source and licence, else "user-supplied, unverified". The VLM client records the endpoint's `scheme://host:port` and the model id the server reported, without credentials. The build's provenance block lists them under `models`. A transcript whose model was never recorded warns by default, like a system font, and `--require-provenance` refuses it; `model_provenance.py declare --model` or `--file --sha256` records the model behind older transcripts. The registry entries `whisper-models` and `local-vlm-server` stay unverified.
 
 ## 1.28.0
 

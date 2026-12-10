@@ -19,7 +19,7 @@ For each video with audio (fetch_state='done', transcribe_state!='done', at leas
      "thanks for watching" and the like), non-speech, repetition (a loop of 3+ identical lines is collapsed)
 OUTDIR defaults to <project>/.film-editor/transcripts (private, never committed).
 Cache: OUTDIR/<asset key>.json holds the raw whisper output and the managed file's hash; re-runs reuse it.
-Model provenance: the file name, size and SHA-256 of the model (and VAD model) that ran go to the production's
+Model provenance: on every run (cached or not) the file name, size and SHA-256 of the model (and VAD model) go to the production's
 <project>/.film-editor/model_provenance.json (model_provenance.py), with the source and licence the director
 declared, else "user-supplied, unverified".
 Uncertain text is stored as uncertain, never cleaned up into words nobody said. --prompt can carry
@@ -117,6 +117,8 @@ def main():
     used = [MP.model_record(a.model, "transcription", project)]
     if a.vad_model and os.path.exists(a.vad_model):
         used.append(MP.model_record(a.vad_model, "vad", project))
+    for rec in used:                         # recorded on every run, cached or not: the production's transcripts
+        MP.note(project, rec, "transcribe")  # (new or cached) rest on this model
     con = sqlite3.connect(a.catalog, timeout=60, check_same_thread=False); lock = threading.Lock()
     have = {r[1] for r in con.execute("PRAGMA table_info(assets)")}
     if not have:
@@ -169,8 +171,6 @@ def main():
                 con.commit()
                 n = stats["done"] + stats["cached"] + stats["failed"]
                 if n % 10 == 0 or n == len(rows): print(json.dumps(stats), flush=True)
-    if stats["done"]:                       # the model ran: record it for the production's provenance
-        for rec in used: MP.note(project, rec, "transcribe")
     if stats["compute_s"]: stats["realtime_factor"] = round(stats["audio_s"] / stats["compute_s"], 1)
     print(json.dumps(stats))
 

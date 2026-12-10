@@ -986,8 +986,16 @@ def transcription_shares_whisper_discovery_with_song_manifest():
         con = sqlite3.connect(cat)
         con.execute("UPDATE assets SET transcribe_state='pending'")
         con.commit(); con.close()
+        ledger_file = root / ".film-editor" / "model_provenance.json"
+        ledger_file.unlink()                     # as in a production transcribed before recording existed
         r = last_json(ok("transcribe.py", cat, "--min-dur", "0.5", "--workers", "1", env=env))
         assert r["cached"] == 7 and r["done"] == 0, "unchanged files reuse the cached whisper output"
+        entries = json.loads(ledger_file.read_text())["entries"]
+        assert [(e["sha256"], e["status"]) for e in entries] == [(digest, "recorded")], "cached runs record the model"
+        ledger_file.unlink()
+        r = last_json(ok("transcribe.py", cat, "--min-dur", "0.5", "--workers", "1", env=env))
+        assert r == {"done": 0, "cached": 0, "failed": 0, "audio_s": 0.0, "compute_s": 0.0}, r
+        assert json.loads(ledger_file.read_text())["entries"][0]["sha256"] == digest, "nothing left: still recorded"
 
 
 @case

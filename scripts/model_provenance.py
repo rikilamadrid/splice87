@@ -18,7 +18,10 @@ transcript in <project>/.film-editor/transcripts/ whose model has no ledger entr
 but unverified model only warns, like a system font.
 
   model_provenance.py show --project ROOT [--json]
-  model_provenance.py declare --project ROOT --id ID [--source TEXT] [--licence TEXT]
+  model_provenance.py declare --project ROOT (--id ID | --model PATH | --file NAME --sha256 HEX)
+                              [--source TEXT] [--licence TEXT]
+      a declaration on an existing entry, or a new entry for a model given by path (name, size and hash are read)
+      or by file name and SHA-256 (for example the model behind transcripts that were made before recording)
 """
 import argparse
 import hashlib
@@ -138,7 +141,12 @@ def endpoint_record(url, model=None):
 
 
 def _status(rec):
-    need = ("file", "size", "sha256") if rec["kind"] == "whisper-model" else ("endpoint",)
+    if rec["kind"] != "whisper-model":
+        need = ("endpoint",)
+    elif rec.get("declared_by") == "hash":     # declared by name and SHA-256: the file itself was not read
+        need = ("file", "sha256")
+    else:
+        need = ("file", "size", "sha256")
     rec["missing"] = [k for k in need if not rec.get(k) and rec.get(k) != 0]
     rec["status"] = "recorded" if not rec["missing"] else "unrecorded"
     return rec
@@ -162,7 +170,32 @@ def note(project, rec, used_by):
     return old
 
 
-def declare(project, rid, source=None, licence=None):
+HEX64 = re.compile(r"[0-9a-f]{64}")
+
+
+def declare(project, rid=None, source=None, licence=None, model=None, file=None, sha256=None):
+    """Declare a source and licence. With `model` (a path) or `file` and `sha256`, the entry is created when the
+    ledger has none."""
+    if model is not None:
+        rec = model_record(model, project=project)
+        if rec["status"] != "recorded":
+            raise ValueError(f"cannot read the model file {Path(model).name} (missing {', '.join(rec['missing'])})")
+        rid = note(project, rec, "declare")["id"]
+    elif sha256 is not None or file is not None:
+        if not (file and isinstance(sha256, str) and HEX64.fullmatch(sha256.lower())):
+            raise ValueError("a model declared by hash needs --file NAME and a 64-digit --sha256")
+        sha256, name = sha256.lower(), Path(file).name
+        doc = load(project)
+        hit = next((x for x in doc["entries"] if x.get("kind") == "whisper-model" and x.get("sha256") == sha256), None)
+        if hit is None:
+            rec = _status({"kind": "whisper-model", "role": "transcription", "registry_entry": "whisper-models",
+                           "file": name, "size": None, "sha256": sha256, "source": USER_SUPPLIED,
+                           "licence": UNVERIFIED, "licence_status": UNVERIFIED, "declared": False,
+                           "declared_by": "hash", "id": f"whisper-model:{sha256[:16]}"})
+            hit = note(project, rec, "declare")
+        rid = hit["id"]
+    if rid is None:
+        raise ValueError("give --id, --model, or --file with --sha256")
     doc = load(project)
     e = next((x for x in doc["entries"] if x.get("id") == rid), None)
     if e is None:
@@ -198,7 +231,8 @@ def records(project):
     rows = [{k: v for k, v in e.items() if k != "mtime_ns"} for e in doc["entries"]]
     models = [e for e in rows if e.get("kind") == "whisper-model"]
     for name, sha in sorted(transcript_uses(project), key=lambda x: (x[0], x[1] or "")):
-        if any((sha and e.get("sha256") == sha) or (not sha and e.get("file") == name) for e in models):
+        if any((sha and e.get("sha256") == sha) or (not sha and e.get("file") == name and e.get("status") == "recorded")
+               for e in models):
             continue
         rows.append({"id": f"whisper-model:{sha[:16] if sha else name}", "kind": "whisper-model",
                      "role": "transcription", "registry_entry": "whisper-models", "file": name, "size": None,
@@ -216,7 +250,10 @@ def main(argv=None):
     s.add_argument("--json", action="store_true")
     d = sub.add_parser("declare")
     d.add_argument("--project", required=True)
-    d.add_argument("--id", required=True)
+    d.add_argument("--id")
+    d.add_argument("--model", help="the model file: create its entry when there is none")
+    d.add_argument("--file", help="the model's file name, with --sha256, when the file is not at hand")
+    d.add_argument("--sha256")
     d.add_argument("--source")
     d.add_argument("--licence")
     a = ap.parse_args(argv)
@@ -225,7 +262,8 @@ def main(argv=None):
             if not (a.source or a.licence):
                 print("give --source and/or --licence", file=sys.stderr)
                 return 2
-            print(json.dumps(declare(a.project, a.id, a.source, a.licence), indent=1))
+            print(json.dumps(declare(a.project, a.id, a.source, a.licence, model=a.model, file=a.file,
+                                     sha256=a.sha256), indent=1))
             return 0
         rows = records(a.project)
         if a.json:

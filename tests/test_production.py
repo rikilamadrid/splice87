@@ -8,7 +8,9 @@ macOS-only Swift tools are type-checked only where swiftc exists.
     python3 tests/test_production.py            # all cases
     python3 tests/test_production.py -k render  # cases whose name contains "render"
 """
+import contextlib
 import importlib.util
+import io
 import json
 import shutil
 import subprocess
@@ -517,6 +519,14 @@ def vlm_client_records_the_endpoint_and_reported_model_for_the_production():
         assert rec["endpoint"] == m.url and rec["model"] == "vision-7b-q4.gguf", rec
         assert rec["source"] == "user-supplied, unverified" and rec["licence_status"] == "unverified", rec
         assert "secret" not in json.dumps(ledger) and "/synthetic/" not in json.dumps(ledger), ledger
+        # a ledger that cannot be written is a warning, never the run's result
+        blocked = t / "not-a-folder"
+        blocked.write_text("a file where the project folder should be")
+        cl.answered = 1
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            assert vc.record_provenance(cl, m.url, blocked) is None
+        assert "provenance was not recorded" in err.getvalue(), err.getvalue()
         assert vc.default_project(".film-editor/vision") == Path(".")
         assert vc.default_project(str(t / "frames")) == t
 

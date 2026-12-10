@@ -33,7 +33,7 @@ def _provenance(production, variant, project=None):
     as such, never papered over."""
     try:
         return licences.build_provenance(production, BACKEND_ID, variant, project=project)
-    except (licences.RegistryError, pm.ProductionError, OSError, ValueError) as e:
+    except (licences.RegistryError, pm.ProductionError, OSError) as e:
         return {"schema": licences.PROVENANCE_SCHEMA, "error": str(e), "backend": BACKEND_ID, "variant": variant}
 
 

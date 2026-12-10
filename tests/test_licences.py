@@ -501,6 +501,56 @@ class ModelProvenance(unittest.TestCase):
         block = L.build_provenance(PRODUCTION, "kdenlive-mlt", project=self.project)
         self.assertEqual(block["summary"]["models_unrecorded"], 1, "only the legacy transcript is unrecorded")
 
+    def test_a_cached_only_legacy_production_is_cleared_by_declaring_its_model(self):
+        # transcripts made before recording existed: no ledger at all, the model name only
+        transcript(self.project, "a", "ggml-legacy.bin")
+        transcript(self.project, "b", "ggml-legacy.bin")
+        block = L.build_provenance(PRODUCTION, "kdenlive-mlt", project=self.project)
+        self.assertEqual(block["summary"]["models_unrecorded"], 1)
+        with self.assertRaises(ValueError):
+            MP.declare(self.project, "whisper-model:nothing-here", source="s")
+        with self.assertRaises(ValueError):
+            MP.declare(self.project, file="ggml-legacy.bin", sha256="not-a-hash", source="s")
+        # by name and hash, when the file is no longer at hand
+        digest = sha256(b"legacy weights").hexdigest()
+        e = MP.declare(self.project, file="ggml-legacy.bin", sha256=digest, source="the director's download")
+        self.assertEqual((e["file"], e["sha256"], e["status"], e["source"], e["licence_status"]),
+                         ("ggml-legacy.bin", digest, "recorded", "the director's download", "unverified"))
+        block = L.build_provenance(PRODUCTION, "kdenlive-mlt", project=self.project)
+        self.assertEqual(block["summary"]["models_unrecorded"], 0)
+        self.assertFalse(any("whisper-model" in r for r in L.provenance_refusals(block)))
+
+    def test_declare_by_model_path_creates_the_entry_from_the_file(self):
+        path = synthetic_model(self.tmp, name="ggml-legacy.bin", data=b"legacy weights")
+        transcript(self.project, "a", "ggml-legacy.bin")
+        r = subprocess.run([sys.executable, str(SKILL / "scripts" / "model_provenance.py"), "declare", "--project",
+                            str(self.project), "--model", str(path), "--licence", "as the release page states"],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        e = json.loads(r.stdout)
+        self.assertEqual((e["size"], e["sha256"], e["licence"], e["declared"], e["used_by"]),
+                         (len(b"legacy weights"), sha256(b"legacy weights").hexdigest(), "as the release page states",
+                          True, ["declare"]))
+        self.assertEqual(L.build_provenance(PRODUCTION, "kdenlive-mlt", project=self.project)
+                         ["summary"]["models_unrecorded"], 0)
+        with self.assertRaises(ValueError):
+            MP.declare(self.project, model=self.tmp / "absent.bin", source="s")
+
+    def test_an_unreadable_ledger_is_named_and_the_rest_of_the_block_is_kept(self):
+        (self.project / ".film-editor").mkdir()
+        (self.project / ".film-editor" / "model_provenance.json").write_text("{not json")
+        block = L.build_provenance(PRODUCTION, "kdenlive-mlt", project=self.project)
+        self.assertEqual(block["summary"]["assets"], 2, "assets, engines and fonts are still recorded")
+        self.assertEqual({e["id"] for e in block["engines"]}, {"kdenlive", "mlt", "ffmpeg"})
+        self.assertEqual(block["models"], [])
+        self.assertIn("model provenance ledger unreadable", block["models_error"])
+        self.assertTrue(any("model provenance ledger unreadable" in w for w in L.provenance_warnings(block)))
+        self.assertFalse(any("licence registry" in w for w in L.provenance_warnings(block)))
+        self.assertTrue(any("model provenance ledger unreadable" in r for r in L.provenance_refusals(block)))
+        got, warns, refusals = ib.provenance_of(PRODUCTION, "kdenlive-mlt", "default", self.project)
+        self.assertIsNotNone(got)
+        self.assertTrue(any("model provenance ledger unreadable" in w for w in warns))
+
     def test_the_command_lists_the_models_with_a_project(self):
         MP.note(self.project, MP.endpoint_record("http://127.0.0.1:8080", "vision-7b"), "vlm_client")
         (self.tmp / "p.json").write_text(json.dumps(PRODUCTION))
@@ -611,6 +661,7 @@ class BuildReceipts(unittest.TestCase):
         self.assertEqual(self.run_cli("build", "--require-provenance", "--name", "strict"), 3)
         self.assertEqual(sorted(self.out.iterdir()), before, "refused before anything is written")
         self.assertEqual(self.run_cli("check", "--require-provenance"), 3)
+        self.assertEqual(self.run_cli("check"), 0, "an unrecorded model warns by default, like a system font")
 
     def test_an_unreadable_registry_is_reported_and_refuses_when_required(self):
         self.write({"class": "original", "source": "s", "licence": "l"})

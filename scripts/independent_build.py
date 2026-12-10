@@ -260,7 +260,7 @@ def provenance_of(production, backend, variant, project=None):
     registry that cannot be read leaves the block out and says so, and refuses when provenance is required."""
     try:
         block = licences.build_provenance(production, backend, variant, project=project)
-    except (licences.RegistryError, pm.ProductionError, OSError, ValueError) as e:
+    except (licences.RegistryError, pm.ProductionError, OSError) as e:
         return None, [f"licence registry unreadable ({e}): the build receipt carries no provenance"], \
             [f"licence registry unreadable ({e})"]
     return block, licences.provenance_warnings(block), licences.provenance_refusals(block)
