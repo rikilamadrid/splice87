@@ -396,6 +396,17 @@ def independent_refs(project):
     return keys, True, None, missing
 
 
+def commission_reference_keys(root):
+    """Keys of every path a delegated-work commission under this root relies on (commission.references: briefs,
+    pinned dependencies, revision inputs, committed artifacts, deliveries). Raises commission.Refused when a commission
+    record cannot be read, so the caller keeps everything."""
+    import commission
+    keys = set()
+    for rel in commission.references(root):
+        keys |= keys_of(Path(root) / rel)
+    return keys
+
+
 def project_files(folder, *, include_unverified_projects=False):
     """Find Premiere projects and independent artifacts without following links.
 
@@ -814,6 +825,13 @@ class Context:
                 self.independent_missing[rel] = missing
             for k in keys:
                 self.refs.setdefault(k, set()).add(rel)
+        if os.path.lexists(root / ".film-editor" / "commissions"):   # delegated animation work (commission.py)
+            import commission
+            try:
+                for k in commission_reference_keys(root):
+                    self.refs.setdefault(k, set()).add("commission records")
+            except (commission.Refused, OSError, KeyError, TypeError) as e:
+                self.blockers.append(f"cannot read the commission records: {e}")
         # Premiere projects of this production: main projects and auto-saves/backups
         self.projects, self.main_projects, self.backups, self.retention_copies = project_classes(self.files)
         newest = max(self.backups, key=lambda r: self.files[r]["mtime_ns"], default=None)

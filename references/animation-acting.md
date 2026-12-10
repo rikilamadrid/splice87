@@ -54,3 +54,58 @@ In the ensemble pass, note who owns the focus when an interruption starts. Test 
 ## Investigation as a scene
 
 Put the question in an action or a missing piece of evidence. Stage two explanations that would produce different observations. Let a character choose a small test, change one relevant condition and make the result visible before anybody explains it. Keep the observation, inference and unknowns distinct in the script and the episode fact record. Let the characters disagree according to their methods. A correction can earn the joke when a reaction shows the earlier assumption failing. Carry the reveal with camera, prop design and sound. Add a diagram or reconstruction where it lets the audience inspect evidence they could not otherwise see.
+
+## Tie on-screen references to spoken claims
+
+For reference-driven stories, time each badge to the approved spoken claim in the dialogue master. Record the first and exclusive last sample, a reference number and the source it identifies. Separate an in-character joke or a correction from the factual statement. Keep the complete ordered bibliography in the companion description. An empty interval produces no badge. Review title-safe placement against captions and physical action.
+
+`scripts/spoken_citations.py` converts those sample intervals to frame timestamps and supplies an editable SVG badge for a 1600 × 900 compositor. Reference timing uses the first frame timestamp at or after speech onset. Fade samples are counted in frames and kept inside the claim. Check the first and last visible decoded frames, including adjacent cuts, and re-time the badge after any dialogue edit. Use independently staged mute tests with the same interaction and exposure timings before spending effort on lip shapes.
+
+## Keep recurring locations spatially consistent
+
+Lock the approved environment plate by source path and digest. Record which views and layers are authoritative, which are proposals, and which angles cannot be recovered from the approved material. `scripts/plate_registration.py` validates the source and computes the exact aspect-preserving placement. Use that same transform for the background, contact anchors and original-pixel foreground mattes. Keep editable characters and props in separate layers. A constrained crop can establish a recurring insert. It carries the parent view’s perspective, and should never be identified as a new reverse angle or a complete native room.
+
+Inspect the unchanged plate alongside a decoded composition. Compare architecture, prop positions, eyelines, screen direction and light before varying the action. Record uncertain geometry as open instead of inferring it from a painted reference.
+
+## Package bitmap replacement drawings
+
+`scripts/pencil2d_exposures.py SPEC.json SHOT.pclx` packages a local exposure sheet as a Pencil2D bitmap project. The JSON names the camera `width` and `height`, `fps`, total `frames` and bottom-to-top `layers`. Each layer has a unique `name` and `exposures` with a zero-based `frame` and a relative PNG `asset`. Optional `x` and `y` offsets position cropped drawings from the camera's top left. Start each layer at frame zero and add a new exposure only when the drawing or placement changes. An optional relative WAV `audio` gives the project a reference mix. Preserve the source drawings and separate stems alongside the package.
+
+The packer validates placement and exposure order and preserves an existing project of the same name. The archive is verified at the format level. Before accepting native editability in a production, open the exact file in the application, alter an exposed drawing, save a new version, reopen it and render the changed range. Compare that output against the intended staging and timing. A preview composed from the archive can support a creative review while native acceptance is pending.
+
+## Qualify a controlled acting comparison
+
+Use `python3 scripts/performance_compare.py BASELINE.mp4 CANDIDATE.mp4` on two short, already rendered versions of the same shot when the change is in the picture. Keep the staging, framing and sound plan fixed. A receipt records distinct file hashes, declared picture geometry and timing, the audio stream clock and the SHA-256 of decoded signed 16-bit PCM. The command opens no editing application and writes its JSON to standard output. It reads local MOV-family clips of at most 60 seconds and decodes only one audio stream with a bounded subprocess. Keep receipts with the private production.
+
+A match establishes that the listed controls agree. Declared frame counts and rates come from container metadata. The receipt cannot prove that the visual change is isolated, that pictures open natively or that the acting works. Check source clocks and decoded frames separately where timing is critical. A different audio hash can reflect re-encoding. Use one pinned PCM master if a natural audition requires a comparison. For voice comparisons, keep text and direction fixed, document gain matching, preserve differences in pause length when the performer chose them, and review unidentified takes before revealing the providers.
+
+Use the [private performance review sheet](../assets/templates/animation-performance-review.md) to record observations and requests for revision before applying the existing [independent creative review](creative-review.md). Record the approval against exact versions. Promote native editability after a change, save, reopen and new render from that exact native project.
+
+## Separate authored acting from explanatory graphics
+
+Compare candidate libraries against the pinned [animation source survey](animation-tool-research.md) and [voice source survey](voice-tool-research.md). Their reviewed status describes the cited revisions. Recheck terms and provenance before installing an optional provider.
+
+Choose one editable shot source for the characters. Use replacement drawings where the line or volume changes with attitude. Use a reusable native articulation only when it moves convincingly through the approved range. Store the articulation groups, eye targets and blink exposures, approved expression and viseme drawings, object contact anchors, pose library, and scene scale in the source package. Make a separate practice library of walk, listen, think, react, draw, explain, laugh and contact clips. Each clip starts and ends in a documented character-specific pose so that an editor can reuse the entrance or exit. Rehearse a handful of contact frames at delivery scale before packaging a walk or prop hand-off.
+
+Keep diagrams, maps, text and illustration transitions editable as their own plate or scene, governed by the same frame clock. Procedural layout fits comparisons of data and tightly timed labels. Reserve expressive redraws for decisions, gesture, reaction and changes of mass. Pass through the whiteboard or an object when its visual relationship clarifies the question, then preserve a reference on the way back. Premiere or an independent editor assembles the locked plates and sound under the existing backend contract.
+
+### Progressive benchmark
+
+- **Chemistry.** Hold blocking and dialogue while comparing replacement drawings against the baseline. Review who owns the beat, whether listeners respond before speaking and whether the physical exchange is legible muted.
+- **Blackboard.** Block walk, stance and gaze, then time point, first stroke, erasure and reveal on the locked dialogue clock. Verify a spectator can recover the mechanism before the narration names it. Inspect contact at the board and moving chalk.
+- **Journey and return.** Use a shared shape, movement or sound to cross into an explanation and out again. Test the causal explanation with a reviewer who has not read the script. Reserve sound effects for a useful event or intentional comic beat.
+
+For a new engine, record code and weight revision, commercial permissions and source-reuse scope before testing. Register private references and rights separately from reusable code. For a heavy benchmark, repeat the host and storage checks just before starting, take the existing applicable leases, run one bounded job and record runtime, peak RSS, swap, storage activity and the listening or view result. Use existing evidence and mock or synthetic regression fixtures while an active production prevents a native acceptance run.
+
+## Measure the gates without passing them
+
+`scripts/animation_gates.py` measures the evidence behind the Animation Studio gates. It can block a candidate; it never passes one.
+
+- `mouth-keys` converts a Rhubarb Lip Sync JSON into editable frame-indexed mouth keys bound to the audio digest. The output is labelled an uncorrected first pass until a person corrects it and signs `corrected_by`.
+- `sync` compares at least three named closures or releases with audio targets a person marked by sample. The working aim is ±1 frame and the hard diagnostic limit ±2 frames. An uncorrected cue file, a missing marker, other audio or fewer than three events block. Intelligibility, acting, room tone and separated stems remain listening checks.
+- `revision` decodes a clean-copy revision and its parent frame by frame (lossless media) and verifies that only the declared frame ranges changed, for example a gesture delayed four frames or a recoloured swatch. Opening, editing and rerendering the native scene is the operator's part.
+- `viewers` tallies recorded brief-blind answers for the exact delivered revision digest. Viewers who saw the brief, answered another revision or appear twice are not counted. The answers themselves are the evidence.
+
+## Delegate a shot through a local commission
+
+`scripts/commission.py` records delegated animation work on the registered production root: a manifest with the brief revision and digest, pinned root-relative dependencies, criteria, deliverable types, budget and authorized operations, plus an authority record naming reviewers and the retry, delivery and publication permissions. Each revision is one job. Claims, commits, status publication, revisions and deliveries are replay-safe; status entries carry an idempotency key and a monotonic version, so a worker interrupted between commit and publication is recovered by publishing again. Delivery refuses stale approvals, undeclared inputs, a lost or replaced root and destinations beyond the authorized scope, and verifies delivered files by digest. An upgraded asset is a new pinned dependency: `status` reports whether every earlier revision still reopens with its own bytes, and cleanup protects every path a commission references. A commission review is a reviewer's decision on delegated work, not the director's approval of a film.

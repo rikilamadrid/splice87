@@ -68,6 +68,8 @@ jobs:
         run: python3 splice87/tests/test_studio_experience.py
       - name: "Orchestration hand-off: approvals, modes, prechecks, retention surfacing (synthetic files)"
         run: python3 splice87/tests/test_handoff.py
+      - name: "Orchestration hand-off, native route after Build: review to archive (generated export, operator receipts stood in, fake app boundary)"
+        run: python3 splice87/tests/test_handoff_native_route.py
       - name: "Orchestration hand-off, end to end: idea to archive on the independent route (synthetic media, melt stand-in, interrupted render and resume)"
         run: python3 splice87/tests/test_handoff_e2e.py
       - name: End-to-end smoke test on synthetic media
@@ -121,6 +123,17 @@ jobs:
           python3 splice87/tests/test_commons_fetch.py
           python3 splice87/tests/test_audio_duck.py
           python3 splice87/tests/test_study_compose.py
+      - name: "Animation Studio: voice casting, dialogue cues, acting comparison controls, plates, exposure packaging, sync and revision gates, commissions (synthetic media, fictional briefs)"
+        run: |
+          python3 splice87/tests/test_voice_identity.py
+          python3 splice87/tests/test_voice_screen.py
+          python3 splice87/tests/test_dialogue_assemble.py
+          python3 splice87/tests/test_spoken_citations.py
+          python3 splice87/tests/test_plate_registration.py
+          python3 splice87/tests/test_pencil2d_exposures.py
+          python3 splice87/tests/test_performance_compare.py
+          python3 splice87/tests/test_animation_gates.py
+          python3 splice87/tests/test_commission.py
       - name: Premiere client and connector preflight (fake MCP server, no Premiere)
         run: |
           python3 splice87/tests/test_premiere_client.py
