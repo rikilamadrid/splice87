@@ -24,7 +24,10 @@ That is not Adobe evidence. `adobe-verified` is set only by `native`, from an op
 exact copy (status native-verified, the application, its version, the copy's SHA-256, a time); nothing else sets it.
 
 Converters: ffmpeg (strict decoding: an error stops it; orientation applied with explicit filters, autorotation off),
-and sips on macOS when ffmpeg is not installed or its build lacks the format (HEIC, TIFF). A source ffmpeg reads and
+and sips on macOS when ffmpeg is not installed or its build lacks the format (HEIC, TIFF). A CMYK JPEG with an embedded
+ICC profile is matched to sRGB through that profile by sips (ColorSync) and then encoded by ffmpeg; without sips it is
+refused. Every copy must decode strictly at the original's oriented dimensions, whatever wrote it. The lineage
+parameters record `colour_conversion`. A source ffmpeg reads and
 finds damaged is refused, never handed to a more lenient decoder. Exit 0 done, 2 a file could not be given a verified copy.
 """
 import argparse
@@ -129,6 +132,7 @@ def jpeg_info(data):
             out["icc"] = True
         elif marker in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
             out["h"], out["w"] = struct.unpack(">HH", body[1:5])
+            out["components"] = body[5]
         i += 2 + length
     return out
 
@@ -220,9 +224,26 @@ def tool_version(name):
         return name
 
 
-def ffmpeg_parameters(fmt, orientation):
+SRGB = "/System/Library/ColorSync/Profiles/sRGB Profile.icc"
+
+
+def available(tool):
+    return shutil.which(tool) is not None
+
+
+def colour_note(info):
+    """How ffmpeg's conversion treats colour, said plainly for the lineage record."""
+    if info.get("components") == 4:
+        return "CMYK to RGB by ffmpeg without a colour profile (the source embeds none)"
+    if info.get("icc"):
+        return "embedded ICC profile not applied: sRGB assumed"
+    return "none (no embedded profile; sRGB assumed)"
+
+
+def ffmpeg_parameters(fmt, orientation, info=None):
     vf = FFMPEG_ORIENT.get(orientation, "")
-    params = {"autorotate": False, "orientation_filter": vf or None, "decode": "strict (err_detect explode)"}
+    params = {"autorotate": False, "orientation_filter": vf or None, "decode": "strict (err_detect explode)",
+              "colour_conversion": colour_note(info or {})}
     if fmt == "jpeg":
         params.update(codec="mjpeg (baseline)", pix_fmt="yuvj444p", quality="q:v 2")
     else:
@@ -243,13 +264,13 @@ def convert_ffmpeg(src, out, fmt, info):
     r = subprocess.run(cmd + [str(out)], capture_output=True, text=True, timeout=300)
     if r.returncode != 0 or not out.is_file() or out.stat().st_size == 0:
         raise CopyError(f"ffmpeg could not convert it ({(r.stderr or '').strip()[-300:]})")
-    return "ffmpeg", ffmpeg_parameters(fmt, info.get("orientation", 1))
+    return "ffmpeg", ffmpeg_parameters(fmt, info.get("orientation", 1), info)
 
 
 def convert_sips(src, out, fmt, info):
     flips, degrees = SIPS_ORIENT.get(info.get("orientation", 1), ((), 0))
     cmd = ["sips", "-s", "format", fmt, "-s", "formatOptions", "best" if fmt == "jpeg" else "default",
-           "-m", "/System/Library/ColorSync/Profiles/sRGB Profile.icc"]
+           "-m", SRGB]
     for f in flips:
         cmd += ["-f", f]
     if degrees:
@@ -258,7 +279,26 @@ def convert_sips(src, out, fmt, info):
     if r.returncode != 0 or not out.is_file() or out.stat().st_size == 0:
         raise CopyError(f"sips could not convert it ({(r.stderr or r.stdout or '').strip()[-300:]})")
     strip_orientation(out)
-    return "sips", {"format": fmt, "flip": list(flips), "rotate_cw": degrees, "colour": "matched to sRGB"}
+    return "sips", {"format": fmt, "flip": list(flips), "rotate_cw": degrees,
+                    "colour_conversion": "embedded ICC profile matched to sRGB by sips (ColorSync)" if info.get("icc")
+                    else "matched to sRGB by sips (ColorSync; no embedded profile)"}
+
+
+def convert_icc(src, out, fmt, info):
+    """A picture whose colours depend on its embedded ICC profile (a CMYK JPEG): sips matches it to sRGB through that
+    profile into an intermediate PNG, then ffmpeg applies orientation and encodes, as for any other copy."""
+    with tempfile.TemporaryDirectory(dir=Path(out).parent) as tmpdir:
+        mid = Path(tmpdir) / "srgb.png"
+        r = subprocess.run(["sips", "-s", "format", "png", "-m", SRGB, str(src), "--out", str(mid)],
+                           capture_output=True, text=True, timeout=300)
+        if r.returncode != 0 or not mid.is_file():
+            raise CopyError(f"sips could not apply the embedded profile ({(r.stderr or r.stdout or '').strip()[-300:]})")
+        got = png_info(mid.read_bytes())
+        if [got.get("w"), got.get("h")] != [info["w"], info["h"]]:
+            raise CopyError("sips changed the stored dimensions while matching colours")
+        _, params = convert_ffmpeg(mid, out, fmt, dict(info, alpha=False, components=3, icc=False))
+    params.update(colour_conversion="embedded ICC profile matched to sRGB by sips (ColorSync), then encoded by ffmpeg")
+    return "sips+ffmpeg", params
 
 
 def strip_orientation(path):
@@ -286,13 +326,30 @@ def strip_orientation(path):
         Path(path).write_bytes(bytes(out))
 
 
-def decodes(path):
-    """The decoder that read the copy, or None. ffmpeg first, sips on macOS when ffmpeg is not installed."""
-    ok = mp.decode_one_frame(path)
-    if ok:
-        return "ffmpeg"
-    if ok is None and shutil.which("sips") and probe_dims(path):
-        return "sips"
+def decodes(path, want):
+    """The decoder that read the whole copy cleanly at the expected size [w, h], or None. ffmpeg decodes strictly (an
+    error fails) and the decoded frame must hold exactly w x h pixels; without ffmpeg, sips decodes it to BMP."""
+    w, h = want
+    if available("ffmpeg"):
+        try:
+            r = subprocess.run(["ffmpeg", "-v", "error", "-xerror", "-err_detect", "explode", "-noautorotate", "-i",
+                                str(path), "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "gray", "-"],
+                               capture_output=True, timeout=120)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return "ffmpeg" if r.returncode == 0 and not r.stderr.strip() and len(r.stdout) == w * h else None
+    if available("sips"):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            bmp = Path(tmpdir) / "check.bmp"
+            try:
+                r = subprocess.run(["sips", "-s", "format", "bmp", str(path), "--out", str(bmp)],
+                                   capture_output=True, text=True, timeout=120)
+                head = bmp.read_bytes()[:26] if r.returncode == 0 and bmp.is_file() else b""
+            except (OSError, subprocess.SubprocessError):
+                return None
+            if len(head) == 26 and head[:2] == b"BM":
+                bw, bh = struct.unpack("<ii", head[18:26])
+                return "sips" if (bw, abs(bh)) == (w, h) else None
     return None
 
 
@@ -366,8 +423,16 @@ def _write_copy(source, folder, target, fmt, info, rec):
         else:
             errors = []
             tool = None
-            for converter, needs in ((convert_ffmpeg, "ffmpeg"), (convert_sips, "sips")):
-                if not shutil.which(needs):
+            if info.get("components") == 4 and info.get("icc"):
+                if not available("sips"):
+                    raise CopyError(f"{source}: a CMYK picture with an embedded ICC profile needs sips (macOS "
+                                    "ColorSync) to convert its colours faithfully; no copy was made rather than one "
+                                    "with shifted colours")
+                converters = ((convert_icc if available("ffmpeg") else convert_sips, "sips"),)
+            else:
+                converters = ((convert_ffmpeg, "ffmpeg"), (convert_sips, "sips"))
+            for converter, needs in converters:
+                if not available(needs):
                     continue
                 if needs == "sips" and errors and info.get("kind") not in SIPS_ONLY:
                     break               # ffmpeg read it and refused: a more lenient decoder would hide damage
@@ -376,6 +441,9 @@ def _write_copy(source, folder, target, fmt, info, rec):
                     problem = verify_copy(tmp, fmt, info["oriented"])
                     if problem:
                         raise CopyError(problem)
+                    if not decodes(tmp, info["oriented"]):
+                        raise CopyError(f"the copy does not decode cleanly at {info['oriented'][0]}x"
+                                        f"{info['oriented'][1]}")
                     break
                 except (CopyError, subprocess.SubprocessError, OSError) as e:
                     errors.append(f"{needs}: {e}")
@@ -388,7 +456,7 @@ def _write_copy(source, folder, target, fmt, info, rec):
             converted = True
         if not converted and (problem := verify_copy(tmp, fmt, info["oriented"])):
             raise CopyError(f"{source}: {problem}")
-        decoder = decodes(tmp)
+        decoder = decodes(tmp, info["oriented"])
         if not decoder:
             raise CopyError(f"{source}: the copy {tool} wrote does not decode")
         if target.exists():

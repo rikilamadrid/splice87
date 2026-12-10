@@ -26,6 +26,7 @@ from test_build_resume import setUpModule, tearDownModule  # noqa: E402,F401
 from test_media_presence import jpeg as broken_jpeg  # noqa: E402
 
 FFMPEG = shutil.which("ffmpeg") is not None and shutil.which("ffprobe") is not None
+CMYK_PROFILE = "/System/Library/ColorSync/Profiles/Generic CMYK Profile.icc"
 
 
 def rgb(path, w, h):
@@ -109,6 +110,60 @@ class Copies(unittest.TestCase):
         sof = data.index(b"\xff\xc0")
         self.assertEqual(data[sof + 9], 3, "three components: RGB (YCbCr), not CMYK")
         self.assertEqual(wc.jpeg_info(data)[("w")], 32)
+        (entry,) = self.lineage(got)
+        self.assertIn("without a colour profile", entry["parameters"]["colour_conversion"])
+
+    def lineage(self, got):
+        return json.loads((self.root / ".film-editor" / "lineage.json").read_text())["derived"][got["sha256"]]["sources"]
+
+    @unittest.skipUnless(shutil.which("sips") and Path(CMYK_PROFILE).is_file(), "macOS sips and its CMYK profile")
+    def test_a_cmyk_jpeg_with_an_icc_profile_converts_through_it(self):
+        icc = Path(CMYK_PROFILE).read_bytes()
+        cyan_magenta = [[(0, 255, 255, 255) if c < 2 else (255, 0, 255, 255) for c in range(4)] for _ in range(2)]
+        p = self.write("profiled.jpg", J.jpeg(cyan_magenta, cmyk=True, icc=icc, exif_payload=J.exif(6)))
+        before = snapshot(p)
+        got = wc.make(self.root, p, reason="cmyk-jpeg")
+        self.assertEqual(snapshot(p), before)
+        self.assertEqual(got["tool"], "sips+ffmpeg")
+        info = wc.jpeg_info(Path(got["path"]).read_bytes())
+        self.assertEqual((info["w"], info["h"], info["components"], info["orientation"]), (16, 32, 3, 1))
+        (entry,) = self.lineage(got)
+        self.assertIn("embedded ICC profile matched to sRGB", entry["parameters"]["colour_conversion"])
+        # the profile changes the colours: the result differs from ffmpeg's profile-less conversion
+        naive = self.write("naive.jpg", J.jpeg(cyan_magenta, cmyk=True, exif_payload=J.exif(6)))
+        plain = wc.make(self.root, naive, reason="cmyk-jpeg")
+        self.assertNotEqual(rgb(got["path"], 1, 2), rgb(plain["path"], 1, 2))
+
+    def test_a_cmyk_jpeg_with_an_icc_profile_is_refused_without_sips(self):
+        p = self.write("profiled.jpg", J.jpeg([[(0, 255, 255, 0)] * 4] * 2, cmyk=True, icc=b"\0" * 128))
+        real = wc.available
+        wc.available = lambda tool: tool != "sips" and real(tool)
+        try:
+            with self.assertRaisesRegex(wc.CopyError, "ICC profile needs sips"):
+                wc.make(self.root, p, reason="cmyk-jpeg")
+        finally:
+            wc.available = real
+        self.assertIsNone(wc.lookup(self.root, p))
+
+    def test_a_fallback_converter_that_writes_a_damaged_picture_is_refused(self):
+        # an image ffmpeg cannot read (a HEIC, say) goes to sips; whatever sips writes must decode strictly at size
+        p = self.write("phone.heic", b"\0\0\0\x18ftypheic" + b"\0" * 200)
+        good = J.jpeg(J.halves())
+        outputs = {"damaged": good[:-30] + b"\xff\xd9", "resized": J.jpeg(J.halves(cols=2))}
+        real = (wc.describe, wc.available, wc.convert_sips)
+        wc.describe = lambda path: dict(kind="heic", w=32, h=16, orientation=1, oriented=[32, 16])
+        wc.available = lambda tool: True
+        try:
+            for case, data in outputs.items():
+                with self.subTest(case=case):
+                    wc.convert_sips = lambda src, out, fmt, info, data=data: (Path(out).write_bytes(data) and None) \
+                        or ("sips", {"colour_conversion": "test"})
+                    with self.assertRaises(wc.CopyError) as caught:
+                        wc.make(self.root, p, reason="undecodable")
+                    self.assertIn("sips", str(caught.exception))
+            self.assertEqual(list((self.root / ".film-editor").glob("working-copies/*")), [])
+        finally:
+            wc.describe, wc.available, wc.convert_sips = real
 
     def test_exif_orientation_is_applied_and_dimensions_are_checked(self):
         # stored 32x16, left red, right blue. Orientation 6 shows it rotated clockwise: red on top.
@@ -270,7 +325,7 @@ class NativeBuildUsesTheCopy(tb.Base):
         g1 = self.media / "g1.png"
         g1.write_bytes(J.jpeg(J.halves(), progressive=True, exif_payload=J.exif(6)))     # the bytes decide
         before = snapshot(g1)
-        rc, out, err = self.build()
+        rc, out, err = self.build("--working-copies")
         self.assertEqual(rc, 0, out + err)
         self.assertIn("uses a working copy (decoder-compatible, progressive-jpeg)", err)
         self.assertEqual(snapshot(g1), before)
@@ -285,18 +340,34 @@ class NativeBuildUsesTheCopy(tb.Base):
         self.assertEqual((used["src"], used["original"], used["label"]), ("g1.png", str(g1), wc.DECODER))
         index = self.project / ".film-editor" / "working-copies.json"
         made = index.read_text()
-        rc, out, err = self.build("--resume")
+        rc, out, err = self.build("--resume", "--working-copies")
         self.assertEqual(rc, 0, out + err)
         self.assertEqual(index.read_text(), made, "a resume reuses the verified copy: no second conversion")
         self.assertEqual(self.fake()["items"]["g1.png"]["mediaPath"], str(copy))
 
-    def test_without_working_copies_the_build_still_refuses(self):
+    def test_by_default_the_build_refuses_and_names_the_option(self):
         (self.media / "g1.png").write_bytes(J.jpeg(J.halves(), progressive=True))
-        rc, out, err = self.build("--no-working-copies")
+        for n, extra in enumerate(((), ("--no-working-copies",))):  # the old flag is accepted and changes nothing
+            with self.subTest(extra=extra):
+                rc, out, err = self.build(*extra, name=f"Test v0{n + 1}")
+                self.assertEqual(rc, 2, out + err)
+                self.assertIn("progressive", err)
+                self.assertIn("--working-copies", err)
+                self.assertEqual(self.mutations(), [])
+                self.assertFalse((self.project / ".film-editor" / "working-copies.json").exists())
+
+    def test_a_substitution_is_journaled_even_when_the_build_then_fails(self):
+        g1 = self.media / "g1.png"
+        g1.write_bytes(J.jpeg(J.halves(), progressive=True))
+        (self.media / "g2.png").write_bytes(tb.PNG[:-12])                 # cut short: no copy can fix this
+        rc, out, err = self.build("--working-copies")
         self.assertEqual(rc, 2, out + err)
-        self.assertIn("progressive", err)
+        self.assertIn("g2.png: the file ends before its image data does", err)
         self.assertEqual(self.mutations(), [])
-        self.assertFalse((self.project / ".film-editor" / "working-copies.json").exists())
+        (rec,) = [r for r in self.journal("Test v01") if r.get("ev") == "working-copy"]
+        self.assertEqual((rec["src"], rec["original"], rec["label"], rec["reason"]),
+                         ("g1.png", str(g1), wc.DECODER, "progressive-jpeg"))
+        self.assertTrue(Path(rec["copy"]).is_file())
 
 
 if __name__ == "__main__":

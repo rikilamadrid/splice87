@@ -110,9 +110,10 @@ def exif(orientation=None, taken=None, gps=None):
     return b"Exif\0\0" + tiff
 
 
-def jpeg(blocks, progressive=False, cmyk=False, exif_payload=None):
+def jpeg(blocks, progressive=False, cmyk=False, exif_payload=None, icc=None):
     """A real JPEG from `blocks`: rows of per-block colours (tuples of 1, 3 or 4 component values, 0-255).
-    Three components are written as YCbCr values as given (pass (y, cb, cr)); four are Adobe CMYK."""
+    Three components are written as YCbCr values as given (pass (y, cb, cr)); four are Adobe CMYK. `icc`: profile
+    bytes embedded as one APP2 ICC_PROFILE segment (under 64 KB)."""
     rows, cols = len(blocks), len(blocks[0])
     nc = len(blocks[0][0])
     assert (nc == 4) == bool(cmyk), "four components are CMYK"
@@ -120,6 +121,8 @@ def jpeg(blocks, progressive=False, cmyk=False, exif_payload=None):
     out = b"\xff\xd8"
     if exif_payload:
         out += _segment(0xE1, exif_payload)
+    if icc:
+        out += _segment(0xE2, b"ICC_PROFILE\0\x01\x01" + icc)
     if cmyk:
         out += _segment(0xEE, b"Adobe" + struct.pack(">HHHB", 100, 0, 0, 0))     # transform 0: plain CMYK
     else:
