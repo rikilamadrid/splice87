@@ -28,6 +28,13 @@ IDENTITY. A sequence is the connector's id plus a name parsed as <film> [<ratio>
 or the production's own name). Two sequences claiming the same (film, format, version), a repeated name, two different
 version or ratio tokens, a name with no version or no film are AMBIGUOUS: kept and reported, never guessed. Names such as
 `X v03 . before <tool> HH:MM:SS` are connector checkpoint copies: removed only with the one superseded sequence they copy.
+TEMPORARY build sequences are identified by ownership, never by name: a sequence is one only when exactly one build
+journal at rest (.film-editor/builds/<its build sequence>.jsonl, last state saved, nothing in flight) recorded it with a
+`temp-sequence` record naming its connector id and name and the build's own sequence (`of`, `ofName`), and the live id and
+name still match. It is removed only together with that build sequence, when the build sequence is itself removed, and
+before it. A sequence a user made or another build owns is never one: unrecorded, recorded under another id or name,
+claimed by two journals, a journal's own build sequence, a name that claims a version, or a journal in flight: kept and
+reported.
 
 PROTECTED (kept and reported): the active sequence and every `--protect NAME`; approved or delivered versions (roles from
 the authority, exports/delivery.json, lifecycle deliverables, anything the creative review record or notes of
@@ -193,6 +200,51 @@ def build_evidence(root, sequences):
                 out[sid].update(journal="in-flight", why="only a rotated journal survives; identity is unverified")
     return out
 
+def temporary_claims(root, sequences):
+    """{live sequence id: claim} for the temporary build sequences build journals recorded (`temp-sequence` records). A
+    claim is {owner, owner_name, journal, problem}; `problem` (None when ownership is proven) says why the sequence must be
+    kept. Only current journals count (a rotated .old journal proves nothing about the live project). Never raises: an
+    unreadable journal records nothing, and build_evidence already blocks on it."""
+    live = {s["id"]: s["name"] for s in sequences}
+    found, own = {}, {}
+    directory = Path(root) / ".film-editor" / "builds"
+    for path in sorted(directory.glob("*.jsonl")) if directory.is_dir() else []:
+        try:
+            j = nb.Journal(path)
+            why = in_flight(j)
+        except (OSError, ValueError, AttributeError):
+            continue
+        state = j.last("state") or {}
+        if isinstance(state.get("sequenceId"), str):
+            own.setdefault(state["sequenceId"], []).append(path.name)
+        for rec in j.records:
+            if rec.get("ev") != "temp-sequence" or not isinstance(rec.get("id"), str):
+                continue
+            problem = None
+            if why:
+                problem = f"its build journal {path.name!r} is not at rest ({why})"
+            elif not isinstance(rec.get("of"), str) or state.get("sequenceId") != rec["of"]:
+                problem = f"its build journal {path.name!r} finished a different build sequence than the one recorded"
+            elif nb.journal_path(root, str(rec.get("ofName"))).name != path.name:
+                problem = f"it is recorded in {path.name!r}, which is not its build sequence's journal"
+            elif rec.get("id") in live and live[rec["id"]] != rec.get("name"):
+                problem = "its name changed since its build recorded it: identity is not proven"
+            found.setdefault(rec["id"], []).append(dict(owner=rec.get("of"), owner_name=rec.get("ofName"),
+                                                        journal=path.name, problem=problem))
+    out = {}
+    for sid, claims in found.items():
+        if sid not in live:
+            continue
+        journals = sorted({c["journal"] for c in claims})
+        if len(journals) > 1:
+            out[sid] = dict(claims[0], problem=f"claimed by {len(journals)} build journals ({', '.join(journals)})")
+        elif sid in own:
+            out[sid] = dict(claims[0], problem="it is a build's own sequence, not a temporary one")
+        else:
+            out[sid] = next((c for c in claims if c["problem"]), claims[-1])
+    return out
+
+
 def in_flight(j):
     """Why a build journal is not at rest (None when it is): a started step with no done, no finished state at all, or a
     halt / pause after the last finished state."""
@@ -287,7 +339,8 @@ def verified_edition(root, project_file, sequence, record, only_format):
     return only_format and not editions and SP._verify_master(root, record)[0] is True
 
 
-def decide(root, sequences, *, active=(), project_file=None, keep=2, film=None, protect=(), evidence=None):
+def decide(root, sequences, *, active=(), project_file=None, keep=2, film=None, protect=(), evidence=None,
+           temporaries=None):
     """{'remove': [...], 'keep': [...], 'blockers': [...]} for the sequences the connector lists. Every sequence gets a
     decision with its reason; `remove` holds only what passed every guard. Reads versions.json and the saved project."""
     root = Path(root).resolve()
@@ -312,6 +365,7 @@ def decide(root, sequences, *, active=(), project_file=None, keep=2, film=None, 
             keep_(d, blockers[0])
         return _result(decisions, blockers, notes)
     evidence = evidence if evidence is not None else build_evidence(root, sequences)
+    temporaries = temporaries if temporaries is not None else temporary_claims(root, sequences)
     exact, blobs, problems = named_protection(root, authority, versions)
     if active is None:
         problems.append("the active sequence cannot be determined (the connector reports it nowhere): nothing is removed")
@@ -328,7 +382,20 @@ def decide(root, sequences, *, active=(), project_file=None, keep=2, film=None, 
     pins = {fold(x) for x in protect} | {fold(x) for x in active}
     prod_words = words(root.name)
 
-    # identity
+    # identity. A temporary build sequence is known by its build journal's record, never by its name.
+    for seq in sequences:
+        claim = temporaries.get(seq["id"])
+        if not claim:
+            continue
+        d, i = decisions[seq["id"]], decisions[seq["id"]]["ident"]
+        d["temporary"] = claim
+        if i["kind"] == "version":
+            keep_(d, "ambiguous: a build journal records it as temporary but its name claims a version")
+            d["ambiguous"] = True
+        elif claim["problem"]:
+            keep_(d, "temporary build sequence, kept: " + claim["problem"])
+        else:
+            i.update(kind="temporary", base=claim["owner_name"], problems=[])
     claims = {}
     for seq in sequences:
         d = decisions[seq["id"]]
@@ -434,6 +501,18 @@ def decide(root, sequences, *, active=(), project_file=None, keep=2, film=None, 
         else:
             d["checkpoint_of"] = base[0]["id"]
 
+    # Temporary build sequences go only with their own build sequence, when that one is removed.
+    for d in decisions.values():
+        if d["ident"]["kind"] != "temporary" or d["reason"]:
+            continue
+        owner = decisions.get(d["temporary"]["owner"])
+        if owner is None or owner["name"] != d["temporary"]["owner_name"]:
+            keep_(d, "temporary build sequence whose build sequence is not in the project under its recorded identity")
+        elif owner["reason"]:
+            keep_(d, "temporary build sequence of a kept build sequence: kept with it")
+        else:
+            d["checkpoint_of"] = owner["id"]
+
     # Every protection can introduce a new kept dependency root. Resolve the graph
     # only after the media, active, approval and interrupted-build guards have run.
     if not project_file:
@@ -468,7 +547,8 @@ def decide(root, sequences, *, active=(), project_file=None, keep=2, film=None, 
                 keep_(d, "nested in a kept sequence (%s)" % ", ".join(repr(u) for u in users[:3]))
             base_id = d.get("checkpoint_of")
             if base_id and decisions[base_id]["reason"]:
-                keep_(d, "checkpoint copy of a sequence that is kept: kept with it")
+                keep_(d, "temporary build sequence of a kept build sequence: kept with it" if d["ident"]["kind"] == "temporary"
+                      else "checkpoint copy of a sequence that is kept: kept with it")
         if all(not d["reason"] for d in candidates):
             break
 
@@ -478,7 +558,9 @@ def decide(root, sequences, *, active=(), project_file=None, keep=2, film=None, 
     remaining = {d["name"]: d for d in candidates}
     while remaining:
         used = {child for name in remaining for child in nested.get(name, [])}
-        ready = [name for name in remaining if name not in used]
+        # a temporary build sequence goes before its build sequence: an interrupted pass never strands it
+        ready = sorted((name for name in remaining if name not in used),
+                       key=lambda name: remaining[name]["ident"]["kind"] != "temporary")
         if not ready:
             for d in remaining.values():
                 keep_(d, "unresolved cycle in nested sequence dependencies")
@@ -495,9 +577,13 @@ def _result(decisions, blockers, notes):
         action = "keep" if d["reason"] else "remove"
         rows.append(dict(id=d["id"], name=d["name"], action=action, reason=d["reason"] or
                          ("superseded: older than the kept versions of its edition" if i["kind"] == "version"
-                          else "checkpoint copy of a removed sequence"),
+                          else "temporary build sequence recorded by the build journal of a removed sequence"
+                          if i["kind"] == "temporary" else "checkpoint copy of a removed sequence"),
                          film=i["film"], format=i["format"], version=i["version"], kind=i["kind"],
                          ambiguous=bool(d.get("ambiguous"))))
+        if d.get("temporary"):
+            rows[-1]["temporary_of"] = dict(id=d["temporary"]["owner"], name=d["temporary"]["owner_name"],
+                                            journal=d["temporary"]["journal"])
     plan_id = hashlib.sha1(json.dumps(sorted((r["id"], r["name"]) for r in rows if r["action"] == "remove")).encode()).hexdigest()[:12]
     return dict(plan_id=plan_id, remove=[r for r in rows if r["action"] == "remove"],
                 keep=[r for r in rows if r["action"] == "keep"], blockers=blockers, notes=notes)

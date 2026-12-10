@@ -517,6 +517,100 @@ class Interrupted(Fake):
         self.assertEqual(self.remaining(), ["Alpha v06", "Alpha v07"])
 
 
+class TemporaryBuildSequences(Fake):
+    """#67: temporary build sequences are removed strictly by build-journal ownership, only with their own removed build
+    sequence; a user's or another build's sequence is never one. Fake connector only."""
+    CP = " · before surgical update"
+
+    def build_journal(self, name, records):
+        path = self.project / ".film-editor" / "builds" / f"{name}.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("".join(json.dumps(r) + "\n" for r in records))
+
+    def owned(self, owner, owner_id, *temps, finished=True):
+        """A build journal at rest for OWNER that recorded TEMPS [(id, name)] as its temporary sequences."""
+        records = [{"ev": "start", "name": owner}]
+        records += [{"ev": "temp-sequence", "key": "u:checkpoint", "id": sid, "name": name, "of": owner_id,
+                     "ofName": owner} for sid, name in temps]
+        if finished:
+            records.append({"ev": "state", "name": owner, "sequenceId": owner_id, "saved": True, "readback_problems": 0})
+        else:
+            records.append({"ev": "intent", "key": "v:1"})
+        self.build_journal(owner, records)
+
+    def seed_alpha(self, *extra):
+        self.seed([f"Alpha v0{n}" for n in range(1, 5)] + list(extra))          # s0..s3, then s4...
+        self.versions({"Alpha": {"validated": [1, 2, 3, 4]}})
+
+    def test_a_recorded_temporary_goes_only_with_its_removed_build_sequence_and_before_it(self):
+        self.seed_alpha("Alpha scratch 7f3a", "Alpha v03" + self.CP, "Scratch notes")
+        self.owned("Alpha v01", "s0", ("s4", "Alpha scratch 7f3a"))
+        self.owned("Alpha v03", "s2", ("s5", "Alpha v03" + self.CP))
+        rc, planned, err = self.cli("plan")
+        self.assertEqual(rc, 0, err)
+        rows = {r["name"]: r for r in planned["remove"]}
+        self.assertEqual(rows["Alpha scratch 7f3a"]["kind"], "temporary")
+        self.assertEqual(rows["Alpha scratch 7f3a"]["temporary_of"]["id"], "s0")
+        rc, rep, err = self.cli("apply")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.deleted(), ["Alpha scratch 7f3a", "Alpha v01", "Alpha v02"],
+                         "the temporary goes first, then its build sequence")
+        self.assertIn("kept build sequence", self.kept(rep)["Alpha v03" + self.CP])
+        self.assertIn("Scratch notes", self.remaining(), "an unrecorded sequence is the director's")
+        self.assertTrue(rep["readback"]["ok"])
+
+    def test_sequences_a_journal_cannot_prove_it_owns_are_kept(self):
+        self.seed_alpha("Alpha scratch a", "Alpha scratch b", "Alpha scratch c", "Alpha scratch d", "Alpha scratch e")
+        # s4: recorded under another name; s5: claimed by two journals; s6: its journal is in flight;
+        # s7: recorded in a journal that is not its build sequence's; s8: recorded as temporary of a kept sequence
+        self.owned("Alpha v01", "s0", ("s4", "Alpha scratch renamed"), ("s5", "Alpha scratch b"))
+        self.owned("Alpha v02", "s1", ("s5", "Alpha scratch b"))
+        self.owned("Alpha v03", "s2", ("s6", "Alpha scratch c"), finished=False)
+        self.build_journal("Alpha v04", [{"ev": "temp-sequence", "id": "s7", "name": "Alpha scratch d", "of": "s0",
+                                          "ofName": "Alpha v01"},
+                                         {"ev": "temp-sequence", "id": "s8", "name": "Alpha scratch e", "of": "s3",
+                                          "ofName": "Alpha v04"},
+                                         {"ev": "state", "name": "Alpha v04", "sequenceId": "s3", "saved": True}])
+        rc, rep, err = self.cli("apply")
+        self.assertEqual(rc, 0, err)
+        kept = self.kept(rep)
+        self.assertIn("name changed", kept["Alpha scratch a"])
+        self.assertIn("claimed by 2 build journals", kept["Alpha scratch b"])
+        self.assertIn("not at rest", kept["Alpha scratch c"])
+        self.assertIn("finished a different build sequence", kept["Alpha scratch d"])
+        self.assertIn("kept build sequence", kept["Alpha scratch e"])
+        self.assertFalse(any(n.startswith("Alpha scratch") for n in self.deleted()))
+
+    def test_a_journal_never_makes_a_version_or_another_builds_sequence_temporary(self):
+        self.seed_alpha()
+        self.owned("Alpha v03", "s2", ("s0", "Alpha v01"))
+        rc, rep, err = self.cli("apply")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("ambiguous", self.kept(rep)["Alpha v01"])
+        self.assertNotIn("Alpha v01", self.deleted())
+        self.owned("Alpha v01", "s0")
+        claims = NR.temporary_claims(self.project, [dict(id="s0", name="Alpha v01"), dict(id="s2", name="Alpha v03")])
+        self.assertIn("a build's own sequence", claims["s0"]["problem"])
+
+    def test_without_the_atomic_inactive_sequence_guard_temporaries_are_only_reported(self):
+        self.seed_alpha("Alpha scratch 7f3a")
+        self.owned("Alpha v01", "s0", ("s4", "Alpha scratch 7f3a"))
+        legacy = {"FAKE_LEGACY_DELETE_ONLY": "1"}
+        rc, planned, err = self.cli("plan", env=legacy)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("Alpha scratch 7f3a", [r["name"] for r in planned["remove"]])
+        before = self.prproj.read_bytes()
+        rc, applied, err = self.cli("apply", env=legacy)
+        self.assertEqual(rc, 2, err)
+        self.assertIn(f"lacks {NR.GUARDED_DELETE}", applied["error"])
+        self.assertIn("report-only", applied["error"])
+        self.assertEqual(applied["remove"], planned["remove"])
+        self.assertEqual((self.calls("save_project"), self.calls("delete_sequence"), self.calls(NR.GUARDED_DELETE)),
+                         ([], [], []))
+        self.assertIn("Alpha scratch 7f3a", self.remaining())
+        self.assertEqual(self.prproj.read_bytes(), before)
+
+
 class Stops(Fake):
     def setUp(self):
         super().setUp()

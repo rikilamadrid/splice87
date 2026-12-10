@@ -562,6 +562,27 @@ class SurgicalUpdate(Base):
     def update(self, *extra, **kw):
         return self.build("--update", *extra, plan=kw.pop("plan", self.plan2), **kw)
 
+    def test_update_journals_the_checkpoint_copy_it_creates_as_its_temporary_sequence(self):
+        """#67: the ownership record native retention removes temporary build sequences by (fake connector only)."""
+        import native_retention as NR
+        rc, out, err = self.update("--save", FAKE_CHECKPOINT_SEQUENCE="yes")
+        self.assertEqual(rc, 0, out + err)
+        seqs = {q["name"]: q["id"] for q in self.fake()["sequences"]}
+        copy = "Test v02 · before surgical update Test v02"
+        self.assertIn(copy, seqs)
+        temps = [r for r in self.journal("Test v02") if r.get("ev") == "temp-sequence"]
+        self.assertEqual([(r["id"], r["name"], r["of"], r["ofName"]) for r in temps],
+                         [(seqs[copy], copy, seqs["Test v02"], "Test v02")])
+        live = [dict(id=sid, name=name) for name, sid in seqs.items()]
+        claims = NR.temporary_claims(self.project, live)
+        self.assertEqual(list(claims), [seqs[copy]])
+        self.assertIsNone(claims[seqs[copy]]["problem"], "a saved, finished update proves its ownership")
+
+    def test_update_without_a_checkpoint_copy_journals_no_temporary_sequence(self):
+        rc, out, err = self.update("--save")
+        self.assertEqual(rc, 0, out + err)
+        self.assertFalse([r for r in self.journal("Test v02") if str(r.get("ev")).startswith("temp-sequence")])
+
     def test_update_refuses_an_overwrite_that_could_damage_a_later_kept_clip(self):
         plan = json.loads(self.plan.read_text())
         plan["video"][0]["sourceIn"] += 1

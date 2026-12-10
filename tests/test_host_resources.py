@@ -368,7 +368,7 @@ class Repair(tb.Base):
     """One damaged or missing placed item is repaired in place; nothing else is touched, and nothing foreign is overwritten."""
 
     def setUp(self):
-        super().setUp()
+        tb.Base.setUp(self)          # shared by MiddleSlotRepair
         rc, out, err = self.build()
         self.assertEqual(rc, 0, out + err)
         self.want = self.timeline("Test v01")
@@ -443,6 +443,131 @@ class Repair(tb.Base):
         rc, out, err = self.build("--resume", "--repair")
         self.assertIn(rc, (0, 6), out + err)       # the final count check may flag the extra clip; it must still be there
         self.assertIn("foreign", [c["clipId"] for c in self.fake()["sequences"][0]["clips"]])
+
+
+class MiddleSlotRepair(tb.Base):
+    """#53: the guarded middle-slot repair. A missing or mismatched clip with later same-lane neighbours is placed again
+    only with --middle-slot, after a verified save, and only while a full read proves every neighbour kept its ID and
+    bounds and the sequence kept its duration. Fake connector only: native acceptance stays with the operator."""
+
+    setUp, edit, clip = Repair.setUp, Repair.edit, Repair.clip
+
+    def others(self, skip):
+        return {c["clipId"]: dict(c) for c in self.fake()["sequences"][0]["clips"] if c["name"] != skip}
+
+    def saves(self):
+        return self.fake().get("saves", 0)
+
+    def test_a_missing_middle_graphic_is_placed_again_between_its_neighbours(self):
+        self.edit(lambda seq: seq["clips"].remove(self.clip(seq, "g2.png")))
+        rc, out, err = self.build("--resume", "--repair", "--save")
+        self.assertEqual(rc, 2, out + err)
+        self.assertIn("could be overwritten", err, "without --middle-slot a middle slot stays fenced")
+        before = self.others("g2.png")
+        rc, out, err = self.build("--resume", "--repair", "--middle-slot", "--save")
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(self.timeline("Test v01"), self.want)
+        after = {c["clipId"]: c for c in self.fake()["sequences"][0]["clips"]}
+        for cid, c in before.items():
+            if c["trackType"] == "video":
+                self.assertEqual(after.get(cid), c, "a neighbour changed")
+        self.assertEqual(len([r for r in self.mutations() if r["name"] == "overwrite_clip"]), 1)
+        rep = report(out)["repaired"]
+        self.assertEqual([r["item"] for r in rep], ["g2"])
+        self.assertTrue(rep[0]["middle_slot"])
+        repair = [r for r in self.journal("Test v01") if r.get("ev") == "repair"][-1]
+        self.assertTrue(repair["middle_slot"])
+        self.assertTrue(repair["neighbours"], "the later neighbours are journaled before anything is sent")
+        self.assertTrue(repair["restore"], "the verified save to return to is journaled")
+
+    def test_a_mismatched_clip_before_a_neighbour_is_removed_without_ripple_and_placed_again(self):
+        self.edit(lambda seq: self.clip(seq, "A001.mov").update(end=3.0))
+        before = self.others("A001.mov")
+        rc, out, err = self.build("--resume", "--repair", "--middle-slot", "--save")
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(self.timeline("Test v01"), self.want)
+        removals = [r["arguments"] for r in self.mutations() if r["name"] == "remove_clip"]
+        self.assertTrue(removals)
+        self.assertIs(removals[0]["ripple"], False, "the removal is explicitly no-ripple")
+        after = {c["clipId"]: c for c in self.fake()["sequences"][0]["clips"]}
+        b002 = next(c for c in before.values() if c["name"] == "B002.mov" and c["trackType"] == "video")
+        self.assertEqual(after[b002["clipId"]], b002, "the later neighbour keeps its ID, bounds and source")
+        names = [r["name"] for r in self.mutations()]
+        self.assertLess(names.index("save_project"), names.index("remove_clip"), "a verified save comes first")
+
+    def test_a_shortened_sequence_duration_stops_the_repair_without_saving(self):
+        self.edit(lambda seq: seq["clips"].remove(self.clip(seq, "g2.png")))
+        saves = self.saves()
+        rc, out, err = self.build("--resume", "--repair", "--middle-slot", "--save", FAKE_DURATION_DROP="g2.png")
+        self.assertEqual(rc, 2, out + err)
+        self.assertIn("sequence duration changed", err)
+        self.assertIn("Nothing was saved", err)
+        self.assertEqual(self.saves() - saves, 1, "only the verified save before the repair; none after the failure")
+        names = [r["name"] for r in self.mutations()]
+        self.assertNotIn("save_project", names[names.index("overwrite_clip"):])
+        failed = [r for r in self.journal("Test v01") if r.get("ev") == "middle-slot-failed"]
+        self.assertEqual(failed[-1]["stage"], "placement")
+        self.assertTrue(failed[-1]["restore"])
+
+    def test_source_handles_that_overrun_the_slot_stop_the_repair_and_name_the_save(self):
+        self.edit(lambda seq: self.clip(seq, "A001.mov").update(end=3.0))
+        saves = self.saves()
+        rc, out, err = self.build("--resume", "--repair", "--middle-slot", "--save", FAKE_LONG="A001.mov")
+        self.assertEqual(rc, 2, out + err)
+        self.assertIn("middle-slot repair stopped", err)
+        self.assertIn("reopen the verified save", err)
+        self.assertEqual(self.saves() - saves, 1)
+        names = [r["name"] for r in self.mutations()]
+        self.assertNotIn("save_project", names[names.index("overwrite_clip"):])
+
+    def test_without_a_verified_save_nothing_is_sent(self):
+        self.edit(lambda seq: seq["clips"].remove(self.clip(seq, "g2.png")))
+        snapshot = self.fake()["sequences"][0]["clips"]
+        rc, out, err = self.build("--resume", "--repair", "--middle-slot")
+        self.assertEqual(rc, 2, out + err)
+        self.assertIn("needs a verified save", err)
+        self.assertEqual(self.fake()["sequences"][0]["clips"], snapshot)
+        self.assertFalse(any(r["name"] in ("overwrite_clip", "remove_clip", "save_project") for r in self.mutations()))
+
+    def test_a_later_neighbour_this_build_did_not_place_is_refused(self):
+        def foreign(seq):
+            seq["clips"].remove(self.clip(seq, "g2.png"))
+            g3 = self.clip(seq, "g3.png")
+            seq["clips"].remove(g3)
+            seq["clips"].append(dict(g3, clipId="hand-edit", name="g9.png", projectItemId="n99"))
+        self.edit(foreign)
+        snapshot = self.fake()["sequences"][0]["clips"]
+        rc, out, err = self.build("--resume", "--repair", "--middle-slot", "--save")
+        self.assertIn(rc, (2, 6), out + err)
+        self.assertEqual(self.fake()["sequences"][0]["clips"], snapshot)
+        self.assertFalse(any(r["name"] in ("overwrite_clip", "remove_clip") for r in self.mutations()))
+
+    def test_an_unreported_sequence_duration_is_refused_before_anything_is_sent(self):
+        self.edit(lambda seq: seq["clips"].remove(self.clip(seq, "g2.png")))
+        snapshot = self.fake()["sequences"][0]["clips"]
+        rc, out, err = self.build("--resume", "--repair", "--middle-slot", "--save", FAKE_NO_DURATION="yes")
+        self.assertEqual(rc, 2, out + err)
+        self.assertIn("does not report the sequence duration", err)
+        self.assertEqual(self.fake()["sequences"][0]["clips"], snapshot)
+        self.assertFalse(any(r["name"] in ("overwrite_clip", "remove_clip", "save_project") for r in self.mutations()))
+
+    def test_repeated_clip_ids_are_refused_before_anything_is_sent(self):
+        def duplicate(seq):
+            seq["clips"].remove(self.clip(seq, "g2.png"))
+            seq["clips"].append(dict(self.clip(seq, "g3.png"), trackIndex=5, start=0.0, end=1.0))
+            seq["videoTracks"] = max(seq["videoTracks"], 6)
+        self.edit(duplicate)
+        snapshot = self.fake()["sequences"][0]["clips"]
+        rc, out, err = self.build("--resume", "--repair", "--middle-slot", "--save")
+        self.assertIn(rc, (2, 6), out + err)
+        self.assertEqual(self.fake()["sequences"][0]["clips"], snapshot)
+        self.assertFalse(any(r["name"] in ("overwrite_clip", "remove_clip") for r in self.mutations()))
+
+    def test_middle_slot_needs_repair(self):
+        rc, out, err = self.build("--resume", "--middle-slot")
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("--repair", err)
+
 
 
 def report(out):
