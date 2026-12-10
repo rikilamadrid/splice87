@@ -673,7 +673,7 @@ class RenamedVolume(unittest.TestCase):
         p.start()
         self.addCleanup(p.stop)
         self.base = Path(self.tmp.name).resolve()
-        self.old, self.new = self.base / 'Volumes' / 'Film Vault', self.base / 'Volumes' / 'Vault 87'
+        self.old, self.new = self.base / 'Volumes' / 'Film Vault', self.base / 'Volumes' / 'Archive 2048'
         self.old.mkdir(parents=True)
         self.uuid = '9d14829d-0000-4beb-89ed-000000000001'
         self.mounted = {'path': self.old}

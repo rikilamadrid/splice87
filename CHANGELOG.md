@@ -6,12 +6,13 @@ All notable changes to SPLICE87 (formerly Film Editor), by Lamadrid Labs. The fo
 - **MINOR**: new backward-compatible capabilities and integrations.
 - **MAJOR**: breaking changes, with migration instructions.
 
-## Unreleased
+## 1.29.0 — 2026-12-10
+
+Includes 1.28.0, which was merged but never tagged. Release notes: [docs/releases/1.29.0.md](docs/releases/1.29.0.md).
 
 ### Added
 
 - `tools/worktrees.py`, a maintainer tool for the engineering worktree lifecycle: `list` shows every worktree with its state (ACTIVE, RETIREABLE, KEEP, MISSING) and exits 3 over budget or for any worktree in a temporary directory; `allocate` creates worktrees only under the managed root with an owner record; `retire` (dry run by default) removes only clean, preserved, idle worktrees with plain `git worktree remove` and writes a receipt; `prune` forgets only registrations whose directory is gone. CONTRIBUTING gains the matching closeout and location rules.
-- An opt-in Blender 5.2 Grease Pencil pilot with a self-contained native fixture, one CPU thread, independent frame and alpha verification, bounded resume and a canonical plate handoff.
 - A `scratch` role in `storage-roots.json` for job scratch. A configured scratch root that is unavailable refuses the job instead of falling back to `$TMPDIR` on the internal disk.
 - `splice.py doctor` says where job scratch goes and warns when it is on the internal disk. It flags configured storage paths that are missing. With `--deep` it suggests the new path when a volume was renamed but kept its UUID. It also counts the skill checkout's prunable and temporary git worktrees and prints the review commands. Nothing is pruned or rewritten.
 - `install_currency.py` reports a dirty or untagged installed checkout as `UNVALIDATED`. This is a warning only: the verdict and exit code are unchanged.

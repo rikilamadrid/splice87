@@ -241,7 +241,8 @@ def store_projects(store):
         if not isinstance(doc, dict):
             raise InventoryError(f"{pointer} is not a build pointer")
         if "result" not in doc:
-            continue
+            # an in-progress or interrupted build: its artifacts are unknown, so nothing it may use can be released
+            raise InventoryError(f"{pointer} has no build record yet (build in progress or interrupted)")
         result = doc["result"]
         if not isinstance(result, str) or not os.path.isabs(result):
             raise InventoryError(f"{pointer} names no absolute build record")

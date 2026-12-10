@@ -521,7 +521,16 @@ def worktree_report(checkout=None, prefixes=None):
     if temp:
         advice.append(f"{len(temp)} worktrees live in a temporary folder: review each (`git -C \"{top}\" worktree "
                       "list`) and remove one only when no session or claim still uses it (`git worktree remove PATH`)")
-    return {"checkout": str(top), "total": total, "prunable": prunable, "temp": temp, "advice": advice}
+    try:
+        budget = int(os.environ.get("SPLICE87_WORKTREE_BUDGET", "20"))
+    except ValueError:
+        budget = 20
+    if total > budget:
+        advice.append(f"{total} linked worktrees exceed the budget of {budget} (SPLICE87_WORKTREE_BUDGET): list them with "
+                      f"`python3 \"{top}/tools/worktrees.py\" list` and retire finished ones with "
+                      "`tools/worktrees.py retire --all-retireable` (dry run first, then --apply)")
+    return {"checkout": str(top), "total": total, "prunable": prunable, "temp": temp, "advice": advice,
+            "budget": budget}
 
 
 def install_report(deep=True):

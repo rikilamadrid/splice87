@@ -221,6 +221,10 @@ class CleanupProtection(Base):
         self.assertFalse(C.independent_refs(store)[1])
         (store / "zz.json").write_text(json.dumps({"result": str(self.tmp / "nowhere" / "x.result.json")}))
         self.assertFalse(C.independent_refs(store)[1])
+        (store / "zz.json").write_text(json.dumps({"stage": "building"}))   # no build record yet: still blocks
+        keys, parsed, error, _ = C.independent_refs(store)
+        self.assertFalse(parsed)
+        self.assertIn("no build record yet", error)
         (store / "zz.json").unlink()
         project.write_text("<mlt><chain>")
         self.assertFalse(C.independent_refs(store)[1])
