@@ -10,7 +10,7 @@ All notable changes to SPLICE87 (formerly Film Editor), by Lamadrid Labs. The fo
 
 ### Added
 
-- Read the media inventory of MLT, Kdenlive and FableCut projects (`independent_inventory.py`) so that file retention and cleanup protect exactly what those projects reference instead of refusing. The inventory covers producers, chains, proxies, nested sequences and relative paths, and the retention report lists referenced media that is missing. An unreadable project still blocks retention.
+- An opt-in Blender 5.2 Grease Pencil pilot with a self-contained native fixture, one CPU thread, independent frame and alpha verification, bounded resume and a canonical plate handoff.
 
 ## 1.28.0
 
