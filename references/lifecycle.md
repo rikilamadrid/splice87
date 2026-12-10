@@ -23,6 +23,50 @@ The director's rule is that a production cannot be marked Archived until its com
 and unnecessary local copies have been removed. So the local cleanup is the step recorded **before** the Archived
 mark: Local cleanup authorises the removal, Archived records that it is done.
 
+## Four separate facts at approval
+
+Approval and archival rest on four facts that are recorded separately and never merged into one "pass":
+
+| Fact | Who or what establishes it | Blocks approval and archival? |
+|---|---|---|
+| **Technical validation** | `verify_export.py` QA records, delivery assets, safe areas, editable project (`delivery.py check`) | Always |
+| **Factual verification** | `fact_check.py` on the film's claims and its evidence inventory | Yes, unless the director authorised archival (below) |
+| **Creative approval** | the director's acceptance of the cut, in their own words | — (required for Approved) |
+| **Archival authorization** | the director's word that the approved deliverables may be archived as delivered | — |
+
+When the director accepts the cut and authorises its archival while factual or creative findings remain, record both
+statements in `exports/delivery.json` → `director_acceptance` (`creative_approval` and `archival_authorization`, each
+with `approved_by`, `at` and the director's `statement`, quoted, not paraphrased into a stronger claim). The fact check
+must still have been run and the independent review must still exist; their unresolved findings become
+`open_findings`, carried in the package, the Approved record and the vault provenance. They are **not** exceptions
+and **not** passes: never write per-claim `fact_exceptions` or a creative-review `exception` in the director's name
+to make a check pass, and never describe the director's approval as independent verification of the film's facts.
+Non-critical creative and factual findings do not block the archival of explicitly approved deliverables; technical
+failures and an invalid review record (stale, wrong export, reviewer = author) always do.
+
+Run the definitive frame review and fact check **before** the cut goes to the director for final approval (they
+cover the covers and publication text too), so that open findings are a choice the director makes knowingly rather
+than something discovered after approval.
+
+## Production closeout (the standard end of every production)
+
+APPROVAL → VERIFIED ARCHIVAL → CREATIVE AND TECHNICAL POSTMORTEM → REUSABLE KNOWLEDGE EXTRACTION → GLOBAL SKILL
+INTEGRATION → WORKSPACE CLEANUP → FINAL VERIFICATION → PRODUCTION CLOSED.
+
+1. **Approval**: the four facts above, recorded; `lifecycle.py set approved`.
+2. **Verified archival**: `cleanup.py archive-products --vault` (final films, approved covers, provenance), then a
+   full decode of every archived video and a SHA-256 match against the production; the editable project as a vault
+   envelope (`vault.py archive`, excluding only superseded material that no final depends on).
+3. **Postmortem**: independent reviewers per discipline read the actual record (briefs, director notes, reviews,
+   QA, fact check) and classify each candidate lesson as validated, failed or unsupported, with evidence.
+4. **Knowledge extraction**: only validated lessons, generalised (no names, places, paths or private art), each into
+   the existing canonical reference; personal taste into `~/.splice87/creative-profile.md` / `sonic-profile.md`.
+5. **Skill integration**: through the repository's governance (branch, tests, the release owner); "delivered means
+   installed" applies.
+6. **Workspace cleanup**: `cleanup.py closeout` / `reclaim` after the vault copy verifies; Premiere's recent list
+   loses the production's projects (back up the preferences first; removing a reference never deletes a file).
+7. **Final verification**, then `lifecycle.py set archived`.
+
 ## The guards
 
 **Approved** needs `--approved-by` (the director, recorded), at least one deliverable sequence name, and a
