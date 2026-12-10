@@ -353,6 +353,8 @@ def adobe_report(deep=False):
                 row["running"] = None
         try:
             row["lease"], row["held_by"] = lease_of(app, env, deep)
+            if deep and row["lease"] == "held":              # a live holder silent past the threshold: report, never take
+                row["idle"] = session.diagnose_app(app, env).get("idle")
         except Exception as e:                               # noqa: BLE001
             row["lease"], row["held_by"] = f"unreadable ({e.__class__.__name__})", None
         out[app] = row
@@ -476,6 +478,8 @@ def doctor(deep=False):
                 for app, row in adobe.items() if row["lease"] == "held"]
     stale = [f"the {app} lease was left by a session that is gone; startup takes it over by itself "
              f"(`session.py recover` shows why)" for app, row in adobe.items() if row["lease"] == "stale"]
+    stale += [f"idle holder of the {app} lease: {row['idle']['advice']}: {row['idle']['command']}"
+              for app, row in adobe.items() if row.get("idle")]
     return {"first_run": first_run(), "host": {"name": host, "basis": basis, "commands": syntax(host)}, "stale_leases": stale,
             "skill": install_report(deep), "tools": tools, "adobe": adobe, "backends": {"web_render": web},
             "editing_backends": plan_backends, "storage": store, "missing": missing, "blockers": blockers}
@@ -1172,6 +1176,8 @@ def lease_advice(rows, root):
         if r["verdict"] == "blocked":
             blockers.append(f"the {r['lease']} is held by a live session ({r.get('holder')}): nothing is taken from it and "
                             f"no process is stopped; `{py('session.py', 'recover', '--project', str(root))}` explains it")
+            if r.get("idle"):
+                notes.append(f"idle holder of the {r['lease']}: {r['idle']['advice']}: {r['idle']['command']}")
         elif r["verdict"] == "recoverable":
             flight = r.get("inflight") or []
             notes.append(f"the {r['lease']} was left by a session that is gone ({r['why']}); startup takes it over by itself"
