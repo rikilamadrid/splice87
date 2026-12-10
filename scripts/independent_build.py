@@ -255,12 +255,12 @@ def restamp(receipt, path, status, basis, **extra):
     build_receipt.write_atomic(path, receipt)
 
 
-def provenance_of(production, backend, variant):
+def provenance_of(production, backend, variant, project=None):
     """(block or None, warnings, refusals): the licence and provenance record of what this build would use. A
     registry that cannot be read leaves the block out and says so, and refuses when provenance is required."""
     try:
-        block = licences.build_provenance(production, backend, variant)
-    except (licences.RegistryError, pm.ProductionError, OSError) as e:
+        block = licences.build_provenance(production, backend, variant, project=project)
+    except (licences.RegistryError, pm.ProductionError, OSError, ValueError) as e:
         return None, [f"licence registry unreadable ({e}): the build receipt carries no provenance"], \
             [f"licence registry unreadable ({e})"]
     return block, licences.provenance_warnings(block), licences.provenance_refusals(block)
@@ -393,7 +393,7 @@ def cmd_check(a):
         refused, cautions = intent_refusals(a.production, a.project, a.sources)
         report["refused"] += refused
         report["warnings"] += cautions
-        block, p_warn, p_refuse = provenance_of(production, backend, a.variant)
+        block, p_warn, p_refuse = provenance_of(production, backend, a.variant, a.project)
         report["warnings"] += p_warn
         report["provenance"] = block and block["summary"]
         if getattr(a, "require_provenance", False):
@@ -438,7 +438,7 @@ def cmd_build(a):
         refused, cautions = intent_refusals(a.production, a.project, a.sources)
         report["refused"] += refused
         report["warnings"] += cautions
-        provenance, p_warn, p_refuse = provenance_of(production, backend, a.variant)
+        provenance, p_warn, p_refuse = provenance_of(production, backend, a.variant, a.project)
         report["warnings"] += p_warn
         if getattr(a, "require_provenance", False):
             report["refused"] += [{"key": None, "reason": f"provenance required: {r}", "alternatives": []}
@@ -828,8 +828,9 @@ def main(argv=None):
                        help="source conform (exact picture boundaries from the decoded stream); off is recorded")
         p.add_argument("--conform-spec", help="JSON: per clip confirmed shot, cross-shot reason, between-frames choice")
         p.add_argument("--require-provenance", action="store_true",
-                       help="refuse when an asset has no recorded source, licence and provenance class, or an engine's "
-                            "licence is unverified (default: warn, and list them in the build receipt)")
+                       help="refuse when an asset has no recorded source, licence and provenance class, an engine's "
+                            "licence is unverified, or an analysis model or VLM endpoint the production used has no "
+                            "provenance record (default: warn, and list them in the build receipt)")
         p.set_defaults(f=cmd_check if name == "check" else cmd_build)
     sub.choices["check"].add_argument("--json", action="store_true")
     sub.choices["check"].add_argument("--render", action="store_true",

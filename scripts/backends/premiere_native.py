@@ -28,12 +28,12 @@ def capabilities():
     return backends.normalize_capabilities(json.loads(manifest.read_text()))
 
 
-def _provenance(production, variant):
+def _provenance(production, variant, project=None):
     """Source, licence and provenance of every asset the build uses; a registry that cannot be read is recorded
     as such, never papered over."""
     try:
-        return licences.build_provenance(production, BACKEND_ID, variant)
-    except (licences.RegistryError, pm.ProductionError, OSError) as e:
+        return licences.build_provenance(production, BACKEND_ID, variant, project=project)
+    except (licences.RegistryError, pm.ProductionError, OSError, ValueError) as e:
         return {"schema": licences.PROVENANCE_SCHEMA, "error": str(e), "backend": BACKEND_ID, "variant": variant}
 
 
@@ -227,7 +227,7 @@ def build(production, *, sources, project, expect_project, name, artifacts, vari
     compiled = compile_plan(production, sources, variant)
     if isinstance(compiled, Unsupported):
         return compiled
-    provenance = _provenance(production, variant)
+    provenance = _provenance(production, variant, project)
     folder = Path(tempfile.mkdtemp(prefix="premiere-", dir=artifacts))
     plan_path, report_path, receipt_path = (folder / filename for filename in ("plan.json", "native.json", "receipt.json"))
     plan_path.write_text(json.dumps(compiled, indent=2) + "\n")

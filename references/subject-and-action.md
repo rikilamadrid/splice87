@@ -12,7 +12,7 @@ Judge identity **per used window**, from evidence spread over that window:
 
 1. Windows: the `src_in`–`src_out` of every shot in the plan (`edit_build.py` writes them), as `CLIP<TAB>PATH<TAB>T0<TAB>T1` lines.
 2. Faces: `scripts/vision_dense.swift` (Apple Vision, on-device, macOS) gives timed face and person boxes; `frame_track.py --detect` compiles and caches it.
-3. Attributes: `python3 scripts/vlm_client.py attrs WINDOWS.tsv DETECTIONS.jsonl OUT.jsonl` crops head-and-shoulders at full resolution around the largest faces (up to three per window, spread in time) and asks a local VLM simple **attribute** questions: child or adult, boy or girl, age estimate, glasses, hair.
+3. Attributes (the endpoint and the model id the server reports are recorded per production, see `references/backends.md`): `python3 scripts/vlm_client.py attrs WINDOWS.tsv DETECTIONS.jsonl OUT.jsonl` crops head-and-shoulders at full resolution around the largest faces (up to three per window, spread in time) and asks a local VLM simple **attribute** questions: child or adult, boy or girl, age estimate, glasses, hair.
 4. Verdicts: `python3 scripts/subject_qa.py verdicts OUT.jsonl --profile PROFILE.json --corrections CORR.jsonl` compares each answer with a role profile (for example protagonist: child, boy, 6–8, glasses; sibling: child, girl, 3–5) and labels the window:
 
 | Verdict | Meaning | Use |

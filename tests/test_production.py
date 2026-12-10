@@ -427,8 +427,8 @@ def subject_qa_window_verdicts_and_cut_qa():
 # ---------------------------------------------------------------- polite VLM client (mock server)
 
 class Mock:
-    def __init__(self, busy=3, fail=1):
-        self.busy, self.fail, self.log = busy, fail, []
+    def __init__(self, busy=3, fail=1, model=None):
+        self.busy, self.fail, self.log, self.model = busy, fail, [], model
         mock = self
 
         class H(BaseHTTPRequestHandler):
@@ -455,7 +455,8 @@ class Mock:
                 if mock.fail != 0:
                     mock.fail -= 1
                     return self._send(500, {"error": "model loading"})
-                self._send(200, {"choices": [{"message": {"content": '{"person":"child","glasses":"yes"}'}}]})
+                self._send(200, {"choices": [{"message": {"content": '{"person":"child","glasses":"yes"}'}}],
+                                 **({"model": mock.model} if mock.model else {})})
 
         self.srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
         self.url = f"http://127.0.0.1:{self.srv.server_address[1]}"
@@ -496,6 +497,31 @@ def vlm_client_waits_for_idle_slots_retries_and_never_caches_errors():
 
 
 @case
+def vlm_client_records_the_endpoint_and_reported_model_for_the_production():
+    vc = load("vlm_client")
+    with tempfile.TemporaryDirectory() as t:
+        t = Path(t)
+        img = t / "x.jpg"
+        img.write_bytes(b"not really a jpeg; the mock does not look")
+        m = Mock(busy=0, fail=0, model="/synthetic/models/vision-7b-q4.gguf")
+        try:
+            cl = vc.Client(m.url, polite=False, poll=0.01, max_wait=1, tries=1)
+            assert vc.record_provenance(cl, m.url, t) is None, "nothing answered: nothing used, nothing recorded"
+            assert not (t / ".film-editor" / "model_provenance.json").exists()
+            assert cl.ask([str(img)], "q") == {"person": "child", "glasses": "yes"}
+            rec = vc.record_provenance(cl, m.url + "/?api_key=secret", t)
+        finally:
+            m.close()
+        ledger = json.loads((t / ".film-editor" / "model_provenance.json").read_text())
+        assert ledger["entries"] == [rec], ledger
+        assert rec["endpoint"] == m.url and rec["model"] == "vision-7b-q4.gguf", rec
+        assert rec["source"] == "user-supplied, unverified" and rec["licence_status"] == "unverified", rec
+        assert "secret" not in json.dumps(ledger) and "/synthetic/" not in json.dumps(ledger), ledger
+        assert vc.default_project(".film-editor/vision") == Path(".")
+        assert vc.default_project(str(t / "frames")) == t
+
+
+@case
 def vlm_client_scan_retries_error_entries_on_rerun():
     needs_ffmpeg()
     with tempfile.TemporaryDirectory() as t:
@@ -515,6 +541,8 @@ def vlm_client_scan_retries_error_entries_on_rerun():
             assert rc == 0 and len(lines) == 6 and all("error" not in x["r"] for x in lines[3:]), o
             rc, o = run(SCRIPTS / "vlm_client.py", *args)
             assert len(out.read_text().splitlines()) == 6, "answered frames are cached"
+            ledger = json.loads((t / ".film-editor" / "model_provenance.json").read_text())
+            assert [(e["endpoint"], e["model"]) for e in ledger["entries"]] == [(m.url, None)], ledger
         finally:
             m.close()
 

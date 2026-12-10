@@ -142,7 +142,9 @@ Optional. Needs whisper.cpp (`brew install whisper-cpp`, MIT) and a ggml model i
 python3 -I "$SKILL_DIR/scripts/transcribe.py" "$CAT" --ids-file FETCH.txt [--lang auto] [--prompt "Alex, Sam"]
 ```
 
-Audio is extracted to a temporary WAV, transcribed locally and deleted; nothing is written next to the media. Language is detected per file; pass `--lang` when a clip is known to be in one language. `--prompt` biases recognition towards names and vocabulary. The raw output is cached per asset with the managed file's hash.
+Audio is extracted to a temporary WAV, transcribed locally and deleted; nothing is written next to the media. Language is detected per file; pass `--lang` when a clip is known to be in one language. `--prompt` biases recognition towards names and vocabulary. The raw output is cached per asset with the managed file's hash and the model's SHA-256.
+
+The model that ran (and the VAD model, when used) is recorded in `<project>/.film-editor/model_provenance.json`: file name, size, SHA-256, and the source and licence the director declared in `<model file>.provenance.json`, else `user-supplied, unverified`. The build's provenance block carries it (`references/backends.md`). `python3 -I "$SKILL_DIR/scripts/model_provenance.py" show --project ROOT` lists what the production used.
 
 Uncertainty rules:
 
