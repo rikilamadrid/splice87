@@ -12,11 +12,14 @@ project was open). See references/app-lifecycle.md.
   app_lifecycle.py ensure   --project ROOT --expect-project "Film.prproj" [--no-create] [--wait 180]
   app_lifecycle.py agent    status | install --zxp PATH      the connector's auto-start agent (Premiere closed)
   app_lifecycle.py quit     --project ROOT        quit Premiere only when every open project is this session's own
+  app_lifecycle.py quit     --project ROOT --saved-project FILE --saved-sha256 SHA256
+      After verifying a fresh native save, quit with the existing leases and verify that the saved bytes survive.
+      Premiere's own save prompt still applies. Use this immediately after save and readback.
 
 Exit codes: 0 ok · 2 refused (unrelated or unknown state, lease) · 3 connector not configured · 4 timeout ·
 5 connector/agent failure (escalate) · 6 identity mismatch after open/create.
 """
-import argparse, json, os, plistlib, shutil, subprocess, sys, tempfile, time, unicodedata
+import argparse, json, os, plistlib, re, shutil, subprocess, sys, tempfile, time, unicodedata
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -287,14 +290,54 @@ def ensure_project(root, expect, conn, rec, create=True, wait=180.0, is_running=
     return {"action": action, "project": real}
 
 
-def quit_premiere(root, conn, rec, is_running=None):
+def require_saved_quit_leases(root):
+    import session
+
+    project = Path(root).resolve()
+    env = session.environment()
+    path = session.lease_path(project)
+    state, lease = session.lease_state(path, env)
+    if state != "mine" or (lease or {}).get("project") != str(project) or session.lost(path, env, project):
+        raise Refused("quitting with a verified save requires this session's existing project lease")
+    problems = session.exclusive_premiere(env, project)
+    if problems:
+        raise Refused("quitting with a verified save requires exclusive Premiere access. " + ". ".join(problems))
+
+
+def verify_quit_save(path, expected):
+    from session import file_identity
+    from storage import sha256_file
+
+    try:
+        before = file_identity(path)
+        actual = sha256_file(path)
+        after = file_identity(path)
+    except OSError as exc:
+        raise Refused(f"could not verify the saved Premiere project: {exc}") from exc
+    if before != after or actual != expected:
+        raise Refused("the saved Premiere project changed or its SHA-256 does not match")
+    return after
+
+
+def quit_premiere(root, conn, rec, is_running=None, *, saved_project=None, saved_sha256=None):
     """Quit only when Premiere provably holds nothing but this production's own projects, through the connector's
     quit_app (ExtendScript app.quit() behind an allow-list of the paths Premiere itself reported). Unknown state,
     a refusal or a missing quit_app all refuse. No Apple-event fallback, no keystrokes, no signals."""
     if fake_boundary():
         raise Refused("test boundary: refusing to quit a real application", 2)
+    preserve_save = saved_project is not None or saved_sha256 is not None
+    if preserve_save:
+        if not saved_project or not re.fullmatch(r"[a-fA-F0-9]{64}", saved_sha256 or ""):
+            raise Refused("provide both --saved-project and its verified --saved-sha256")
+        saved = Path(norm(saved_project))
+        if saved.suffix.lower() != ".prproj" or not saved.is_file() or not inside(root, saved):
+            raise Refused("the verified save must be a Premiere project inside the production")
+        saved_sha256 = saved_sha256.lower()
+        require_saved_quit_leases(root)
     is_running = is_running or (lambda: bool(running(rec)))
     if not is_running():
+        if preserve_save:
+            raise Refused("Premiere is not running, so the active saved project cannot be verified")
         return {"action": "not-running"}
     try:
         connected, info = conn.state(wait=15.0)
@@ -302,12 +345,27 @@ def quit_premiere(root, conn, rec, is_running=None):
         raise Refused(f"open documents unknown (connector error: {e}); refusing to quit")
     if not connected:
         raise Refused("open documents unknown (connector not connected); refusing to quit — ask the director")
+    if preserve_save:
+        projects = info.get("openProjects") if isinstance(info, dict) else None
+        active = info.get("path") if isinstance(info, dict) else None
+        if (not isinstance(projects, list) or len(projects) != 1
+                or not isinstance(projects[0], dict) or not isinstance(projects[0].get("path"), str)
+                or not isinstance(active, str) or not active
+                or norm(active) != str(saved) or norm(projects[0]["path"]) != str(saved)):
+            raise Refused("the verified save must be the one active open Premiere project")
     mine = own_projects(root)
     reported = reported_paths(info)
     foreign = [p for p in reported if p not in mine]
     if foreign:
         raise Refused("refusing to quit: unrelated project(s) open: " + ", ".join(Path(p).name for p in foreign))
-    if reported:
+    if preserve_save:
+        from session import file_identity
+
+        stamp = verify_quit_save(saved, saved_sha256)
+        require_saved_quit_leases(root)
+        if file_identity(saved) != stamp:
+            raise Refused("the verified save changed before quit")
+    elif reported:
         conn.call("save_project")
     try:
         r = conn.call("quit_app", allowedPaths=sorted(reported.values()))
@@ -320,6 +378,12 @@ def quit_premiere(root, conn, rec, is_running=None):
         raise Refused(f"quit_app refused: {r['error']}")
     if not wait_until(lambda: not is_running(), 60):
         raise Refused("Premiere did not exit after quit_app (a save prompt may be open): ask the director", 4)
+    if preserve_save:
+        try:
+            verify_quit_save(saved, saved_sha256)
+        except Refused as exc:
+            raise Refused(f"Premiere quit, but saved-project verification failed: {exc}") from exc
+        return {"action": "quit", "saved_project": str(saved), "saved_sha256": saved_sha256}
     return {"action": "quit"}
 
 
@@ -363,6 +427,8 @@ def main(argv=None):
     e.add_argument("--no-create", action="store_true"); e.add_argument("--wait", type=float, default=180.0)
     g = sub.add_parser("agent"); g.add_argument("action", choices=["status", "install"]); g.add_argument("--zxp")
     q = sub.add_parser("quit"); q.add_argument("--project", required=True)
+    q.add_argument("--saved-project", help="exact active .prproj after a verified save")
+    q.add_argument("--saved-sha256", help="expected SHA-256 of that saved project")
     a = ap.parse_args(argv)
     apps = discover()
     try:
@@ -375,7 +441,7 @@ def main(argv=None):
             if not rec:
                 raise Refused("Premiere Pro is not installed", 5)
             conn = Connector(a.project)
-            if a.cmd in ("ensure", "quit"):
+            if a.cmd == "ensure" or (a.cmd == "quit" and a.saved_project is None and a.saved_sha256 is None):
                 lease_gate()
                 claim_premiere(a.project)
             if a.cmd == "status":
@@ -386,7 +452,7 @@ def main(argv=None):
             elif a.cmd == "ensure":
                 out = ensure_project(a.project, a.expect_project, conn, rec, create=not a.no_create, wait=a.wait)
             else:
-                out = quit_premiere(a.project, conn, rec)
+                out = quit_premiere(a.project, conn, rec, saved_project=a.saved_project, saved_sha256=a.saved_sha256)
     except Refused as r:
         print(json.dumps({"refused": str(r)}))
         return r.code

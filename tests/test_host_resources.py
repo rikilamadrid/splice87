@@ -208,7 +208,14 @@ class NativeBuildPauses(tb.Base):
         self.setUp()
         rc, out, err = self.build("--max-ops", "14", "--checkpoint-every", "3", "--save")
         self.assertEqual(rc, 8, out + err)
-        self.assertTrue(self.events("checkpoint")[-1]["saved"])
+        checkpoints = self.events("checkpoint")
+        self.assertGreaterEqual(len(checkpoints), 2)
+        previous = 0
+        for cp in checkpoints:
+            self.assertTrue(cp["saved"])
+            self.assertEqual(cp["ops"], cp["before_save_ops"] + 1)
+            self.assertEqual(cp["interval_ops"], cp["ops"] - previous)
+            previous = cp["ops"]
         self.assertIn("save_project", [r["name"] for r in self.mutations()])
 
     def test_a_timeline_older_than_the_last_checkpoint_stops_the_resume(self):
@@ -512,6 +519,36 @@ class RequestOptimization(tb.Base):
     def cost(self, *extra, **env):
         rc, out, err = self.build(*extra, plan=self.plan_of(60), name="Big v01", **env)
         return rc, out, err
+
+    def test_linked_placement_finishes_before_threshold_pause_and_resumes_once(self):
+        plan = self.plan_of(11)
+        rc, out, err = self.build("--save", "--max-ops", "25", "--checkpoint-every", "25", plan=plan)
+        self.assertEqual(rc, 8, out + err)
+        paused = report(out)
+        trace = [r["name"] for r in self.mutations()]
+        self.assertEqual(trace[24:], ["overwrite_clip", "unlink_clip", "remove_clip", "save_project"])
+        self.assertEqual(trace.count("overwrite_clip"), 8)
+        counts = paused["mutation_accounting"]
+        self.assertEqual((counts["max_ops"], counts["checkpoint_every"], counts["attempted_mutations"]), (25, 25, len(trace)))
+        cp = counts["last_checkpoint"]
+        self.assertEqual((cp["before_save_ops"], cp["ops"], cp["interval_ops"]), (27, 28, 28))
+        self.assertEqual((cp["why"], cp["placed"], cp["verified"], cp["saved"]), ("periodic", 8, True, True))
+        self.assertEqual(paused["paused"]["checkpoint"]["ops"], cp["ops"])
+        retained = {c["clipId"] for c in self.fake()["sequences"][0]["clips"]}
+        self.assertEqual(len(retained), 8)
+
+        rc, out, err = self.build("--resume", "--save", "--checkpoint-every", "25", plan=plan)
+        self.assertEqual(rc, 0, out + err)
+        completed = report(out)
+        remaining = self.mutations()
+        placements = [r["arguments"]["time"] for r in remaining if r["name"] == "overwrite_clip"]
+        self.assertEqual(placements, [16, 18, 20])
+        self.assertEqual(completed["readback_problems"], [])
+        self.assertEqual(completed["mutation_accounting"]["attempted_mutations"], len(remaining))
+        self.assertIsNone(completed["mutation_accounting"]["last_checkpoint"])
+        final = self.fake()["sequences"][0]["clips"]
+        self.assertEqual(len(final), 11)
+        self.assertTrue(retained <= {c["clipId"] for c in final})
 
     def test_lean_reads_return_far_fewer_clip_records_and_build_the_same_timeline(self):
         rc, out, err = self.cost("--full-reads")

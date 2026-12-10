@@ -503,6 +503,18 @@ def native_evidence(ctx, n):
             "native_subject": sha_text(build_sha + qa_sha + digest)}, None
 
 
+def native_adoption_hint(ctx, paths):
+    project = ["--project", str(ctx.root)]
+    adopt = shlex.join(["python3", str(HERE / "splice.py"), "run", *project])
+    quit_cmd = shlex.join(["python3", str(HERE / "app_lifecycle.py"), "quit", *project,
+                           "--saved-project", str(paths.project), "--saved-sha256", "SAVED_SHA256"])
+    release = shlex.join(["python3", str(HERE / "session.py"), "release", *project])
+    status = shlex.join(["python3", str(HERE / "splice.py"), "status", *project])
+    return (f"With Premiere still open and both leases held, run `{adopt}` to accept the finished edition. "
+            f"If quitting Premiere, use `saved_project_sha256` from `{paths.export}.qa.json` for `SAVED_SHA256` in "
+            f"`{quit_cmd}`. After the verified quit, release both leases with `{release}` and confirm Build with `{status}`.")
+
+
 def native_commands(ctx, n):
     paths = native_paths(ctx, n)
     _, note, subject = ev_plan(ctx)
@@ -528,7 +540,7 @@ def native_commands(ctx, n):
     build_step = "" if has_build else f"`{shlex.join(build)}` (add `--resume` if the build was interrupted), then "
     return (f"With the director's authorization to save, have the native operator acquire both leases and run "
             f"`{shlex.join(startup)}`, then {build_step}`{shlex.join(finish)} --target LUFS` with the approved loudness target. "
-            f"Hand back the project lease after finishing, then run `splice.py run --project {shlex.quote(str(ctx.root))}`")
+            f"{native_adoption_hint(ctx, paths)}")
 
 
 def guided_native_build(root, subject, name, plan, report, project_name):
@@ -1889,7 +1901,7 @@ def ACT_HINT(ctx, key):
             n = len(ctx.state["versions"]) + 1
             version, _ = native_evidence(ctx, n)
             if version:
-                return f"accept the verified native edition with `splice.py run --project {shlex.quote(str(ctx.root))}`"
+                return native_adoption_hint(ctx, native_paths(ctx, n))
             return native_commands(ctx, n)
         return "record the supported `premiere-native` backend before guided Build"
     if key in ("direction", "plan"):

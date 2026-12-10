@@ -228,6 +228,27 @@ class GuidedPremiere(Base):
         self.assertIsNone(H.ev_export_qa(self.ctx())[0])
         self.assertIsNone(H.subject_of(self.ctx(), "final")[0])
 
+    def test_build_guidance_keeps_both_leases_through_optional_verified_quit(self):
+        export = self.paths.export.read_bytes()
+        self.paths.export.unlink()
+        awaiting_finish = H.precheck(self.ctx(), "build").message
+        self.paths.export.write_bytes(export)
+        self.save_receipts()
+        ready_to_adopt = H.ACT_HINT(self.ctx(), "build")
+        for hint in (awaiting_finish, ready_to_adopt):
+            with self.subTest(hint=hint):
+                self.assertIn("Premiere still open and both leases held", hint)
+                self.assertIn("If quitting Premiere", hint)
+                self.assertIn(f"`saved_project_sha256` from `{self.finish_path}`", hint)
+                self.assertIn(f"--saved-project '{self.paths.project}' --saved-sha256 SAVED_SHA256", hint)
+                commands = ["splice.py run", "app_lifecycle.py quit", "session.py release", "splice.py status"]
+                positions = [hint.index(command) for command in commands]
+                self.assertEqual(positions, sorted(positions))
+        self.paths.project.write_text("Changed since the verified finish save")
+        stale = H.ACT_HINT(self.ctx(), "build")
+        self.assertIn("restore matching verified artifacts", stale)
+        self.assertNotIn("app_lifecycle.py quit", stale)
+
     def test_stale_plan_edition_project_build_readback_and_finish_are_refused(self):
         for doc, key, bad, expected in (
             (self.build["guided"], "evidence_level", "simulated", "lacks live native evidence"),

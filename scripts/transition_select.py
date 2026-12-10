@@ -316,7 +316,7 @@ T = {
                        independent="ffmpeg setpts curve (rendered)"),
     "object-wipe": dict(job="a foreground object carries us into the next shot", card="ED4", needs=_n_object_wipe,
                         native="Premiere/AE: tracked mask or track matte on the occluder (manual roto)",
-                        independent="keyed or keyframed matte + alphamerge"),
+                        independent="study_compose.py: checked foreground alpha over the cut (references/creative-lab/transitions.md)"),
     "zoom-through": dict(job="we push into a detail and arrive somewhere new", card="ED9", needs=_n_zoom_through,
                          native="AE/Premiere: scale 100-300 % ease-in, incoming 150-100 % ease-out, 10-16 frames",
                          independent="ffmpeg zoompan / xfade=zoomin"),

@@ -27,7 +27,7 @@
 //               line  (from, to, width, color)
 //               rect  (rect:[x,y,w,h], color, radius, stroke, strokeWidth, skew, revealFrom)
 //               image (image, rect:[x,y,w,h])
-//               path  (points, smooth, width, color, cap, dash, arrow, wobble, boil; animate draw, start)
+//               path  (points, morph target frames, smooth, width, color, cap, dash, arrow, wobble, boil; animate draw, start)
 //               ellipse (rect, stroke, width, fill, startAngle, cw, overshoot, wobble, boil; animate draw)
 //               photo (image, rect, fit, focus, border, borderColor, shadow, caption; animate cardX/cardY/cardScale/rot;
 //                      moving footage: frames "dir/%05d.jpg" (1-based sequence), frameStart (the render frame showing frame 1),
@@ -60,6 +60,7 @@ import Accelerate
 import UniformTypeIdentifiers
 
 struct Key: Decodable { let f: Double; let v: Double; let ease: String? }
+struct MorphKey: Decodable { let f: Int; let points: [[Double]]; let ease: String? }
 struct Shadow: Decodable { let blur: Double?; let offset: [Double]?; let opacity: Double?; let color: String? }
 struct Box: Decodable { let color: String?; let padding: [Double]?; let radius: Double?; let revealFrom: String? }
 struct Sfx: Decodable { let event: String?; let cue: String?; let gain: Double?; let on: String? }
@@ -106,7 +107,8 @@ struct Layer: Decodable {
     let rect: [Double]?; let image: String?
     let radius: Double?; let stroke: String?; let strokeWidth: Double?; let skew: Double?; let revealFrom: String?
     // path, ellipse
-    let points: [[Double]]?; let smooth: Bool?; let cap: String?; let arrow: String?; let arrowSize: Double?; let arrowStyle: String?
+    let points: [[Double]]?; let morph: [MorphKey]?; let smooth: Bool?; let cap: String?
+    let arrow: String?; let arrowSize: Double?; let arrowStyle: String?
     let wobble: Double?; let wobbleWave: Double?; let boil: Double?
     let fill: String?; let startAngle: Double?; let cw: Bool?; let overshoot: Double?; let drift: Double?
     // photo
@@ -630,12 +632,31 @@ func wobbled(_ p: [CGPoint], _ amp: Double, _ wave: Double, _ seed: UInt64) -> [
     }
 }
 
+func morphPoints(_ points: [[Double]], _ keys: [MorphKey], _ frame: Double) -> [[Double]] {
+    if frame <= 0 { return points }
+    var before = points, begin = 0.0
+    for key in keys {
+        let end = Double(key.f)
+        if frame == end { return key.points }
+        if frame < end {
+            let t = ease(key.ease, (frame - begin) / (end - begin))
+            return zip(before, key.points).map { a, b in
+                [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
+            }
+        }
+        before = key.points
+        begin = end
+    }
+    return before
+}
+
 func drawPath(_ l: Layer, _ ctx: CGContext, _ frame: Double) {
     let alpha = opacityOf(l, frame)
     guard let pr = l.points, pr.count >= 2, pr.allSatisfy({ $0.count >= 2 }) else { fail("path needs points:[[x,y],...] (at least 2)") }
     let draw = min(1, max(0, value(l, "draw", frame, 1))), start = min(1, max(0, value(l, "start", frame, 0)))
     if alpha <= 0 || draw - start <= 0 { return }
-    var base = pr.map { CGPoint(x: $0[0] * fW, y: fH * (1 - $0[1])) }
+    let points = l.morph.map { morphPoints(pr, $0, frame) } ?? pr
+    var base = points.map { CGPoint(x: $0[0] * fW, y: fH * (1 - $0[1])) }
     let centre = CGPoint(x: (base.map { $0.x }.min()! + base.map { $0.x }.max()!) / 2, y: (base.map { $0.y }.min()! + base.map { $0.y }.max()!) / 2)
     if l.smooth == true && base.count >= 3 { base = catmullRom(base) }
     var pts = resample(base, max(1.5, 3 * unit))
@@ -1390,6 +1411,37 @@ func writePNG(_ ctx: CGContext, _ url: URL) {
 }
 
 // ---- validation: bad input fails before any frame is rendered ----
+func validateMorph(_ layer: Layer, _ who: String) {
+    guard let keys = layer.morph else { return }
+    guard layer.type == "path" else { fail("\(who): morph requires a path layer") }
+    guard !keys.isEmpty else { fail("\(who): morph needs at least one target") }
+    let points = layer.points ?? []
+    let closed = points.first == points.last
+    func valid(_ vertices: [[Double]]) -> Bool {
+        vertices.allSatisfy { $0.count == 2 && $0.allSatisfy { $0.isFinite && (0...1).contains($0) } }
+    }
+    guard points.count >= (closed ? 4 : 2), valid(points) else {
+        fail("\(who): morph needs normalized base points (at least two open or three vertices plus closure)")
+    }
+    let easings = ["linear", "inCubic", "outCubic", "inOutCubic"]
+    var previous = 0
+    for key in keys {
+        guard key.f > previous && key.f < spec.frames else {
+            fail("\(who): morph target frames must increase strictly inside 1..<frames")
+        }
+        guard key.points.count == points.count, valid(key.points) else {
+            fail("\(who): morph targets must use the same number of normalized [x,y] points as the base")
+        }
+        guard (key.points.first == key.points.last) == closed else {
+            fail("\(who): morph targets must preserve open or closed path topology")
+        }
+        guard easings.contains(key.ease ?? "linear") else {
+            fail("\(who): morph ease must be linear, inCubic, outCubic or inOutCubic")
+        }
+        previous = key.f
+    }
+}
+
 func validate() {
     let blends = ["normal", "multiply", "screen", "overlay", "softLight"]
     if spec.frames < 1 || spec.size.count != 2 { fail("spec needs size:[w,h] and frames >= 1") }
@@ -1400,6 +1452,7 @@ func validate() {
         let who = "layer \(label(l, i)) (\(l.type))"
         if !blends.contains(l.blend ?? "normal") { fail("\(who): unknown blend \(l.blend!)") }
         checkAnim(l.animate)
+        validateMorph(l, who)
         var cols: [String?] = [l.color, l.fill, l.stroke, l.highlightColor, l.highlightStroke, l.routeColor, l.borderColor, l.captionColor, l.box?.color, l.shadow?.color,
                                l.sphere?.fill, l.sphere?.stroke, l.graticule?.color, l.effects?.glow?.color, l.effects?.glow?.coreColor, l.effects?.shadow?.color,
                                l.highlightGlow?.color, l.routeGlow?.color, l.rasterAdjust?.tint, l.pitch?.haze?.color, spec.pitch?.haze?.color]

@@ -1550,6 +1550,36 @@
    "status": "working"
   },
   {
+   "id": "edit.object-wipe",
+   "category": "editorial",
+   "title": "Foreground-object wipe",
+   "purpose": "Carry the viewer through a change in viewpoint behind a moving foreground object.",
+   "fit": {
+    "intents": ["place-change", "reveal"],
+    "tones": ["calm", "neutral", "energetic"]
+   },
+   "needs": ["video|photo|graphics", "occluder|designed-matte"],
+   "avoid": "A foreground object whose appearance or direction cannot motivate the cut.",
+   "source_conditions": "An isolated and tracked foreground object or designed equivalent fully covers the frame over the cut.",
+   "parameters": {
+    "matte": "frame-rate- and size-matched alpha, checked across three cut frames",
+    "sound": "optional action-anchored cue"
+   },
+   "routes": {
+    "kit": "motion_render.swift for designed occluders",
+    "native": "Premiere/AE: tracked matte on an independent overlay",
+    "independent": "study_compose.py alpha overlay across a straight cut"
+   },
+   "implements": ["card:ED4", "script:scripts/study_compose.py", "script:scripts/transition_select.py"],
+   "formats": ["horizontal", "vertical"],
+   "resources": "light",
+   "limits": "Complete foreground coverage at the splice. Hand-authored or tracked source matte; no automatic object isolation or partial-coverage compositing.",
+   "licensing": "author or license the foreground object and picture sources",
+   "references": ["references/creative-lab/transitions.md"],
+   "validation": "K: decoded alpha and final frames of a generated study in landscape and portrait. Native execution and subjective playback remain separate.",
+   "status": "working"
+  },
+  {
    "category": "editorial",
    "formats": [
     "horizontal",

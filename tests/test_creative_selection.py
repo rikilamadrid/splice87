@@ -158,6 +158,22 @@ class Recipes(unittest.TestCase):
         ids = {x["id"] for x in cr.find(self.recipes, "memory", "nostalgic", cr.parse_has("photos=6,video,place"), limit=50)}
         self.assertTrue({"photo.accumulate", "photo.contact-sheet", "photo.video-match"} <= ids)
 
+    def test_object_wipe_lookup_needs_both_picture_and_ready_matte(self):
+        cases = [
+            ("", "horizontal", False),
+            ("video,subject", "horizontal", False),
+            ("video,occluder=0", "horizontal", False),
+            ("designed-matte", "vertical", False),
+            ("video,occluder", "horizontal", True),
+            ("graphics,designed-matte", "vertical", True),
+            ("photo,designed-matte", "horizontal", True),
+        ]
+        for inventory, orientation, expected in cases:
+            with self.subTest(inventory=inventory, orientation=orientation):
+                matches = cr.find(self.recipes, "place-change", "neutral", cr.parse_has(inventory),
+                                  fmt=orientation, limit=50)
+                self.assertEqual("edit.object-wipe" in {recipe["id"] for recipe in matches}, expected)
+
     def test_use_lowers_rank(self):
         has = cr.parse_has("photos=6,video,place")
         first = cr.find(self.recipes, "memory", "nostalgic", has, limit=50)

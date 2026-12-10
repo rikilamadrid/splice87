@@ -8,11 +8,13 @@ import hashlib
 import json
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
 import unittest
 import unittest.mock
+import wave
 from copy import deepcopy
 from fractions import Fraction
 from pathlib import Path
@@ -71,6 +73,123 @@ def frames_at(rate, count):
 def plan(name, start, frames, rate="30", **kwargs):
     table = sc.load_source(SOURCES[name])
     return table, sc.plan_range(table, start=Fraction(start), frames=frames, rate=Fraction(rate), **kwargs)
+
+
+@unittest.skipUnless(HAVE_FFMPEG, "ffmpeg and ffprobe required")
+class PCMCarrier(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.source = self.root / "example.wav"
+        self.raw = bytes(range(256)) * 100       # distinct interleaved stereo PCM, four 30 fps frames
+        with wave.open(str(self.source), "wb") as w:
+            w.setparams((2, 2, 48000, 0, "NONE", "not compressed"))
+            w.writeframes(self.raw)
+        self.plan = self.root / "plan.json"
+        self.row = dict(id="cue", src=self.source.name, path=str(self.source),
+                        source_sha256=hashlib.sha256(self.source.read_bytes()).hexdigest(),
+                        t0=0, t1=0.1, sourceIn=0, sourceOut=0.1)
+        self.folder = self.root / "prepared"
+
+    def prepare(self, fps=30, **changes):
+        self.plan.write_text(json.dumps({"fps": fps, "audio": [dict(self.row, **changes)]}))
+        return sc.prepare_pcm_carrier(self.plan, "cue", self.folder)
+
+    def test_exact_stereo_full_length_and_bound_receipt(self):
+        receipt = self.prepare(sourceIn=1/30, sourceOut=4/30)
+        self.assertEqual(receipt["plan_sha256"], hashlib.sha256(self.plan.read_bytes()).hexdigest())
+        self.assertEqual(receipt["source"]["sha256"], self.row["source_sha256"])
+        import intent
+        self.assertTrue(intent.looks_derived(receipt["carrier"]["path"]))
+        self.assertEqual(receipt["pcm"]["source_range_samples"], [1600, 6400])
+        self.assertEqual(receipt["pcm"]["samples"], 6400)
+        self.assertEqual(receipt["pcm"]["sha256"], hashlib.sha256(self.raw).hexdigest())
+        movie = Path(receipt["carrier"]["path"])
+        samples = subprocess.check_output(["ffmpeg", "-v", "error", "-i", str(movie), "-map", "0:a:0",
+                                           "-c:a", "copy", "-f", "s16le", "-"])
+        self.assertEqual(samples, self.raw)
+        self.assertEqual(hashlib.sha256(movie.read_bytes()).hexdigest(), receipt["carrier"]["sha256"])
+        self.assertEqual(json.loads((self.folder/"lineage.json").read_text()), receipt)
+        with self.assertRaises(FileExistsError):
+            sc.prepare_pcm_carrier(self.plan, "cue", self.folder)
+
+    def test_plan_and_production_sound_decisions(self):
+        for use in ("included", "ducked", "suppressed", "replaced", "removed", "unknown"):
+            for form, decision in (("string", use), ("object", {"use": use})):
+                with self.subTest(use=use, form=form):
+                    self.folder = self.root / f"{use}-{form}"
+                    if use in ("included", "ducked"):
+                        receipt = self.prepare(source_audio=decision)
+                        self.assertEqual(receipt["pcm"]["sha256"], hashlib.sha256(self.raw).hexdigest())
+                    else:
+                        with self.assertRaisesRegex(sc.ConformRefused, "audible playback"):
+                            self.prepare(source_audio=decision)
+                        self.assertFalse(self.folder.exists())
+        for controls in ({"audio": False}, {"muted": True}, {"enabled": False}, {"disabled": True}):
+            with self.subTest(controls=controls), self.assertRaisesRegex(sc.ConformRefused, "audible playback"):
+                self.prepare(source_audio="included", **controls)
+            self.assertFalse(self.folder.exists())
+
+    def test_refuses_unapproved_or_unsupported_rows(self):
+        for changes in ({"audio": False}, {"source_audio": {"use": "suppressed"}}, {"id": "other"},
+                        {"source_sha256": "0"*64}, {"fps": "30000/1001"}, {"sourceIn": 0.01}):
+            with self.subTest(changes=changes), self.assertRaises(sc.ConformRefused):
+                self.prepare(**changes)
+        self.assertFalse(self.folder.exists())
+
+    def test_wrong_pcm_rate_channels_or_length_refused(self):
+        for channels, rate, count in ((2, 44100, 6400), (1, 48000, 6400), (2, 48000, 6401)):
+            with self.subTest(channels=channels, rate=rate, count=count):
+                with wave.open(str(self.source), "wb") as w:
+                    w.setparams((channels, 2, rate, 0, "NONE", "not compressed"))
+                    w.writeframes(bytes(channels * 2 * count))
+                digest = hashlib.sha256(self.source.read_bytes()).hexdigest()
+                with self.assertRaises(sc.ConformRefused):
+                    self.prepare(source_sha256=digest)
+                self.assertFalse(self.folder.exists())
+
+    def test_riff_timing_and_unknown_chunks_refused_even_when_pinned(self):
+        def chunk(kind, payload):
+            return struct.pack("<4sI", kind, len(payload)) + payload + bytes(len(payload) % 2)
+
+        original = self.source.read_bytes()
+        smpte = struct.pack("<9I", 0, 0, 20833, 60, 0, 30, 0x01020304, 0, 0)
+        ixml = b"<BWFXML><SPEED><TIMESTAMP_SAMPLES_SINCE_MIDNIGHT_LO>172800000</TIMESTAMP_SAMPLES_SINCE_MIDNIGHT_LO></SPEED></BWFXML>"
+        for kind, payload in [(b"smpl", smpte), (b"iXML", ixml), (b"bext", bytes(602)), (b"xxxx", b"unknown"),
+                              (b"LIST", b"INFO"+chunk(b"ICRD", b"2026-12-08\0")),
+                              (b"JUNK", b"unexpected"), (b"data", bytes(4))]:
+            with self.subTest(kind=kind):
+                body = original[8:] + chunk(kind, payload)  # metadata can appear after the full data payload
+                updated = b"RIFF" + struct.pack("<I", len(body)) + body
+                self.source.write_bytes(updated)
+                with self.assertRaises(sc.ConformRefused):
+                    self.prepare(source_sha256=hashlib.sha256(updated).hexdigest())
+                self.assertFalse(self.folder.exists())
+        self.source.write_bytes(original + chunk(b"iXML", ixml))  # beyond the claimed RIFF extent
+        with self.assertRaisesRegex(sc.ConformRefused, "complete RIFF"):
+            self.prepare(source_sha256=hashlib.sha256(self.source.read_bytes()).hexdigest())
+        self.assertFalse(self.folder.exists())
+
+    def test_riff_encoder_and_zero_padding_preserve_pcm(self):
+        original = self.source.read_bytes()
+        # A standard INFO/ISFT string and two legal padding chunk IDs, one with an odd-length payload.
+        body = (original[8:] + b"LIST" + struct.pack("<I", 20) + b"INFOISFT" + struct.pack("<I", 8)
+                + b"Encoder\0" + b"JUNK" + struct.pack("<I", 3) + bytes(4) + b"PAD " + struct.pack("<I", 4) + bytes(4))
+        self.source.write_bytes(b"RIFF" + struct.pack("<I", len(body)) + body)
+        receipt = self.prepare(source_sha256=hashlib.sha256(self.source.read_bytes()).hexdigest())
+        self.assertEqual(receipt["pcm"]["sha256"], hashlib.sha256(self.raw).hexdigest())
+
+    def test_corrupt_encoded_pcm_leaves_no_bundle(self):
+        real_tool = sc.tool
+        def corrupt_digest(cmd, **kwargs):
+            if "-hash" in cmd:
+                return "SHA256=" + "0"*64
+            return real_tool(cmd, **kwargs)
+        with unittest.mock.patch.object(sc, "tool", side_effect=corrupt_digest):
+            with self.assertRaisesRegex(sc.ConformRefused, "full stereo PCM"):
+                self.prepare()
+        self.assertFalse(self.folder.exists())
 
 
 @unittest.skipUnless(HAVE_FFMPEG, "ffmpeg/ffprobe not installed")
