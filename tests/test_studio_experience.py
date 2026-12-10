@@ -677,7 +677,7 @@ class Doctor(Base):
 
     def test_a_renamed_volume_with_the_same_uuid_is_suggested_never_rewritten(self):
         import storage as S
-        old = "/Volumes/S87 Test Old Name 0f3c"                 # never mounted on any machine
+        old = "/Volumes/Example Renamed Zq"                     # never mounted on any machine
         new = self.tmp / "New Name"
         (new / "Films").mkdir(parents=True)
         vault = {"root": f"{old}/Films", "mount_point": old, "volume_uuid": "ABCD-1234"}
