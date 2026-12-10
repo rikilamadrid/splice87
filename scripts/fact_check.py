@@ -6,7 +6,8 @@ EVIDENCE the source files carry (capture time, GPS, provenance) and against what
 never guesses: a claim without evidence is reported as unsupported, not as wrong, and a place given only by name is
 reported as unresolved, not matched.
 
-    python3 scripts/fact_check.py scan FILE... [--out INVENTORY.json]      capture time and GPS read with ffprobe
+    python3 scripts/fact_check.py scan FILE... [--catalog CATALOG | --project ROOT] [--out INVENTORY.json]
+                                                     capture time and GPS (see "Evidence" below)
     python3 scripts/fact_check.py check --plan PLAN.json --inventory INVENTORY.json [--json]
 
 PLAN items may carry (all optional):
@@ -18,6 +19,12 @@ PLAN items may carry (all optional):
   people       names shown, `disclosed: true` when a provenance other than captured is labelled on screen
 PLAN may carry `chronological: true`; an item that deliberately jumps back is marked `flashback`.
 INVENTORY sources: {src, captured_at (ISO), lat, lon, people_confirmed: [names], provenance}.
+
+Evidence. For a still, `scan` reads the media catalogue's record of that file (media_catalog.py; --project uses
+<ROOT>/.film-editor/catalog/catalog.sqlite): the photo library's capture time and location for a Photos asset, the
+still's own EXIF (meta.exif) for a catalogued folder. A file the catalogue lacks falls back to its own EXIF (JPEG),
+then to ffprobe container tags; a video always uses ffprobe. A working copy (working_copy.py) is read through its
+original, whose EXIF it does not carry. Each source names its `evidence` basis; a missing field stays missing.
 
 Every finding has a class: contradiction, unresolved, illustrative or exception (a per-item `fact_exceptions`
 entry {code, reason, approved_by, at} waives one finding, and is listed as an exception, never as a pass). `--stage
@@ -36,6 +43,8 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 DEFAULT_RADIUS_KM = 25.0
 DATE_TOLERANCE_DAYS = 1                 # capture times near midnight and time zones: one day either side
@@ -100,6 +109,99 @@ def scan_file(path):
     if loc:
         out["lat"], out["lon"] = loc
     return out
+
+
+STILL_EXT = {".jpg", ".jpeg", ".jpe", ".png", ".heic", ".heif", ".tif", ".tiff", ".webp", ".dng"}
+
+
+def open_catalog(path):
+    """A read-only connection to a media catalogue, or None when there is none."""
+    import sqlite3
+    if not path or not Path(path).is_file():
+        return None
+    con = sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True)
+    have = {r[1] for r in con.execute("PRAGMA table_info(assets)")}
+    if {"local_path", "source_path", "local_sha", "lat", "lon", "created"} <= have:
+        return con
+    con.close()
+    return None
+
+
+def catalog_evidence(con, path):
+    """{captured_at, lat, lon, evidence} for a still from its catalogue record, or None when the catalogue has no record
+    of it (by path, then by content hash) or the record holds no EXIF-derived evidence."""
+    import hashlib
+    rp = str(Path(path).resolve())
+    meta_col = "meta" if "meta" in {r[1] for r in con.execute("PRAGMA table_info(assets)")} else "NULL"
+    cols = f"id, source, kind, created, lat, lon, {meta_col}"
+    row = con.execute(f"SELECT {cols} FROM assets WHERE local_path IN (?, ?) OR source_path IN (?, ?) LIMIT 1",
+                      (rp, str(path), rp, str(path))).fetchone()
+    if row is None:
+        try:
+            with open(path, "rb") as stream:
+                digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        except OSError:
+            return None
+        row = con.execute(f"SELECT {cols} FROM assets WHERE local_sha=? LIMIT 1", (digest,)).fetchone()
+    if row is None:
+        return None
+    aid, source, kind, created, lat, lon, meta = row
+    if kind != "photo":
+        return None
+    try:
+        meta = json.loads(meta) if meta else {}
+    except ValueError:
+        meta = {}
+    out = {}
+    if source == "photos":                         # Photos' own capture time and location for the asset
+        basis = "photos library"
+        if created:
+            out["captured_at"] = created
+        if lat is not None and lon is not None:
+            out["lat"], out["lon"] = lat, lon
+    else:                                          # a folder source: only the still's own EXIF, never its file time
+        exif = meta.get("exif") if isinstance(meta, dict) else None
+        if not isinstance(exif, dict):
+            return None
+        basis = "exif"
+        if exif.get("captured_at"):
+            out["captured_at"] = exif["captured_at"]
+        if exif.get("lat") is not None and exif.get("lon") is not None:
+            out["lat"], out["lon"] = exif["lat"], exif["lon"]
+    out["evidence"] = {"basis": basis, "from": "media_catalog", "asset": aid}
+    return out
+
+
+def file_exif_evidence(path):
+    """A still's own EXIF capture time and GPS (JPEG), or None when it carries none."""
+    import media_catalog
+    got = media_catalog.still_exif(path)
+    if not got or not (got.get("captured_at") or "lat" in got):
+        return None
+    out = {k: got[k] for k in ("captured_at", "lat", "lon") if k in got}
+    out["evidence"] = {"basis": "exif", "from": "file"}
+    return out
+
+
+def scan_source(path, catalog=None, project=None):
+    """Evidence for one file: the catalogue record of a still, its own EXIF, then ffprobe container tags."""
+    out = {"src": Path(path).name, "path": str(path)}
+    read = path
+    if project:
+        import working_copy
+        original = working_copy.original_of(project, path)
+        if original:
+            read, out["read_from_original"] = original, original
+    if Path(read).suffix.lower() in STILL_EXT or Path(path).suffix.lower() in STILL_EXT:
+        got = catalog_evidence(catalog, read) if catalog is not None else None
+        got = got or file_exif_evidence(read)
+        if got:
+            return {**out, **got}
+    got = scan_file(read)
+    got.update(src=out["src"], path=out["path"])
+    if "unscanned" not in got:
+        got["evidence"] = {"basis": "container tags", "from": "ffprobe"}
+    return {**out, **got}
 
 
 # ---- checks ----
@@ -250,6 +352,8 @@ def main(argv=None):
     s = sub.add_parser("scan")
     s.add_argument("files", nargs="+")
     s.add_argument("--out")
+    s.add_argument("--catalog", help="media catalogue (media_catalog.py) to read stills' capture time and GPS from")
+    s.add_argument("--project", help="production root: its catalogue and working copies")
     c = sub.add_parser("check")
     c.add_argument("--plan", required=True)
     c.add_argument("--inventory", required=True)
@@ -257,7 +361,16 @@ def main(argv=None):
     c.add_argument("--stage", choices=("assembly", "definitive"), default="assembly")
     a = ap.parse_args(argv)
     if a.cmd == "scan":
-        inv = {"sources": [scan_file(p) for p in a.files]}
+        if a.catalog and not Path(a.catalog).is_file():
+            print(f"fact_check: no catalogue at {a.catalog}", file=sys.stderr)
+            return 2
+        con = open_catalog(a.catalog or (Path(a.project) / ".film-editor" / "catalog" / "catalog.sqlite"
+                                         if a.project else None))
+        try:
+            inv = {"sources": [scan_source(p, con, a.project) for p in a.files]}
+        finally:
+            if con is not None:
+                con.close()
         text = json.dumps(inv, indent=1)
         Path(a.out).write_text(text) if a.out else print(text)
         return 0

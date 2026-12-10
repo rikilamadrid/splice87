@@ -66,6 +66,7 @@ import premiere_client as prc  # noqa: E402
 import premiere_levels as levels  # noqa: E402
 import production_roots as production_storage  # noqa: E402
 import storage  # noqa: E402
+import working_copy  # noqa: E402
 
 PICTURE_TIERS = ["background", "picture", "panel", "photo"]     # bottom to top; graphics go above all of them
 AUDIO_TIERS = ["spine", "secondary", "ambience"]
@@ -2706,6 +2707,9 @@ def main(argv=None):
     ap.add_argument("--key-guard-frames", type=int, default=0,
                     help="keep the first and last Volume key this many frames inside each audio clip (use 1 after a "
                          "connector rejection of a key at a clip boundary)")
+    ap.add_argument("--no-working-copies", action="store_true",
+                    help="refuse a picture whose encoding the importer rejects instead of placing its compatible "
+                         "working copy (working_copy.py)")
     ap.add_argument("--facts", help="source-evidence inventory JSON for fact_check.py (default: facts-inventory.json beside "
                     "the plan or in <project>/editing)")
     ap.add_argument("--repair", action="store_true",
@@ -2862,6 +2866,15 @@ def main(argv=None):
         vids = extract_stills(vids, a.plan, a.media_root, a.stills_bin, storage_check=volumes.check,
                               hashes=hashes if strict_stills else None)
         volumes.check()
+        copies_used = []
+        if a.project and not a.no_working_copies:
+            # an encoding the importer refuses (progressive or CMYK JPEG, ...) is placed from a verified working copy
+            # with lineage to its original; the original was checked above and is never changed
+            vids, copies_used = working_copy.substitute(a.project, vids, create=True, hashes=hashes)
+            for c in copies_used:
+                print(f"native_build: {c['src']} uses a working copy ({c['label']}, {c['reason']}): {c['copy']}",
+                      file=sys.stderr)
+            volumes.check()
         log = Path(a.plan).resolve().parent / f"build_{target.replace(' ', '_')}.calls.jsonl"
         journal = Journal(journal_file, storage_check=volumes.check)
         with prc.open_client(a.project, a.timeout, log=log, storage_check=volumes.check) as client:
@@ -2888,6 +2901,8 @@ def main(argv=None):
                               saved=False, journal=str(journal.path))
                 if isinstance(e, Paused):
                     report["paused"] = dict(e.info, message=str(e))
+            if copies_used:
+                report["working_copies"] = copies_used
             report["mutation_accounting"] = dict(max_ops=b.max_ops, checkpoint_every=b.ckpt_every,
                                                  attempted_mutations=b.ops, last_checkpoint=b.last_checkpoint)
             if (report.get("saved") and not report.get("readback_problems") and not report.get("paused")

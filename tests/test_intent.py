@@ -129,6 +129,23 @@ class Intent(unittest.TestCase):
         code, rep = self.check(self.plan([self.clip(still, 0, 2, kind="photo")]))
         self.assertEqual(code, 2)
 
+    def test_lineage_records_the_tool_and_parameters_once(self):
+        copy = self.root / ".film-editor" / "working-copies" / "ab" / "aunt.jpg"
+        copy.parent.mkdir(parents=True)
+        copy.write_bytes(b"baseline" * 50)
+        argv = ("lineage", "--project", str(self.root), "--derived", str(copy), "--source", str(self.media / "aunt.jpg"),
+                "--tool", "working_copy.py via ffmpeg", "--parameters", '{"format": "jpeg"}')
+        for _ in range(2):
+            code, out = run(*argv)
+            self.assertEqual(code, 0, out)
+        (rec,) = json.loads((self.root / ".film-editor" / "lineage.json").read_text())["derived"].values()
+        (entry,) = rec["sources"]
+        self.assertEqual((entry["tool"], entry["parameters"]), ("working_copy.py via ffmpeg", {"format": "jpeg"}))
+        self.assertEqual(entry["sha256"], intent.Hashes(self.root).identity(self.media / "aunt.jpg")["sha256"])
+        code, out = run(*argv[:-1], "{not json")
+        self.assertNotEqual(code, 0)
+        self.assertTrue(intent.looks_derived(copy), "a working copy without lineage is flagged like any derived file")
+
     def test_newer_feedback_supersedes_and_history_is_kept(self):
         rid = self.add("--kind", "exclusion", "--hard", "--text", "no beach", "--media", str(self.media / "beach.mov"))
         code, out = run("supersede", "--project", str(self.root), rid, "--kind", "exclusion", "--hard",

@@ -123,6 +123,11 @@ jobs:
           python3 splice87/tests/test_install_currency.py
           python3 splice87/tests/test_native_build.py
           python3 splice87/tests/test_native_retention.py
+      - name: "Compatible working copies and still evidence (synthetic progressive, CMYK, rotated and duplicate JPEGs; fake MCP server)"
+        run: |
+          python3 splice87/tests/test_working_copy.py
+          python3 splice87/tests/test_media_presence.py
+          python3 splice87/tests/test_fact_check.py
       - name: Storage policy, gate, relocation, hygiene, production roots and job scratch (synthetic files)
         run: |
           python3 splice87/tests/test_storage_policy.py
