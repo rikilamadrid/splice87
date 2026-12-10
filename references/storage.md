@@ -59,6 +59,10 @@ same-name twin mounted (`/Volumes/X 1`, created by macOS when a stale folder sit
   below their floor; `lifecycle.py status` shows an unavailable root as such, not its productions as gone.
 - The storage gate refuses every render, export, package, import, extraction or download that targets an
   unavailable root; `--storage-override` does not lift it.
+- `splice.py doctor` lists every configured path (storage-roots.json roots, `vault.json` root, the storage policy's
+  `paths`, `production_roots` and `job_scratch_root`) that is missing. With `--deep` it also asks where each recorded
+  volume UUID is mounted now: a volume renamed with the same UUID is reported with the path to use under its new
+  name. It only suggests; the configuration is never rewritten automatically.
 - Long jobs call `storage.py watch --project <root> [--need-gb N]` (or `production_roots.watch()`) between steps:
   exit 2 means stop at the last verified step, reconnect the drive, check `production_roots.py list`, then resume
   (builds and exports resume from their journals). If the drive went away mid-write, treat the last file as
