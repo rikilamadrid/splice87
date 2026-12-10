@@ -6,6 +6,17 @@ All notable changes to SPLICE87 (formerly Film Editor), by Lamadrid Labs. The fo
 - **MINOR**: new backward-compatible capabilities and integrations.
 - **MAJOR**: breaking changes, with migration instructions.
 
+## Unreleased
+
+- Approval keeps four facts separate: technical validation, factual verification, creative approval and archival
+  authorization. `delivery.json` → `director_acceptance` records the director's creative approval and archival
+  authorization in their own words; with both, fact-check and failed-review findings are carried as `open_findings`
+  in the package and the Approved record instead of blocking, never converted into exceptions or passes.
+  Technical validation and review-record integrity still block (`delivery.py`, `lifecycle.py`, tests).
+- `references/lifecycle.md`: the four facts, and production closeout as the standard final stage.
+- `references/premiere.md`: `move_clip` left invisible overlay extensions; re-place instead.
+- `references/delivery-qa.md`: overlays checked on the export against faces, signs and vertical UI zones.
+
 ## 1.30.0 — 2026-12-10
 
 Release notes: [docs/releases/1.30.0.md](docs/releases/1.30.0.md).

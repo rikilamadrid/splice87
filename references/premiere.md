@@ -165,7 +165,7 @@ Verified names: Cross Dissolve, Dip to Black (video), Constant Power, Exponentia
 `get_effects_list kind:videoTransitions|audioTransitions`.
 
 **Trim, split, move, rearrange.** `trim_clip` (head/tail, source follows, linked follows), `razor_clip`,
-`move_clip` (linked audio follows), `close_gaps` (its `gapsClosed` counts moved clips, not gaps),
+`move_clip` (linked audio follows; **do not use on overlays**: it has left an invisible extension back to the clip's old start that timeline reads did not show and the export did, so revise by `remove_clip` and re-place with `overwrite_clip`, then check exported frames), `close_gaps` (its `gapsClosed` counts moved clips, not gaps),
 `ripple_delete_range` with `dry_run` first (accurate in tests). All verified. `slip_clip`, `slide_clip`,
 `move_clip_to_track`, `remove_clip`: unverified.
 
