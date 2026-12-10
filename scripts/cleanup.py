@@ -381,18 +381,19 @@ def independent_refs(project):
     import independent_inventory as II
 
     project = Path(project)
-    if project.name.casefold() == Path(INDEPENDENT_DIR).name and project.parent.name.casefold() == ".film-editor":
-        if project.is_symlink() or not project.is_dir():
-            return set(), False, f"{project} is not a real folder", []
-        return set(), True, None, []
     try:
-        report = II.inventory(project)
-    except II.InventoryError as error:
+        if project.name.casefold() == Path(INDEPENDENT_DIR).name and project.parent.name.casefold() == ".film-editor":
+            reports = [II.inventory(p) for p in II.store_projects(project)]   # every project its builds point at
+        else:
+            reports = [II.inventory(project)]
+    except (II.InventoryError, OSError) as error:
         return set(), False, str(error), []
-    keys = set()
-    for ref in report["references"]:
-        keys |= keys_of(ref["path"])
-    return keys, True, None, report["missing"]
+    keys, missing = set(), []
+    for report in reports:
+        for ref in report["references"]:
+            keys |= keys_of(ref["path"])
+        missing += [m for m in report["missing"] if m not in missing]
+    return keys, True, None, missing
 
 
 def project_files(folder, *, include_unverified_projects=False):
@@ -792,10 +793,14 @@ class Context:
         # independent editor projects (MLT, Kdenlive, FableCut): their media inventory protects what they reference;
         # one that cannot be read (or a symlinked project or store) leaves its dependencies unknown and blocks
         self.independent_projects, self.independent_missing = [], {}
-        if os.path.lexists(root / INDEPENDENT_DIR):
-            _, parsed, err, _ = independent_refs(root / INDEPENDENT_DIR)
+        if os.path.lexists(root / INDEPENDENT_DIR):          # the build store: every project its pointers reach
+            keys, parsed, err, missing = independent_refs(root / INDEPENDENT_DIR)
             if not parsed:
                 _unverified(self.blockers, None, err)
+            if missing:
+                self.independent_missing[INDEPENDENT_DIR] = missing
+            for k in keys:
+                self.refs.setdefault(k, set()).add(INDEPENDENT_DIR)
         for link in self.links:
             if independent_project_artifact(link["path"]):
                 _unverified(self.blockers, None, f"{link['path']} is a symlink")

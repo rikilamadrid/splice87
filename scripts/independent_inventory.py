@@ -13,6 +13,9 @@ What counts as a reference (over-matching only protects more):
     property or attribute whose value is an absolute path or file URL. A nested .mlt or .kdenlive that a producer
     plays is read too, and its media count as the outer project's. Relative paths resolve against the document's
     `root` attribute, else the project file's folder.
+  * Image sequences (`img_%05d.png`, `?begin=N`, `.all.png`): every existing frame the pattern matches.
+  * An independent build store (`.film-editor/independent`): store_projects() follows each build pointer to its
+    record, build folder and stage artifacts, wherever they are, and lists the projects there.
   * FableCut: every media `src` (the editor serves `/media/NAME` from the `media` folder next to the project),
     `proxyOf`, and any other path-like string field. Relative paths resolve against the editor data folder.
 A project that cannot be read, or whose nested project cannot be read, is an error: its references are unknown and
@@ -87,6 +90,37 @@ def _resolve(value, base):
     return os.path.normpath(value if os.path.isabs(value) else os.path.join(base, value))
 
 
+PRINTF_FRAME = re.compile(r"%(0?)(\d*)d")
+ALL_FRAMES = re.compile(r"^(?P<prefix>.*)\.all\.(?P<ext>[A-Za-z0-9]+)$")
+
+
+def sequence_frames(resolved):
+    """The frame files of an image-sequence resource, or None when RESOLVED is not one. MLT reads a printf pattern
+    (`img_%05d.png`, `%d.png`, optionally with a `?begin=N` query) or every file of one extension in a folder
+    (`.all.png`, `name.all.png`). Every existing file the pattern can match is returned, whatever the begin frame, so
+    the whole frame set is protected."""
+    folder, name = os.path.split(resolved)
+    bare = name.split("?", 1)[0]
+    if PRINTF_FRAME.search(bare):
+        parts = PRINTF_FRAME.split(bare)
+        pattern = ""
+        for i in range(0, len(parts) - 1, 3):
+            width = parts[i + 2]
+            pattern += re.escape(parts[i]) + (r"\d{%s,}" % width if width else r"\d+")
+        pattern += re.escape(parts[-1])
+        match = re.compile(pattern + "$", re.IGNORECASE).match
+    elif ALL_FRAMES.match(bare):
+        ext = ALL_FRAMES.match(bare).group("ext")
+        match = re.compile(r".*\." + re.escape(ext) + "$", re.IGNORECASE).match
+    else:
+        return None
+    try:
+        names = sorted(e.name for e in os.scandir(folder) if match(e.name) and not e.is_dir(follow_symlinks=False))
+    except OSError:
+        names = []
+    return [os.path.join(folder, n) for n in names]
+
+
 def _mlt(path, refs, seen):
     real = os.path.realpath(path)
     if real in seen:
@@ -121,6 +155,10 @@ def _mlt(path, refs, seen):
                 if not _looks_like_path(value):
                     continue
                 resolved = _resolve(value, base)
+                frames = sequence_frames(resolved)
+                if frames:                                            # an image sequence: every frame of the set
+                    refs.extend({"path": f, "raw": value, "role": f"{role} frame", "project": str(path)} for f in frames)
+                    continue                                          # (no frame found: the pattern is reported missing)
                 refs.append({"path": resolved, "raw": value, "role": role, "project": str(path)})
                 if Path(resolved).suffix.casefold() in MLT_SUFFIXES and os.path.lexists(resolved):
                     _mlt(resolved, refs, seen)                        # a nested sequence: its media count too
@@ -166,6 +204,64 @@ def _fablecut(path, refs):
                 _fablecut_document(document, data, refs)
     else:
         _fablecut_document(path, path.parent, refs)
+
+
+def _walk_projects(folder, projects):
+    """Independent projects under FOLDER, never following a link: a symlink anywhere below it is an error, because
+    what it holds cannot be inventoried safely."""
+    def fail(error):
+        raise InventoryError(f"cannot walk {error.filename} ({error.strerror})")
+    for where, dirs, names in os.walk(folder, onerror=fail):
+        for name in dirs + names:
+            if os.path.islink(os.path.join(where, name)):
+                raise InventoryError(f"{os.path.join(where, name)} is a symlink: what it holds cannot be inventoried")
+        projects.extend(Path(where) / n for n in names if kind_of(Path(where) / n))
+
+
+def _json(path):
+    try:
+        return json.loads(_read(path))
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise InventoryError(f"{path} is not readable JSON ({error})") from error
+
+
+def store_projects(store):
+    """Every MLT, Kdenlive or FableCut project an independent build store (`.film-editor/independent`) holds or
+    points at. `independent_build.py` writes `<name>.json` pointers whose `result` names the build record, and the
+    build folder may be anywhere (`--artifacts DIR`): the record's folder and its stage artifacts are walked too.
+    Raises InventoryError when the store is not a real folder, holds a symlink, a pointer or record cannot be read,
+    or an artifact is missing (an unmounted volume still holds its references) or reached through a symlink."""
+    store = Path(store)
+    if store.is_symlink() or not store.is_dir():
+        raise InventoryError(f"{store} is not a real folder")
+    projects = []
+    _walk_projects(store, projects)
+    for pointer in sorted(p for p in store.iterdir() if p.suffix.casefold() == ".json"):
+        doc = _json(pointer)
+        if not isinstance(doc, dict):
+            raise InventoryError(f"{pointer} is not a build pointer")
+        if "result" not in doc:
+            continue
+        result = doc["result"]
+        if not isinstance(result, str) or not os.path.isabs(result):
+            raise InventoryError(f"{pointer} names no absolute build record")
+        record = _json(result)
+        if not isinstance(record, dict):
+            raise InventoryError(f"{result} is not a build record")
+        stage = record.get("stage") if isinstance(record.get("stage"), dict) else {}
+        roots = [os.path.dirname(result), *(stage.get("artifacts") or []), stage.get("editor_data")]
+        for root in filter(None, roots):
+            if not isinstance(root, str) or not os.path.isabs(root):
+                raise InventoryError(f"{result} names an artifact that is not an absolute path: {root!r}")
+            if not os.path.lexists(root):
+                raise InventoryError(f"{root}, an artifact of {pointer.name}, is not available")
+            if os.path.realpath(root) != os.path.normpath(root):
+                raise InventoryError(f"{root}, an artifact of {pointer.name}, is reached through a symlink")
+            if os.path.isdir(root):
+                _walk_projects(root, projects)
+            elif kind_of(root):
+                projects.append(Path(root))
+    return list(dict.fromkeys(projects))
 
 
 def inventory(path):

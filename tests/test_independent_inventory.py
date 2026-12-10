@@ -102,6 +102,26 @@ class Mlt(Base):
             II.inventory(self.tmp / "edit" / "absent.mlt")
 
 
+class ImageSequences(Base):
+    def test_every_frame_of_a_printf_or_all_sequence_is_referenced(self):
+        frames = [self.file(f"seq/shot_{n:05d}.png") for n in (1, 2, 3)]
+        self.file("seq/shot_notes.txt")
+        stills = [self.file(f"stills/{n}.JPG") for n in ("a", "b")]
+        self.file("stills/c.png")
+        project = self.file("edit/cut.kdenlive", '''<mlt>
+          <producer id="s"><property name="resource">../seq/shot_%05d.png?begin=2</property></producer>
+          <producer id="t"><property name="resource">../seq/shot_%d.png</property></producer>
+          <producer id="u"><property name="resource">../stills/.all.jpg</property></producer>
+          <producer id="g"><property name="resource">../gone/img_%04d.png</property></producer></mlt>''')
+        report = II.inventory(project)
+        self.assertEqual(self.paths(report), {str(f) for f in frames + stills} | {str(self.tmp / "gone/img_%04d.png")})
+        self.assertEqual(report["missing"], [str(self.tmp / "gone/img_%04d.png")])
+        keys, parsed, _, _ = C.independent_refs(project)
+        self.assertTrue(parsed)
+        for f in frames + stills:
+            self.assertTrue(C.keys_of(f) & keys, f)
+
+
 class FableCut(Base):
     def test_media_sources_resolve_inside_the_editor_media_folder(self):
         self.file("native/editor/media/clip%one.mp4".replace("%", " "))
@@ -169,6 +189,57 @@ class CleanupProtection(Base):
         other.parent.mkdir(parents=True)
         other.symlink_to(self.tmp / "missing", target_is_directory=True)
         self.assertFalse(C.independent_refs(other)[1])
+
+    def build(self, artifacts, name="cut_v01"):
+        """A build store pointer -> record -> build folder holding a Kdenlive project, as independent_build writes."""
+        folder = artifacts / f"{name}-20261210T000000"
+        project = folder / "timeline.kdenlive"
+        project.parent.mkdir(parents=True, exist_ok=True)
+        project.write_text('<mlt><chain id="c"><property name="resource">'
+                           f'{self.tmp / "Film" / "media" / "a.mov"}</property></chain></mlt>')
+        result = folder / f"{name}.result.json"
+        result.write_text(json.dumps({"stage": {"artifacts": [str(project)]}}))
+        store = self.tmp / "Film" / ".film-editor" / "independent"
+        store.mkdir(parents=True, exist_ok=True)
+        (store / f"{name}.json").write_text(json.dumps({"result": str(result), "status": "render-validated"}))
+        return store, project
+
+    def test_a_build_store_follows_its_pointers_to_an_out_of_tree_artifacts_folder(self):
+        media = self.file("Film/media/a.mov")
+        store, project = self.build(self.tmp / "elsewhere" / "artifacts")
+        self.assertEqual(II.store_projects(store), [project])
+        keys, parsed, error, _ = C.independent_refs(store)
+        self.assertTrue(parsed, error)
+        self.assertTrue(C.keys_of(media) & keys)
+        ctx = C.Context(self.tmp / "Film", {"production_roots": []}, None, None, (), (), None, {}, {})
+        self.assertFalse(ctx.blockers)
+        self.assertEqual(ctx.referenced("media/a.mov"), [C.INDEPENDENT_DIR])
+
+    def test_a_build_store_blocks_on_unreadable_pointers_records_and_missing_artifacts(self):
+        store, project = self.build(self.tmp / "elsewhere" / "artifacts")
+        (store / "zz.json").write_text("{not json")
+        self.assertFalse(C.independent_refs(store)[1])
+        (store / "zz.json").write_text(json.dumps({"result": str(self.tmp / "nowhere" / "x.result.json")}))
+        self.assertFalse(C.independent_refs(store)[1])
+        (store / "zz.json").unlink()
+        project.write_text("<mlt><chain>")
+        self.assertFalse(C.independent_refs(store)[1])
+        shutil.rmtree(project.parent)              # an unmounted or removed artifacts folder still blocks
+        self.assertFalse(C.independent_refs(store)[1])
+
+    def test_a_build_store_blocks_on_a_symlinked_artifacts_folder(self):
+        real = self.tmp / "elsewhere" / "artifacts"
+        store, _ = self.build(real)
+        (store / "artifacts").symlink_to(real, target_is_directory=True)
+        keys, parsed, error, _ = C.independent_refs(store)
+        self.assertFalse(parsed)
+        self.assertIn("symlink", error)
+        (store / "artifacts").unlink()
+        self.assertTrue(C.independent_refs(store)[1])
+        linked = self.tmp / "linked"
+        linked.symlink_to(real.parent, target_is_directory=True)
+        self.build(linked / "artifacts", name="cut_v02")        # a build folder reached through a symlink
+        self.assertFalse(C.independent_refs(store)[1])
 
     @unittest.skipIf(os.name == "nt", "posix paths")
     def test_a_referenced_file_in_a_classification_is_protected_by_the_project(self):

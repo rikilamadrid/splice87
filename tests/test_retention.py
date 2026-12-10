@@ -150,6 +150,27 @@ class Classification(Base):
         self.assertIn("exports/Film v02.mp4", report["protected"])
         self.assertEqual(report["missing_media"], {"editing/cut.mlt": [str(self.root / "exports" / "gone.mov")]})
 
+    def test_a_build_pointer_to_an_out_of_tree_kdenlive_project_protects_its_media(self):
+        folder = self.tmp / "outside" / "artifacts" / "cut_v01-20261210T000000"
+        folder.mkdir(parents=True)
+        (folder / "timeline.kdenlive").write_text(
+            f'<mlt><chain id="c"><property name="resource">{self.root / "exports" / "Film v01.mp4"}</property></chain></mlt>')
+        (folder / "cut_v01.result.json").write_text(json.dumps({"stage": {"artifacts": [str(folder / "timeline.kdenlive")]}}))
+        self.write(".film-editor/independent/cut_v01.json", json.dumps({"result": str(folder / "cut_v01.result.json")}).encode())
+        report = SP.retention_report(self.root)
+        self.assertFalse(report["dependency_blockers"])
+        self.assertEqual([Path(c["path"]).name for c in report["candidates"]], ["Film v02.mp4"])
+        plan = self.hold_all()
+        archive = self.archive_copy(plan)
+        (folder / "timeline.kdenlive").write_text(
+            f'<mlt><chain id="c"><property name="resource">{self.root / "exports" / "Film v02.mp4"}</property></chain></mlt>')
+        result = self.purge(plan, archive)          # the out-of-tree project now uses the held file: it stays held
+        self.assertEqual((result["deleted"], result["kept"]), (0, 1))
+        self.assertIn("independent editor project", result["skipped"]["exports/Film v02.mp4"])
+        (folder / "timeline.kdenlive").write_text("<mlt><chain>")
+        with self.assertRaisesRegex(SP.Refused, "independent editor project dependencies are unverified"):
+            self.purge(plan, archive)
+
     def test_another_productions_kdenlive_project_protects_shared_media(self):
         shared = self.tmp / "Other film"
         (shared / "edit").mkdir(parents=True)
