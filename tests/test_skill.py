@@ -617,7 +617,7 @@ SECRET_PATTERNS = {
 }
 # A hard-coded volume path names somebody's drive. Documentation and tests may use only generic placeholders:
 # X, Y, NAME, Vault, Archive, Backup, Media, Studio SSD, Old/New (Name|Drive), Example..., "...", each optionally with
-# macOS's " 1" twin suffix. A name with any other word (or a longer number, such as a private "Vault 87") is refused.
+# macOS's " 1" twin suffix. A name with any other word (or a longer number, such as "Archive 2048") is refused.
 VOLUME_PATH = re.compile(r"(?<![\w<])/Volumes/([A-Za-z0-9_.-]+(?: [A-Za-z0-9_.-]+)*)")
 GENERIC_VOLUME = re.compile(r"(?:X|Y|Z|NAME|Name|Vault|Archive Drive|Archive|Backup|Media|Studio SSD|"
                             r"Old Drive|Old Name|Old|New Name|New|Example[\w-]*(?: [A-Z][\w-]*)*|\.\.\.)"
@@ -682,7 +682,7 @@ def publication_denylist_loader_and_volume_pattern_work():
                "/Volumes/Example Studio SSD/P", "/Volumes/...", "/Volumes/Archive.", "/Volumes/<name>",
                "/Volumes/{v}", "under /Volumes/Vault/Jobs"):
         assert volume_paths(ok) == [], ok
-    for bad in ("/Volumes/MyDrive2024/Films", "/Volumes/Vault 87/Films", "/Volumes/Smith Family/x",
+    for bad in ("/Volumes/MyDrive2024/Films", "/Volumes/Archive 2048/Films", "/Volumes/Smith Family/x",
                 "/Volumes/XDISK/a"):
         assert volume_paths(bad), bad
     rc, out = run("git", "-C", ROOT, "check-ignore", "-q", "--no-index", "private-denylist.txt")
