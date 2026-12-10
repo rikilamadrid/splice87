@@ -110,7 +110,7 @@ class Base(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg")
 class Classification(Base):
-    def test_a_kept_kdenlive_reference_blocks_a_hold_despite_a_premiere_project(self):
+    def test_a_kept_kdenlive_reference_protects_its_media_from_a_hold(self):
         candidate = self.root / "exports" / "Film v01.mp4"
         plan = R.make_plan(self.root)
         self.assertIn(candidate.name, self.held_names())
@@ -120,12 +120,60 @@ class Classification(Base):
             </chain><playlist id="main_bin"><entry producer="clip1"/></playlist></mlt>'''.encode())
 
         report = SP.retention_report(self.root)
-        self.assertFalse(report["candidates"])
-        self.assertIn("independent editor project dependencies are unverified", report["dependency_blockers"])
+        self.assertEqual([Path(c["path"]).name for c in report["candidates"]], ["Film v02.mp4"])
+        self.assertFalse(report["dependency_blockers"])
+        self.assertIn("exports/Film v01.mp4", report["protected"])
         with self.assertRaisesRegex(SP.Refused, "no longer a retention candidate"):
             SP.apply_hold(self.root, plan["plan_id"], yes=True)
         self.assertTrue(candidate.is_file())
         self.assertFalse((self.root / SP.HOLDING).exists())
+
+    def test_an_unreadable_kdenlive_project_still_blocks_every_hold(self):
+        plan = R.make_plan(self.root)
+        SP.write_plan(plan)
+        self.write("editing/Current.kdenlive", b"<mlt><chain id='clip1'>")
+        report = SP.retention_report(self.root)
+        self.assertFalse(report["candidates"])
+        self.assertIn("independent editor project dependencies are unverified", report["dependency_blockers"])
+        with self.assertRaisesRegex(SP.Refused, "no longer a retention candidate"):
+            SP.apply_hold(self.root, plan["plan_id"], yes=True)
+        self.assertFalse((self.root / SP.HOLDING).exists())
+
+    def test_an_independent_only_production_can_hold_unreferenced_superseded_exports(self):
+        (self.root / "fixture.prproj").unlink()
+        self.write("editing/cut.mlt", b'''<mlt root="../exports"><producer id="p">
+            <property name="resource">Film v02.mp4</property></producer>
+            <producer id="q"><property name="resource">gone.mov</property></producer></mlt>''', old=False)
+        report = SP.retention_report(self.root)
+        self.assertFalse(report["dependency_blockers"])
+        self.assertEqual([Path(c["path"]).name for c in report["candidates"]], ["Film v01.mp4"])
+        self.assertIn("exports/Film v02.mp4", report["protected"])
+        self.assertEqual(report["missing_media"], {"editing/cut.mlt": [str(self.root / "exports" / "gone.mov")]})
+
+    def test_another_productions_kdenlive_project_protects_shared_media(self):
+        shared = self.tmp / "Other film"
+        (shared / "edit").mkdir(parents=True)
+        (shared / "edit" / "cut.kdenlive").write_text(
+            '<mlt><chain id="c"><property name="resource">../../Film/exports/Film v01.mp4</property></chain></mlt>')
+        report = SP.retention_report(self.root, also_scan=(shared,))
+        self.assertFalse(report["dependency_blockers"])
+        self.assertEqual([Path(c["path"]).name for c in report["candidates"]], ["Film v02.mp4"])
+        (shared / "edit" / "cut.kdenlive").write_text("<mlt><chain>")
+        report = SP.retention_report(self.root, also_scan=(shared,))
+        self.assertFalse(report["candidates"])
+        self.assertIn("independent editor project dependencies are unverified in Other film",
+                      report["dependency_blockers"])
+
+    def test_a_fablecut_project_protects_the_media_it_names(self):
+        (self.root / "fixture.prproj").unlink()
+        editor = Path(".film-editor/independent/artifacts/fablecut-x/native/editor")
+        self.write(editor / "project.json", json.dumps({"media": [
+            {"id": "m_a", "src": "/media/clip.mp4", "proxyOf": str(self.root / "exports" / "Film v01.mp4")}]}).encode(),
+            old=False)
+        self.write(editor / "media" / "clip.mp4", b"staged", old=False)
+        report = SP.retention_report(self.root)
+        self.assertFalse(report["dependency_blockers"])
+        self.assertEqual([Path(c["path"]).name for c in report["candidates"]], ["Film v02.mp4"])
 
     def test_a_related_independent_store_is_a_blocker_even_if_its_target_is_unavailable(self):
         shared = self.tmp / "Other film"
@@ -601,10 +649,16 @@ class Purge(Base):
     def test_purge_rechecks_independent_project_artifacts_created_after_a_hold(self):
         plan = self.hold_all()
         archive = self.archive_copy(plan)
-        self.write("editing/Current.MLT", b"<mlt/>")
+        project = self.write("editing/Current.MLT", b"<mlt>")
         with self.assertRaisesRegex(SP.Refused, "independent editor project dependencies are unverified"):
             self.purge(plan, archive)
         self.assertEqual(len(SP.held_entries(self.root)), len(plan["hold"]))
+        project.write_text('<mlt><producer id="p"><property name="resource">../exports/Film v01.mp4</property>'
+                           '</producer></mlt>')
+        result = self.purge(plan, archive)
+        self.assertEqual((result["deleted"], result["kept"]), (1, 1))
+        self.assertIn("independent editor project", result["skipped"]["exports/Film v01.mp4"])
+        self.assertEqual([Path(e["original"]).name for e in self.manifest()], ["Film v01.mp4"])
 
     def test_purge_deletes_only_what_an_independent_copy_holds_identically(self):
         plan = self.hold_all()

@@ -312,7 +312,7 @@ def retention_report(production, keep=2, film=None, now=None, also_scan=()):
             elif (row['version'] in protected_versions or key in delivery or cleanup.keys_of(root / rel) & declared_delivery
                   or any(key.startswith(p + '/') for p in delivery_folders)):
                 reason = 'approved or selected delivery artifact'
-            elif ctx.blockers or not ctx.main_projects:
+            elif ctx.blockers or not (ctx.main_projects or ctx.independent_projects):
                 reason = 'project dependencies unavailable'
             elif ctx.referenced(rel) or ctx.retained_ref(rel, inputs_only=True) or ctx.files[rel]['nlink'] > 1:
                 reason = 'referenced or shared asset'
@@ -324,7 +324,8 @@ def retention_report(production, keep=2, film=None, now=None, also_scan=()):
             retained.append(dict(row, reason=reason))
     for row in releasable:
         row['source'] = 'edition-qa'
-    report = {'dry_run': True, 'candidates': releasable, 'retained': retained, 'dependency_blockers': list(ctx.blockers)}
+    report = {'dry_run': True, 'candidates': releasable, 'retained': retained, 'dependency_blockers': list(ctx.blockers),
+              'missing_media': dict(ctx.independent_missing)}   # {independent project: [referenced paths not found]}
     _add_version_evidence(root, report, versions, lifecycle, ctx, film, now or time.time(), also_scan, state, kept)
     return report
 
@@ -659,7 +660,7 @@ def _add_version_evidence(root, report, versions, lifecycle, ctx, film, now, als
         blockers = report['dependency_blockers']
         blockers += [b for b in vctx.blockers if b not in blockers]
         no_project = 'no Premiere project found in the production: its references are unknown'
-        if not vctx.main_projects and no_project not in blockers:
+        if not (vctx.main_projects or vctx.independent_projects) and no_project not in blockers:
             blockers.append(no_project)
         input_keys = _input_keys(root, vctx)
         fold_index = {}
@@ -700,7 +701,7 @@ def _add_version_evidence(root, report, versions, lifecycle, ctx, film, now, als
                     why = 'inside a git working tree (engineering work)'
                 elif now - info['mtime_ns'] / 1e9 < RECENT_SECONDS:
                     why = 'modified in the last 15 minutes'
-                elif vctx.blockers or not vctx.main_projects:
+                elif vctx.blockers or not (vctx.main_projects or vctx.independent_projects):
                     why = 'project dependencies unavailable'
                 if why:
                     retained.append(dict(path=rel, reason=why, version=r['version'], film=fkey, source='versions-record'))
@@ -907,20 +908,28 @@ def purge(production, plan_id, archive_root=None, yes=False, device_of=_device, 
                               % (m['role'], cleanup.vlabel(m['version']), m['path']))
         if problem := delivery_problem(root):
             raise Refused(problem)
-        project_references = set()
+        project_references, independent_references = set(), set()
         try:
             for prod in (root, *cleanup.other_productions(root, storage.load_policy(), also_scan)):
                 projects = list(cleanup.project_files(prod, include_unverified_projects=True))
+                independent = False
                 for project in projects:
                     if cleanup.independent_project_artifact(project.relative_to(prod)):
-                        raise Refused(cleanup.unknown_independent_dependencies(prod.name))
+                        # an MLT, Kdenlive or FableCut project: its media inventory, or a refusal if it is unreadable
+                        references, parsed, error, _ = cleanup.independent_refs(project)
+                        if not parsed:
+                            raise Refused('%s: %s' % (cleanup.unknown_independent_dependencies(prod.name), error))
+                        independent_references.update(references)
+                        independent = independent or cleanup.fold(project.relative_to(prod)) != cleanup.INDEPENDENT_DIR
+                        continue
                     if not stat.S_ISREG(project.lstat().st_mode):
                         raise Refused(f'Premiere project {project} is not a regular file: its references are unknown')
                     references, parsed, error = cleanup.project_refs(project)
                     if not parsed:
                         raise Refused(f'cannot read the Premiere project {project} ({error}): its references are unknown')
                     project_references.update(references)
-                if prod == root and not cleanup.project_classes(p.relative_to(root).as_posix() for p in projects)[1]:
+                if (prod == root and not independent
+                        and not cleanup.project_classes(p.relative_to(root).as_posix() for p in projects)[1]):
                     raise Refused('no main Premiere project found in the production: its references are unknown')
         except (cleanup.Refused, OSError) as exc:
             raise Refused(f'cannot check project dependencies: {exc}') from exc
@@ -951,6 +960,8 @@ def purge(production, plan_id, archive_root=None, yes=False, device_of=_device, 
                 why = 'its version is no longer superseded (%s)' % role
             elif project_references & path_keys:
                 why = 'a saved Premiere project references it now'
+            elif independent_references & path_keys:
+                why = 'a saved independent editor project (MLT, Kdenlive or FableCut) references it now'
             elif kept.hit(path_keys):
                 why = 'a kept version, creative approval or the delivery package names it now'
             elif any(os.path.islink(real_archive.joinpath(*rel.parts[:i + 1])) for i in range(len(rel.parts))):
