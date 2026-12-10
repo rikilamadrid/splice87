@@ -92,6 +92,36 @@ class Reservations(unittest.TestCase):
             self._set(pid=999999)                         # its pid is gone: the legacy claim expires as before
             L.reserve('b', 'Film', 25 * S.GiB)
 
+    def test_a_killed_job_frees_its_space_though_its_harness_lives(self):
+        """A real job process reserves and is killed with SIGKILL (no release): its claim expires at once, whatever the
+        harness that started it (this test's own) is doing."""
+        import subprocess
+        scripts = str(Path(L.__file__).resolve().parent)
+        job = subprocess.Popen([sys.executable, '-c',
+                                'import sys, time; sys.path.insert(0, sys.argv[1]); import resource_ledger as L; '
+                                'L.reserve("job", "Film", 1024, space_override=True); print("reserved", flush=True); '
+                                'time.sleep(60)', scripts], stdout=subprocess.PIPE, text=True)
+        try:
+            self.assertEqual(job.stdout.readline().strip(), 'reserved')
+            row = self._rows()[0]
+            self.assertEqual(row['pid'], job.pid, 'the claim belongs to the reserving process')
+            self.assertEqual([c['identity'] for c in L.claims()], ['live'])
+        finally:
+            job.kill()                                   # our own child, ended like a crash
+            job.wait()
+            job.stdout.close()
+        self.assertEqual(L.claims(), [])
+
+    def test_a_detached_job_keeps_its_claim_after_its_harness_is_gone(self):
+        with mock.patch('shutil.disk_usage') as du:
+            du.return_value.free = 50 * S.GiB
+            L.reserve('a', 'Film', 25 * S.GiB)
+            self.assertEqual(self._rows()[0]['pid'], os.getpid())
+            self._set(harness={'pid': 999999, 'pid_started': 'x', 'harness': 'codex'})
+            self.assertEqual([c['identity'] for c in L.claims()], ['live'])
+            with self.assertRaises(ValueError):
+                L.reserve('b', 'Film', 25 * S.GiB)
+
     def test_a_zombie_claimant_holds_nothing(self):
         with mock.patch('shutil.disk_usage') as du:
             du.return_value.free = 50 * S.GiB

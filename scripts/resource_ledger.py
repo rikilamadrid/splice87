@@ -10,9 +10,9 @@ What this module adds is what none of those had:
 * reserve / release: one locked ledger of space claimed per volume. A claim that would leave less than the
   headroom after every other live claim is refused, so concurrent agents cannot each pass a free-space check
   and then together fill the disk. Claims of dead processes expire. scratch.job_dir reserves its budget here.
-  A claim records its claimant's identity as session.py does for leases: the harness process (pid and start time;
-  the reserving process itself when no harness is found). It expires only when session.proc_status shows that process
-  positively gone (absent, an exited zombie, or a pid reused by a process with another start time), or after CLAIM_TTL.
+  A claim records the reserving process (pid and start time, as session.py records lease holders) and its harness. It
+  expires when session.proc_status shows the reserving process positively gone (absent, an exited zombie, or a pid
+  reused by a process with another start time), whether or not its harness lives, or after CLAIM_TTL.
   A claim written before start times were recorded is legacy: kept while its pid exists, reported as unverified.
 * graphics_retention: older versions of the same graphic (name_v01, name_v02 ...) beyond the newest `keep`,
   minus every version an editable project references (Premiere by exact path through storage.referenced_paths;
@@ -36,18 +36,21 @@ CLAIM_TTL = 24 * 3600
 
 
 def _claimant():
-    """{pid, pid_started, harness}: the harness process that owns this job (session.environment, the identity leases
-    use), or the reserving process itself when no harness is found (cron, CI). Never just a bare pid."""
+    """Both identities of a claim: the reserving process itself (pid, pid_started), which decides whether the claim is
+    live, and the harness that owns it (harness: {pid, pid_started, harness} from session.environment, None outside a
+    harness), recorded for reporting. A job killed mid-run frees its space at once even while its harness lives; a
+    detached job that outlives its harness keeps its reservation."""
     import session
-    env = session.environment()
-    if env.get('pid') and env.get('pid_started'):
-        return {'pid': env['pid'], 'pid_started': env['pid_started'], 'harness': env.get('harness')}
     me = session.proc(os.getpid())
-    return {'pid': os.getpid(), 'pid_started': me[1] if me else None, 'harness': None}
+    env = session.environment()
+    harness = ({'pid': env['pid'], 'pid_started': env.get('pid_started'), 'harness': env.get('harness')}
+               if env.get('pid') else None)
+    return {'pid': os.getpid(), 'pid_started': me[1] if me else None, 'harness': harness}
 
 
 def liveness(row):
-    """live | unverified | dead for a claim, judged by session.proc_status on the recorded pid and start time.
+    """live | unverified | dead for a claim, judged by session.proc_status on the reserving process's recorded pid and
+    start time (never the harness: a gone job's claim expires though its harness lives).
     A pid reused by another process is dead, so it can neither keep a claim nor be mistaken for its owner. A legacy
     claim without a start time is kept while its pid exists (it cannot be told apart from a reuse): unverified."""
     import session
