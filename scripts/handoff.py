@@ -1689,8 +1689,10 @@ def act_export_qa(ctx):
             detail = ". ".join(part for part in (problem, tail(o + e)) if part)
             return Act("blocked", f"verify_export.py did not validate the current master (exit {code}): {detail}")
         # Keep measured failures and their sidecars available for diagnosis as well.
-        for sidecar in staging.iterdir():
-            if sidecar.name != q.name:
+        for sidecar in list(staging.iterdir()):
+            # On exFAT macOS keeps a file's extended attributes in an AppleDouble "._" companion that moves with
+            # the file, so the listed companion is gone by the time its turn comes.
+            if sidecar.name != q.name and not sidecar.name.startswith("._"):
                 os.replace(sidecar, qa_dir / sidecar.name)
         # The guided retention checkpoint records editions separately. Use the verifier's binding only.
         qa.pop("edition", None)

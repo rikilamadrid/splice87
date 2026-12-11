@@ -219,6 +219,33 @@ class NativeRouteAfterBuild(unittest.TestCase):
         self.paths.project.write_bytes(keep)
         self.assertTrue(all(p["done"] for p in H.snapshot(self.root)["phases"]))
 
+    def test_export_qa_on_exfat_tolerates_appledouble_companions_that_move_with_their_files(self):
+        # native acceptance 2026-12-11 (#63): on exFAT each QA frame had a "._" companion; moving the frame moved
+        # the companion too, and the sidecar loop then crashed on the companion it had listed
+        H.act_build(self.ctx())
+        H.record_approval(self.root, "rough-cut", "Test Director", "synthetic: the rough cut works")
+        self.fill_review()
+        H.revise(self.root, True, None, "Test Director", "synthetic: that is the cut")
+        real_tool, real_replace = H.run_tool, H.os.replace
+
+        def tool(root, script, *args):
+            result = real_tool(root, script, *args)
+            if script == "verify_export.py":
+                staging = Path(args[1])
+                for f in list(staging.iterdir()):
+                    (staging / f"._{f.name}").write_bytes(b"\x00\x05\x16\x07")
+            return result
+
+        def replace(src, dst):
+            real_replace(src, dst)
+            companion = Path(src).with_name(f"._{Path(src).name}")
+            if companion.exists():
+                real_replace(companion, Path(dst).with_name(companion.name))
+
+        with patch.object(H, "run_tool", side_effect=tool), patch.object(H.os, "replace", side_effect=replace):
+            act = H.act_export_qa(self.ctx())
+        self.assertEqual(act.kind, "done", act.message)
+
     def test_export_qa_refuses_an_export_that_differs_from_the_finish_receipt(self):
         with patch.object(H, "run_tool"):
             H.act_build(self.ctx())
