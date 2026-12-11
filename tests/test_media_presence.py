@@ -11,6 +11,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "scripts"))
@@ -124,6 +125,42 @@ class TimelinePresence(unittest.TestCase):
     def test_a_picture_elsewhere_in_time_does_not_count(self):
         self.assertEqual(self.ids([clip("A.mov", "video", 10, 14), clip("g.png", "video", 4, 6)]), ["picture-missing"])
 
+    def test_an_offline_project_item_is_found_although_the_native_clip_record_says_nothing(self):
+        # Premiere 26.5.3 (native acceptance 2026-12-11): an offline picture's timeline record and get_clip_info carry
+        # no offline field at all; only get_project_items / get_project_item_info report `offline: true`
+        native = [clip("A.mov", "video", 0, 4, projectItemId="n7"), clip("g.png", "video", 4, 6, projectItemId="n8")]
+        self.assertEqual(self.ids(native), [])
+        listing = [{"name": "A.mov", "nodeId": "n7", "type": "clip", "offline": True},
+                   {"name": "g.png", "nodeId": "n8", "type": "clip"}, {"name": "Bin", "nodeId": "b1", "type": "bin"}]
+        self.assertEqual(mp.offline_item_ids(listing), {"n7"})
+        got = mp.check_timeline(self.items, native, offline_items=mp.offline_item_ids(listing))
+        self.assertEqual([f["id"] for f in got], ["picture-offline"])
+        self.assertIn("project item offline", got[0]["problem"])
+
+    def test_an_offline_item_nested_in_bins_is_found(self):
+        listing = {"items": [
+            {"name": "Bin", "nodeId": "b1", "type": "bin", "children": [
+                {"name": "g.png", "nodeId": "n8", "type": "clip"},
+                {"name": "Sub", "nodeId": "b2", "type": "bin", "items": [
+                    {"name": "A.mov", "nodeId": "n7", "type": "clip", "offline": True}]}]},
+            {"name": "C.mov", "nodeId": "n9", "type": "clip", "offline": False}]}
+        self.assertEqual(mp.offline_item_ids(listing), {"n7"})
+        native = [clip("A.mov", "video", 0, 4, projectItemId="n7"), clip("g.png", "video", 4, 6, projectItemId="n8")]
+        got = mp.check_timeline(self.items, native, offline_items=mp.offline_item_ids(listing))
+        self.assertEqual([f["id"] for f in got], ["picture-offline"])
+
+    def test_the_timeline_command_reads_the_offline_state_from_the_project_items(self):
+        d = Path(tempfile.mkdtemp(prefix="fe-mp-items-"))
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        (d / "plan.json").write_text(json.dumps({"video": self.items}))
+        (d / "clips.json").write_text(json.dumps({"clips": [clip("A.mov", "video", 0, 4, projectItemId="n7"),
+                                                            clip("g.png", "video", 4, 6, projectItemId="n8")]}))
+        (d / "items.json").write_text(json.dumps([{"name": "A.mov", "nodeId": "n7", "type": "clip", "offline": True}]))
+        args = ["timeline", "--plan", str(d / "plan.json"), "--clips", str(d / "clips.json"), "--json"]
+        with mock.patch("sys.stdout"):
+            self.assertEqual(mp.main(args), 0)
+            self.assertEqual(mp.main(args + ["--items", str(d / "items.json")]), 2)
+
     def test_a_project_item_id_matches_a_renamed_clip(self):
         got = self.ids([clip("renamed", "video", 0, 4, projectItemId="n7"), clip("g.png", "video", 4, 6)],
                        project_ids={"A.mov": "n7"})
@@ -216,6 +253,12 @@ class BuildNeverFinishesWithoutPictures(tb.Base):
 
     def test_offline_picture_media_is_a_problem_even_when_the_counts_match(self):
         rc, out, err = self.build(FAKE_CLIP_OFFLINE="g2.png")
+        self.assertNotEqual(rc, 0, out + err)
+        self.assertIn("offline", out + err)
+
+    def test_media_offline_only_on_its_project_item_still_stops_the_build(self):
+        # the real connector's shape: the clip records say nothing, the project item says offline
+        rc, out, err = self.build(FAKE_ITEM_OFFLINE="g2.png")
         self.assertNotEqual(rc, 0, out + err)
         self.assertIn("offline", out + err)
 

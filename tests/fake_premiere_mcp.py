@@ -45,6 +45,8 @@ Behaviour from the environment:
   FAKE_CLIP_OFFLINE  an item name whose video clips come back flagged offline (media failed to import or decode)
   FAKE_KEY_BOUNDARY  'yes': a Volume key within 0.2 ms of a clip's start or end is rejected as "at the clip boundary"
   FAKE_OFFLINE    an item name that find_project_items reports offline
+  FAKE_ITEM_OFFLINE  an item name whose media went offline after import, as the real connector reports it:
+                  get_project_items and get_project_item_info say `offline: true`; its timeline clips carry no offline field
   FAKE_DETACH_PROJECT_ON  tool: move the fake project directory aside after this call and withhold the reply
   FAKE_DETACH_PATH  with FAKE_DETACH_PROJECT_ON: the directory moved aside instead (a simulated source volume)
   FAKE_DETACH_REPLY  'yes': answer the detaching call normally (the loss is found at the next request)
@@ -76,7 +78,7 @@ DENIED_SERVER_SIDE_HIDDEN = {"execute_extendscript", "elevenlabs_list_voices", "
                              "elevenlabs_voice_lines"}
 TOOLS = ["get_status", "get_project_info", "get_active_sequence", "get_timeline_clips", "get_clip_info", "get_sequences",
          "create_sequence", "find_project_items", "import_media", "move_project_item", "add_tracks", "rename_track",
-         "get_project_item_info", "overwrite_clip", "unlink_clip", "remove_clip", "set_clip_transform",
+         "get_project_item_info", "get_project_items", "overwrite_clip", "unlink_clip", "remove_clip", "set_clip_transform",
          "set_keyframe_interpolation", "apply_effect", "set_effect_property", "set_clip_volume", "get_clip_volume",
          "fade_clip_volume", "get_track_info",
          "add_markers", "set_track_locked", "remove_empty_tracks", "save_project", "set_active_sequence",
@@ -417,7 +419,14 @@ def tool(name, args):
         return text({"imported": imported}, {"changes": ["import"]})
     if name == "get_project_item_info":
         item = next(v for v in state["items"].values() if v["nodeId"] == args["nodeId"])
-        return text({**item, "Video Info": ITEMS[item["name"]][2]})
+        offline = {"offline": True} if item["name"] == os.environ.get("FAKE_ITEM_OFFLINE") else {}
+        return text({**item, **offline, "Video Info": ITEMS[item["name"]][2]})
+    if name == "get_project_items":
+        rows = [dict(v) for v in state["items"].values()]
+        for r in rows:
+            if r["name"] in (os.environ.get("FAKE_ITEM_OFFLINE"), os.environ.get("FAKE_OFFLINE")):
+                r["offline"] = True
+        return text(rows)
     if name == "add_tracks":
         seq()["videoTracks"] += args.get("videoTracks", 0)
         seq()["audioTracks"] += args.get("audioTracks", 0)

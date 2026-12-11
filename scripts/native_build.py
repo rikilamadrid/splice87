@@ -1118,7 +1118,7 @@ class Builder:
         mine = [p for p in readback(placed, clips, 0, 0, self.fps, self.placement_evidence)
                 if not p.startswith(("video items", "audio items"))]
         pics = [item for item, _, track in placed if item in self.vids and picture_tier(item) != "gfx"]
-        found = media_presence.check_timeline(pics, clips, project_ids=self.nodes)
+        found = media_presence.check_timeline(pics, clips, project_ids=self.nodes, offline_items=self.offline_items())
         return mine + [f"{f['id']}: {f['where']}: {f['problem']}" for f in found]
 
     def checkpoint(self, placed, why, *, removal_inventory=None, removed_ids=()):
@@ -2323,11 +2323,16 @@ class Builder:
             report["observed_sources"] = sources
         return report
 
+    def offline_items(self):
+        """Project item IDs Premiere reports offline, from one recursive get_project_items. The clip records of a
+        timeline read carry no offline state natively; only the project items do."""
+        return media_presence.offline_item_ids(self.call("get_project_items", recursive=True))
+
     def picture_problems(self, clips):
         """Every planned picture is on the timeline, online, enabled, and covers its whole span: a matching clip
         count is not evidence of that. Audio that survived without its picture is named as such."""
         pics = [v for v in self.vids if picture_tier(v) != "gfx"]
-        found = media_presence.check_timeline(pics, clips, project_ids=self.nodes)
+        found = media_presence.check_timeline(pics, clips, project_ids=self.nodes, offline_items=self.offline_items())
         return [f"{f['id']}: {f['where']}: {f['problem']}" for f in found]
 
     def guarded(self, fn, *args):
