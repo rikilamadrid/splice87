@@ -38,6 +38,7 @@ import uuid
 import xml.etree.ElementTree as ET
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from splice_home import data_home  # noqa: E402
+import exclusive_publish  # noqa: E402
 
 SCHEMA = 1
 MARKER = '.film-editor-vault.json'
@@ -175,19 +176,7 @@ def write_json(path, doc, exclusive=False):
             out.flush()
             os.fsync(out.fileno())
         if exclusive:
-            try:
-                os.link(tmp, path)
-            except OSError as e:
-                if e.errno not in (errno.ENOTSUP, errno.EPERM, getattr(errno, 'EOPNOTSUPP', errno.ENOTSUP)):
-                    raise
-                # exFAT and some network volumes have no hard links: exclusive create, still never overwrites
-                data = Path(tmp).read_bytes()
-                fd2 = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
-                try:
-                    os.write(fd2, data)
-                    os.fsync(fd2)
-                finally:
-                    os.close(fd2)
+            exclusive_publish.publish(tmp, path)   # never replaces; also on exFAT, never a partial file
         else:
             os.replace(tmp, path)
     finally:
@@ -399,7 +388,7 @@ PRODUCTS_RECORD = 'lifecycle.json'      # the lifecycle record kept in the sidec
 
 def copy_verified(original, target, e, stage, check=None):
     """Copy-first publication of one file: stream into a temporary file in `stage` (same volume as the target)
-    while hashing, fsync, hash the written bytes again, then publish with an exclusive hard link (never replaces
+    while hashing, fsync, hash the written bytes again, then publish exclusively with exclusive_publish (never replaces
     anything). e carries path, size, sha256 and optionally mode and mtime_ns."""
     check = check or (lambda: None)
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -419,7 +408,7 @@ def copy_verified(original, target, e, stage, check=None):
             raise VaultError(f'copied bytes failed verification: {e["path"]}')
         check()
         os.chmod(temporary, e.get('mode', 0o644) & 0o777)
-        os.link(temporary, target)  # exclusive publication, never replace an existing file
+        exclusive_publish.publish(temporary, target)  # exclusive publication (also on exFAT), never replaces
         os.utime(target, ns=(e.get('mtime_ns', 0), e.get('mtime_ns', 0)))
     finally:
         if os.path.exists(temporary):
@@ -1060,7 +1049,7 @@ def relink(project, old_root, new_root, output, vault_root=None):
             os.fsync(out.fileno())
         if sha256(project) != before:
             raise VaultError('input project changed during relink; no output was published')
-        os.link(tmp, output)  # exclusive publication: never replaces an existing project
+        exclusive_publish.publish(tmp, output)  # exclusive publication, never replacing a project, also on exFAT
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)
@@ -1504,12 +1493,13 @@ def _reclaim_apply(vault, plan_path, confirm, permanent, trash_dir, op):
             try:
                 if permanent:
                     quarantine = p.with_name(f'.vault-reclaim-{plan["token"]}-{p.name}')
-                    os.link(p, quarantine)  # exclusive; fails rather than replacing anything
-                    os.unlink(p)
+                    # exclusive move, never a copy; fails rather than replacing anything
+                    how = exclusive_publish.publish(p, quarantine, allow_copy=False)
                     q = quarantine.lstat()
-                    if (q.st_size, q.st_mtime_ns, q.st_ino) != (before.st_size, before.st_mtime_ns, before.st_ino):
-                        os.link(quarantine, p)
-                        os.unlink(quarantine)
+                    # exFAT's checked rename may renumber the file (inode from its directory entry): size and mtime
+                    if (q.st_size, q.st_mtime_ns) != (before.st_size, before.st_mtime_ns) or \
+                            (how != 'checked-rename' and q.st_ino != before.st_ino):
+                        exclusive_publish.publish(quarantine, p, allow_copy=False)
                         skip('local file changed at removal; restored in place')
                         continue
                     os.unlink(quarantine)
@@ -1520,8 +1510,8 @@ def _reclaim_apply(vault, plan_path, confirm, permanent, trash_dir, op):
                     if _device(parked.parent) != st.st_dev:
                         skip('file is on a different device from the Trash (nested mount); left in place')
                         continue
-                    os.link(p, parked)  # exclusive: never replaces an item already in the Trash
-                    os.unlink(p)
+                    # exclusive move, never a copy: never replaces an item already in the Trash
+                    exclusive_publish.publish(p, parked, allow_copy=False)
                     results['trashed'] += 1
                     op['action'](action='trashed', trash_path=str(parked), **record)
             except FileExistsError:

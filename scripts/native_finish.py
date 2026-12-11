@@ -98,8 +98,8 @@ def correction(measured, target, tp_max, tol):
 
 
 def deliver(src, out):
-    """Move our own round file to --out without ever replacing a file there: a hard link where the filesystem
-    has them, else an exclusive-create copy (exFAT and many external drives have no hard links)."""
+    """Move our own round file to --out without ever replacing a file there, also on exFAT (no hard links, no
+    exclusive rename). --out only ever appears complete; see exclusive_publish."""
     try:
         storage_plan.publish_output(src, out)
     except FileExistsError:
