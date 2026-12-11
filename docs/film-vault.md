@@ -12,9 +12,11 @@ and the standard library. Volume identity requires `diskutil` on macOS or `findm
 Takeout technical inspection, thumbnails and optional browser previews need `ffprobe` / `ffmpeg`. Premiere and its
 connector are needed only when reopening and editing a restored production.
 
-The vault drive must use a filesystem with hard links: **APFS** or Mac OS Extended (HFS+) on macOS, ext4 or similar
-on Linux. Archive, register and relink publish files exclusively with hard links, so exFAT and FAT drives fail closed
-(`Operation not supported`) without writing data. Reformat such a drive, or choose another, before registering it.
+Prefer a vault drive with hard links: **APFS** or Mac OS Extended (HFS+) on macOS, ext4 or similar on Linux.
+Archive, register and relink publish every file through `scripts/exclusive_publish.py`: a verified file appears under
+its final name only when complete, and never replaces an existing one. On exFAT, which has neither hard links nor an
+exclusive rename, that publication falls back to a locked, checked rename. It cannot exclude a program outside
+SPLICE87 that creates the same name at the same instant, so exFAT vaults are offline-tested only (`experimental`).
 
 Commands below run from the installed skill directory. Paths are examples; substitute your own mounted drive and
 project folders. Registration never creates a missing mount path.

@@ -214,6 +214,28 @@ class TitleTests(RenderCase):
                 self.assertLessEqual(x1, 1079)
 
 
+class PhotoOrientationTests(RenderCase):
+    def test_a_photo_stored_sideways_is_drawn_upright(self):
+        # native build 2026-12-11: a phone JPEG stored sideways (EXIF orientation 6) rendered rotated in studies
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import jpeg_fixtures as J
+        stored = J.halves(cols=8, rows=4)                          # stored 64x32: red left half, blue right half
+        for orientation, red_first in ((1, 'x'), (6, 'y')):       # 6: rotate 90 degrees clockwise to display
+            with self.subTest(orientation=orientation):
+                name = f'side{orientation}.jpg'
+                (self.tmp / name).write_bytes(J.jpeg(stored, exif_payload=J.exif(orientation=orientation)))
+                f = self.render([{'type': 'photo', 'image': name, 'rect': [0, 0, 1, 1], 'fit': 'contain', 'border': 0}],
+                                size=(270, 270), name=f'photo{orientation}')
+                red, blue = f.bbox(RED), f.bbox(lambda r, g, b: b > 160 and r < 80 and g < 80)
+                self.assertIsNotNone(red)
+                self.assertIsNotNone(blue)
+                picture = (min(red[0], blue[0]), min(red[1], blue[1]), max(red[2], blue[2]), max(red[3], blue[3]))
+                wide = picture[2] - picture[0] > picture[3] - picture[1]
+                self.assertEqual(wide, orientation == 1, picture)
+                axis = 0 if red_first == 'x' else 1
+                self.assertLess(red[axis + 2], blue[axis], (red, blue))   # red wholly left of (or above) blue
+
+
 @unittest.skipUnless(os.environ.get('MOTION_RENDER_PREFIX_SCRIPT'), 'set MOTION_RENDER_PREFIX_SCRIPT to the pre-fix script to prove the title test catches it')
 class PreFixProof(TitleTests):
     """Runs the title comparison against an older renderer; expected to FAIL on c6c7a4a, so it is opt-in."""

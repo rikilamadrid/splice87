@@ -127,37 +127,194 @@ class EditionRetention(unittest.TestCase):
             (root / "Synthetic.prproj").write_bytes(b"unreadable project")
             self.assertEqual(SP.retention_report(root)["candidates"], [])
 
-    def test_no_hardlinks_publishes_by_exclusive_rename(self):
-        with tempfile.TemporaryDirectory() as temp:
-            src, dst = (Path(temp) / name for name in ("complete", "export"))
-            src.write_bytes(b"finished")
-            with mock.patch.object(SP.os, "link", side_effect=OSError(errno.ENOTSUP, "no hardlinks")):
-                SP.publish_output(src, dst)
-                self.assertEqual(dst.read_bytes(), b"finished")
-                self.assertFalse(src.exists())
-                src.write_bytes(b"other")
-                with self.assertRaises(FileExistsError):
-                    SP.publish_output(src, dst)
-                self.assertEqual(dst.read_bytes(), b"finished")
-                self.assertEqual(src.read_bytes(), b"other")
+
+EP = SP.exclusive_publish
+NO_LINK_ERRNOS = (errno.ENOTSUP, errno.EINVAL, getattr(errno, "EOPNOTSUPP", errno.ENOTSUP))
 
 
-    def test_exfat_refuses_link_and_exclusive_rename_publishes_by_verified_exclusive_copy(self):
-        # exFAT: os.link and renamex_np(RENAME_EXCL) both fail with ENOTSUP (Errno 45 on macOS)
-        refuse = OSError(errno.ENOTSUP, "Operation not supported")
-        with tempfile.TemporaryDirectory() as temp:
-            src, dst = (Path(temp) / name for name in ("complete", "export"))
-            src.write_bytes(b"finished" * 1000)
-            with mock.patch.object(SP.os, "link", side_effect=refuse), \
-                    mock.patch.object(SP, "rename_exclusive", side_effect=refuse):
-                SP.publish_output(src, dst)
-                self.assertEqual(dst.read_bytes(), b"finished" * 1000)
-                self.assertFalse(src.exists())
-                src.write_bytes(b"other")
-                with self.assertRaises(FileExistsError):          # still never replaces a destination
-                    SP.publish_output(src, dst)
-                self.assertEqual(dst.read_bytes(), b"finished" * 1000)
-                self.assertEqual(src.read_bytes(), b"other")
+class ExclusivePublish(unittest.TestCase):
+    """One publish for every volume. Native acceptance 2026-12-11: on the macOS exFAT production drive both os.link
+    and renamex_np(RENAME_EXCL) fail with ENOTSUP (errno 45). The final name must only ever hold the complete,
+    verified file, an existing destination is never replaced, and the source goes only after verification."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.dir = Path(self.temp.name)
+        self.src, self.dst = self.dir / "complete", self.dir / "export.mp4"
+        self.payload = os.urandom(3 * EP.MiB + 17)          # several copy blocks
+        self.src.write_bytes(self.payload)
+
+    def no_primitives(self, link=errno.ENOTSUP, rename=errno.ENOTSUP):
+        return (mock.patch.object(EP.os, "link", side_effect=OSError(link, os.strerror(link))),
+                mock.patch.object(EP, "rename_exclusive", side_effect=OSError(rename, os.strerror(rename))))
+
+    def leftovers(self):
+        return sorted(p.name for p in self.dir.iterdir() if EP.is_partial(p.name))
+
+    def test_every_refusal_of_link_and_exclusive_rename_publishes_without_replacing(self):
+        for link in NO_LINK_ERRNOS:
+            for rename in (errno.ENOTSUP, errno.EINVAL):
+                with self.subTest(link=link, rename=rename):
+                    self.src.write_bytes(self.payload)
+                    self.dst.unlink(missing_ok=True)
+                    a, b = self.no_primitives(link, rename)
+                    with a, b:
+                        self.assertEqual(SP.publish_output(self.src, self.dst), "checked-rename")
+                        self.assertEqual(self.dst.read_bytes(), self.payload)
+                        self.assertFalse(self.src.exists())
+                        self.src.write_bytes(b"other")
+                        with self.assertRaises(FileExistsError):
+                            SP.publish_output(self.src, self.dst)
+                    self.assertEqual(self.dst.read_bytes(), self.payload)
+                    self.assertEqual(self.src.read_bytes(), b"other")
+                    self.assertEqual(self.leftovers(), [])
+
+    @unittest.skipUnless(sys.platform == "darwin" or sys.platform.startswith("linux"), "needs an exclusive rename")
+    def test_no_hardlinks_uses_the_exclusive_rename_where_the_volume_has_one(self):
+        with mock.patch.object(EP.os, "link", side_effect=OSError(errno.ENOTSUP, "no hardlinks")), \
+                mock.patch.object(EP, "_checked_rename") as checked:
+            self.assertEqual(SP.publish_output(self.src, self.dst), "rename-exclusive")
+        checked.assert_not_called()
+        self.assertEqual(self.dst.read_bytes(), self.payload)
+
+    def test_another_rename_failure_is_not_hidden(self):
+        a, b = self.no_primitives(rename=errno.EIO)
+        with a, b, self.assertRaises(OSError) as caught:
+            SP.publish_output(self.src, self.dst)
+        self.assertEqual(caught.exception.errno, errno.EIO)
+        self.assertTrue(self.src.exists())
+        self.assertFalse(self.dst.exists())
+
+    def cross_volume(self):
+        return mock.patch.object(EP, "_same_volume", return_value=False)
+
+    def test_across_volumes_copies_to_a_hidden_verified_partial_then_publishes(self):
+        seen = []
+        real = EP._copy_blocks
+
+        def watch(source, target, digest):
+            real(source, target, digest)
+            seen.append((self.dst.exists(), self.leftovers()))
+        a, b = self.no_primitives(link=errno.EXDEV)
+        with a, b, self.cross_volume(), mock.patch.object(EP, "_copy_blocks", side_effect=watch):
+            self.assertEqual(SP.publish_output(self.src, self.dst), "copy+checked-rename")
+        self.assertEqual(len(seen), 1)
+        exists, partials = seen[0]
+        self.assertFalse(exists)                                  # the final name never held the copy in progress
+        self.assertEqual(len(partials), 1)
+        self.assertTrue(partials[0].startswith(EP.PARTIAL_PREFIX + str(os.getpid()) + "-"))
+        self.assertEqual(self.dst.read_bytes(), self.payload)
+        self.assertFalse(self.src.exists())
+        self.assertEqual(self.leftovers(), [])
+
+    def test_an_interruption_mid_copy_leaves_no_final_name_no_partial_and_the_source(self):
+        def interrupted(source, target, digest):
+            target.write(source.read(EP.MiB))
+            raise KeyboardInterrupt
+        for copy in (lambda: SP.publish_output(self.src, self.dst), lambda: EP.publish_copy(self.src, self.dst)):
+            a, b = self.no_primitives(link=errno.EXDEV)
+            with a, b, self.cross_volume(), mock.patch.object(EP, "_copy_blocks", side_effect=interrupted), \
+                    self.assertRaises(KeyboardInterrupt):
+                copy()
+            self.assertFalse(self.dst.exists())
+            self.assertEqual(self.leftovers(), [])
+            self.assertEqual(self.src.read_bytes(), self.payload)
+
+    def test_a_verification_mismatch_publishes_nothing_and_keeps_the_source(self):
+        a, b = self.no_primitives(link=errno.EXDEV)
+        with a, b, self.cross_volume(), mock.patch.object(EP, "_sha256", return_value="0" * 64), \
+                self.assertRaises(OSError) as caught:
+            SP.publish_output(self.src, self.dst)
+        self.assertEqual(caught.exception.errno, errno.EIO)
+        self.assertFalse(self.dst.exists())
+        self.assertEqual(self.leftovers(), [])
+        self.assertEqual(self.src.read_bytes(), self.payload)
+        with self.assertRaises(OSError):                          # a known-good hash that does not match
+            EP.publish_copy(self.src, self.dst, expected_sha256="1" * 64)
+        self.assertFalse(self.dst.exists())
+
+    def test_an_existing_destination_is_never_replaced(self):
+        self.dst.write_bytes(b"the director's file")
+        for link, cross in ((errno.ENOTSUP, False), (errno.EXDEV, True)):
+            a, b = self.no_primitives(link=link)
+            with a, b, mock.patch.object(EP, "_same_volume", return_value=not cross), \
+                    self.assertRaises(FileExistsError):
+                SP.publish_output(self.src, self.dst)
+            self.assertEqual(self.dst.read_bytes(), b"the director's file")
+            self.assertEqual(self.src.read_bytes(), self.payload)
+            self.assertEqual(self.leftovers(), [])
+
+    def test_a_destination_that_appears_during_the_copy_is_not_replaced(self):
+        real = EP._copy_blocks
+
+        def late_arrival(source, target, digest):
+            real(source, target, digest)
+            self.dst.write_bytes(b"arrived meanwhile")
+        a, b = self.no_primitives(link=errno.EXDEV)
+        with a, b, self.cross_volume(), mock.patch.object(EP, "_copy_blocks", side_effect=late_arrival), \
+                self.assertRaises(FileExistsError):
+            SP.publish_output(self.src, self.dst)
+        self.assertEqual(self.dst.read_bytes(), b"arrived meanwhile")
+        self.assertEqual(self.src.read_bytes(), self.payload)
+        self.assertEqual(self.leftovers(), [])
+
+    def dead_pid(self):
+        p = subprocess.Popen([sys.executable, "-c", "pass"])
+        p.wait()
+        return p.pid
+
+    def test_crash_leftovers_are_recognised_and_swept_but_a_live_owners_are_kept(self):
+        dead = self.dead_pid()
+        abandoned = self.dir / f"{EP.PARTIAL_PREFIX}{dead}-abc"
+        live = self.dir / f"{EP.PARTIAL_PREFIX}1-def"                # pid 1 is always alive
+        stale_lock = self.dir / f"{EP.LOCK_PREFIX}0123456789abcdef{EP.LOCK_SUFFIX}"
+        for p in (abandoned, live):
+            p.write_bytes(b"half")
+        stale_lock.write_text(f"{dead}\n")
+        self.assertTrue(all(EP.is_partial(p) for p in (abandoned, live, stale_lock)))
+        self.assertFalse(EP.is_partial("export.mp4"))
+        self.assertEqual(sorted(EP.sweep(self.dir)), sorted([abandoned.name, stale_lock.name]))
+        self.assertTrue(live.exists())
+        old = time.time() - EP.STALE_PARTIAL_S - 60
+        os.utime(live, (old, old))
+        self.assertEqual(EP.sweep(self.dir), [live.name])          # a day-old partial is abandoned whoever owns it
+
+    def test_a_stale_lock_is_reclaimed_and_a_live_one_waits_then_refuses(self):
+        key = EP.hashlib.sha256(self.dst.name.casefold().encode()).hexdigest()[:16]
+        lock = self.dir / f"{EP.LOCK_PREFIX}{key}{EP.LOCK_SUFFIX}"
+        lock.write_text(f"{self.dead_pid()}\n")
+        a, b = self.no_primitives()
+        with a, b:
+            SP.publish_output(self.src, self.dst)
+        self.assertEqual(self.dst.read_bytes(), self.payload)
+        self.assertFalse(lock.exists())
+        self.dst.unlink()
+        self.src.write_bytes(self.payload)
+        lock.write_text("1\n")
+        a, b = self.no_primitives()
+        with a, b, mock.patch.object(EP, "LOCK_WAIT_S", 0.1), self.assertRaises(OSError) as caught:
+            SP.publish_output(self.src, self.dst)
+        self.assertEqual(caught.exception.errno, errno.EBUSY)
+        self.assertFalse(self.dst.exists())
+        self.assertTrue(self.src.exists())
+
+    def test_allow_copy_false_refuses_a_cross_volume_move(self):
+        with mock.patch.object(EP.os, "link", side_effect=OSError(errno.EXDEV, "cross-device")), \
+                self.assertRaises(OSError) as caught:
+            EP.publish(self.src, self.dst, allow_copy=False)
+        self.assertEqual(caught.exception.errno, errno.EXDEV)
+        self.assertTrue(self.src.exists())
+        self.assertFalse(self.dst.exists())
+
+    def test_publish_copy_keeps_the_source(self):
+        a, b = self.no_primitives()
+        with a, b:
+            self.assertEqual(EP.publish_copy(self.src, self.dst), "copy+checked-rename")
+        self.assertEqual(self.dst.read_bytes(), self.payload)
+        self.assertEqual(self.src.read_bytes(), self.payload)
+        self.assertEqual(self.leftovers(), [])
+
 
 def media(path, kind="video", payload=None, variant=0):
     """A small real video or JPEG when ffmpeg is available (deliverables are decoded by verify), else bytes. A

@@ -118,14 +118,16 @@ class PhotosTests(unittest.TestCase):
         dest = self.root / "copies"
         dest.mkdir()
         final = dest / staged.name
-        def partial_copy(source, target, _length):
+        def partial_copy(source, target, _digest):
             target.write(source.read(2))
             raise OSError(errno.ENOSPC, "synthetic full volume")
 
         with patch.object(P.os, "link", side_effect=OSError(errno.ENOTSUP, "no hardlinks")):
-            with patch.object(P.shutil, "copyfileobj", side_effect=partial_copy), self.assertRaises(OSError):
+            with patch.object(P.exclusive_publish, "_copy_blocks", side_effect=partial_copy), \
+                    self.assertRaises(OSError):
                 P.publish(self.root, dest.name, staged, "abcdef01", set())
             self.assertFalse(final.exists())
+            self.assertEqual(list(dest.iterdir()), [])            # the hidden partial went with the failure
             self.assertEqual(P.publish(self.root, dest.name, staged, "abcdef01", set())["bytes"], 8)
             self.assertEqual(final.read_bytes(), staged.read_bytes())
 

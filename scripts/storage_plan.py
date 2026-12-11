@@ -17,18 +17,18 @@ volume and `restore` puts them back; emptying a holding folder is a separate, hu
 """
 import argparse
 import contextlib
-import ctypes
-import errno
 import hashlib
 import json
 import os
 import shutil
 import stat
 import sys
-import tempfile
 import time
 import uuid
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import exclusive_publish  # noqa: E402
 
 GiB = 1024 ** 3
 MiB = 1024 ** 2
@@ -1010,70 +1010,9 @@ def retention_plan(production, keep=2):
 
 
 def publish_output(src, out):
-    """Move a finished file without replacing an existing destination, including on exFAT."""
-    try:
-        os.link(src, out)
-    except OSError as e:
-        if e.errno == errno.EXDEV and os.stat(src).st_dev != Path(out).parent.stat().st_dev:
-            with tempfile.TemporaryDirectory(prefix='.publish-', dir=Path(out).parent) as scratch:
-                staged = Path(scratch) / 'complete'
-                with open(src, 'rb') as source, staged.open('xb') as target:
-                    shutil.copyfileobj(source, target, MiB)
-                    target.flush()
-                    os.fsync(target.fileno())
-                publish_output(staged, out)
-        elif e.errno in (errno.EXDEV, errno.ENOTSUP, errno.EPERM, errno.ENOSYS):
-            try:
-                rename_exclusive(src, out)
-            except OSError as r:
-                if r.errno not in (errno.ENOTSUP, errno.EINVAL, errno.ENOSYS, errno.EPERM):
-                    raise
-                _copy_exclusive(src, out)    # exFAT refuses the no-replace rename too: copy, verify, then remove
-            return
-        else:
-            raise
-    os.unlink(src)
-
-
-def _copy_exclusive(src, out):
-    """Exclusive-create copy (never replaces OUT), checked by size and SHA-256 before the source is removed."""
-    try:
-        with open(src, 'rb') as source, open(out, 'xb') as target:
-            shutil.copyfileobj(source, target, MiB)
-            target.flush()
-            os.fsync(target.fileno())
-        if os.stat(out).st_size != os.stat(src).st_size or _sha_stream(out) != _sha_stream(src):
-            raise OSError(errno.EIO, 'copy does not match its source', os.fspath(out))
-    except FileExistsError:
-        raise
-    except BaseException:
-        with contextlib.suppress(OSError):
-            if Path(out).exists() and os.stat(out).st_ino != os.stat(src).st_ino:
-                os.unlink(out)
-        raise
-    os.unlink(src)
-
-
-def _sha_stream(f):
-    h = hashlib.sha256()
-    with open(f, 'rb') as fh:
-        for b in iter(lambda: fh.read(MiB), b''):
-            h.update(b)
-    return h.hexdigest()
-
-
-def rename_exclusive(src, out):
-    """Use the OS's no-replace rename when a filesystem has no hard links."""
-    libc = ctypes.CDLL(None, use_errno=True)
-    if sys.platform == 'darwin' and hasattr(libc, 'renamex_np'):
-        result = libc.renamex_np(os.fsencode(src), os.fsencode(out), 4)  # RENAME_EXCL
-    elif sys.platform.startswith('linux') and hasattr(libc, 'renameat2'):
-        result = libc.renameat2(-100, os.fsencode(src), -100, os.fsencode(out), 1)  # AT_FDCWD, RENAME_NOREPLACE
-    else:
-        raise OSError(errno.ENOTSUP, 'exclusive rename is unavailable', os.fspath(out))
-    if result != 0:
-        code = ctypes.get_errno()
-        raise OSError(code, os.strerror(code), os.fspath(out))
+    """Move a finished file to OUT without replacing an existing destination, on every volume including exFAT.
+    OUT only ever appears complete and verified; see exclusive_publish for the guarantees and the residual race."""
+    return exclusive_publish.publish(src, out)
 
 
 @contextlib.contextmanager
