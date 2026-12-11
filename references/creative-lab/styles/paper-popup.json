@@ -231,7 +231,17 @@
   "notice": "Adapted from Lemo-Opuscar by Lemomo (LemoLab), MIT (commit 8814b84, before v2.0.0); see LICENSES/THIRD-PARTY.md",
   "changed": "condensed; photographs mounted as prints, no paper puppets of real people; kit approximation without 3D folds, lamp light or depth of field"
  },
- "resources": "light (kit renderer); real folds and macro depth of field are planned for the optional web backend (GPU)",
- "validation": "compose and kit specs tested; style frames reviewed; pop-up 3D folds, cardboard edges and lens blur are not rendered yet",
- "status": "experimental"
+ "resources": "light (kit renderer) plus an independent ffmpeg pass for the pop-up page (scripts/style_looks.py popup); real folds and cardboard edges would need the optional web backend (GPU)",
+ "validation": "compose and kit specs tested; style frames reviewed; the hinged card rising with perspective, cast shadow and depth of field renders with style_looks.py popup on generated photographs and clips (tests/test_style_looks.py); real paper folds and cardboard edges are not modelled; founder review of the rendered look is pending, so the style stays experimental",
+ "status": "experimental",
+ "look": {
+  "id": "popup",
+  "applies_to": "photos",
+  "params": {
+   "rise_s": 1.2
+  },
+  "palette_params": {
+   "page": "ground"
+  }
+ }
 }

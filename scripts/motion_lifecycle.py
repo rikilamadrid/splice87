@@ -15,7 +15,9 @@ opens by about 2 % of the size); a hold is never so busy that it competes with r
 the entrance:
   mirror        the exit undoes the entrance (rise -> drop, type -> unwrite, sweep -> sweep-out): calm, closed, formal.
   pass-through  the exit continues the entrance's direction (rise -> lift): forward momentum, energy, travel.
-  soft          a plain fade: memory, restraint, archive.
+  soft          a plain fade: memory, restraint, archive. Its textured variant, dissolve, eats the layer away through
+                a fixed noise texture in about 8 frames with a long ease tail (paper, archive and atlas looks; never
+                clean corporate ones). Ask for it by name (style kit "exit": "dissolve" or prefer="dissolve").
   hard          a deliberate one-frame cut on a beat or a joke; never as a default.
 
 CHOREOGRAPHY. Layers of one graphic leave in a deliberate order: mirror exits leave last-in first-out (the subtitle and
@@ -69,7 +71,10 @@ EXITS = {
     "unwrite": ("characters are deleted back to the cursor", "mirror"),
     "sweep-out": ("the wipe retracts from right to left", "mirror"),
     "cut": ("gone on one frame: a deliberate hard out on a beat or a joke", "hard"),
+    "dissolve": ("a textured threshold eats the layer away (noise, not a fade), long ease tail: paper and archive", "soft"),
 }
+DISSOLVE_MIN_F, DISSOLVE_MAX_F = 8, 14           # the textured dissolve takes about 8 frames, never a slow fade
+DISSOLVE_EASE = "bezier(0.25,0.55,0.35,1)"       # fast bite, extended tail: the last islands linger, then clear
 
 HOLDS = {
     "still": "no movement while it is read",
@@ -164,6 +169,8 @@ def choose(entrance, tone="neutral", role="title", index=0, words=0, hold_s=None
     if ex == "unwrite" and entrance != "type" and prefer not in EXITS:
         ex = "fade"
     exit_s = t["exit_s"] if ex != "cut" else 1.0 / 30
+    if ex == "dissolve":
+        exit_s = min(max(exit_s, DISSOLVE_MIN_F / 30), DISSOLVE_MAX_F / 30)
     order = "forward" if relation == "pass-through" else "reverse"
     if ex == "scatter":
         order = "edges" if index % 2 == 0 else "center"
@@ -261,6 +268,17 @@ def apply_exit(layer, life, f_end, fps=30):
     if ex == "cut":
         _append(a, "fade", gone)
         return f_end - 1
+    if ex == "dissolve":
+        # the threshold completes clear_f frames before the end (remnants clear before the next beat); a one-frame fade at
+        # the end makes "gone" explicit for the audit and the cue sheet. Grain scales with the type (about 12 % of its size)
+        exit_f = max(exit_f, DISSOLVE_MIN_F)
+        f0 = f_end - exit_f
+        done = max(f0 + DISSOLVE_MIN_F - 2, f_end - max(2, int(round(exit_f * 0.2))))
+        _append(a, "dissolve", [{"f": f0, "v": 0}, {"f": done, "v": 1, "ease": DISSOLVE_EASE}])
+        layer.setdefault("dissolveScale", round(max(3.0, min(14.0, size * 0.12)), 2))
+        layer.setdefault("dissolveSoft", 0.12)
+        _append(a, "fade", [{"f": max(done, f_end - 1), "v": 1}, {"f": f_end, "v": 0}])
+        return f0
     if ex in ("drop", "lift", "scatter"):
         by = "line" if (ex != "scatter" and len(layer.get("lines") or []) > 1) else "word"
         n = unit_count(layer, by)
@@ -413,7 +431,7 @@ def audit(spec):
         if gone > frames > 0:
             out.append({"layer": lid, "kind": "overrun", "detail": f"leaves at frame {gone}, after the graphic ends ({frames})"})
         a = L.get("animate") or {}
-        x0 = min([k["f"] for p in ("exitY", "exitOpacity", "fade") for k in (a.get(p) or [])[:1]] or [gone])
+        x0 = min([k["f"] for p in ("exitY", "exitOpacity", "fade", "dissolve") for k in (a.get(p) or [])[:1]] or [gone])
         held = (x0 - arrived) / fps
         if L.get("readGroup"):
             g = groups.setdefault(L["readGroup"], {"arrived": arrived, "x0": x0, "words": 0})

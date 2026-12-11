@@ -21,7 +21,9 @@ that the kit, the lifecycle, the map treatments and the sound plan already read.
 
 STYLE FRAMES are the cheap test before a production commits to a look: four stills of the composed style in the
 chosen orientation, with the film's own photographs when given (generated placeholders otherwise). Look at them,
-adjust (--palette-set, --borrow, --family), and only then compose the art direction.
+adjust (--palette-set, --borrow, --family), and only then compose the art direction. A style with a signature "look"
+(riso plates, a CRT glyph screen, a pixel framebuffer, a light table, a pop-up page) gets it rendered over its frames
+(or over the photograph, for looks that apply to photos) by scripts/style_looks.py; the sheet shows the result.
 
 COMPOSE starts from a motion-kit identity family (the style's own base, or --family), applies the style's overrides,
 then each borrowed facet from another style, keeps type contrast readable (ink on ground at least 4.5:1), and records
@@ -229,13 +231,35 @@ def frames(styles, sid, out_dir, borrow=None, vertical=False, photos=None, seed=
         dest = out_dir / f"{comp}.png"
         png.replace(dest)
         stills.append(str(dest))
+    looks = []
+
+    s_obj = get(styles, sid)
+    if s_obj.get("look"):                                # the style's signature surface over the kit frames
+        import style_looks
+        look_id, params, pal, where = style_looks.for_style(s_obj, palette_set)
+        for i, path in enumerate(list(stills)):
+            comp = FRAME_SET[i][0]
+            if where == "photos" and comp != "photo_stack":
+                continue
+            src = Path(path)
+            if where == "photos":                        # a table or a page needs the photograph itself, at frame size
+                src = out_dir / f"{comp}.photo.png"
+                r = style_looks.run_ff(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", str(pics[0]), "-vf",
+                                        f"scale={size[0]}:{size[1]}:force_original_aspect_ratio=increase,crop={size[0]}:{size[1]}",
+                                        "-frames:v", "1", str(src)])
+                if r.returncode:
+                    raise style_looks.LookError(f"cannot fit {Path(pics[0]).name} to the frame: {r.stderr.decode(errors='replace')[-300:]}")
+            dest = out_dir / f"{comp}.{look_id}.png"
+            rec = style_looks.apply(look_id, src, dest, params, pal)
+            looks.append({"component": comp, "still": str(dest), "look": look_id, "params": rec["params"]})
+            stills[i] = str(dest)
     sheet = out_dir / "style-frames.jpg"
     inputs = sum([["-i", s] for s in stills], [])
     w = 640 if not vertical else 360
     graph = "".join(f"[{i}]scale={w}:-2[s{i}];" for i in range(len(stills))) + "".join(f"[s{i}]" for i in range(len(stills))) + \
         f"hstack={len(stills)}"
     subprocess.run(["ffmpeg", "-v", "error", "-y", *inputs, "-filter_complex", graph, "-frames:v", "1", str(sheet)], check=True)
-    return {"stills": stills, "sheet": str(sheet), "style": str(style_path)}
+    return {"stills": stills, "sheet": str(sheet), "style": str(style_path), "looks": looks}
 
 
 def missing_fonts(styles):
@@ -299,6 +323,14 @@ def check(styles):
             compose(styles, sid)
         except Exception as e:                           # noqa: BLE001  report, do not crash the check
             probs.append(f"{sid}: compose fails: {e}")
+        if s.get("look"):
+            import style_looks
+            try:
+                _, _, _, where = style_looks.for_style(s)
+                if where not in ("frames", "photos"):
+                    probs.append(f"{sid}: look.applies_to must be frames or photos")
+            except (style_looks.LookError, KeyError) as e:
+                probs.append(f"{sid}: look: {e}")
     return probs
 
 

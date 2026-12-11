@@ -236,7 +236,19 @@
   "notice": "Adapted from Lemo-Opuscar by Lemomo (LemoLab), MIT (commit 8814b84, before v2.0.0); see LICENSES/THIRD-PARTY.md",
   "changed": "condensed; photographs and faces never converted to glyphs; typed text bound to factual integrity; kit approximation without a glyph renderer or CRT shader"
  },
- "resources": "light (kit renderer); a glyph grid and CRT shader are planned for the optional web backend",
- "validation": "compose and kit specs tested; style frames reviewed; glyph-density pictures, scanlines, curvature and afterglow are not rendered yet",
- "status": "experimental"
+ "resources": "light (kit renderer) plus an independent ffmpeg pass for the screen (scripts/style_looks.py ascii-crt)",
+ "validation": "compose and kit specs tested; style frames reviewed; the glyph-density grid, scanlines, aperture mask, curvature, bloom and afterglow render with style_looks.py ascii-crt on generated stills and clips (tests/test_style_looks.py); founder review of the rendered look is pending, so the style stays experimental",
+ "status": "experimental",
+ "look": {
+  "id": "ascii-crt",
+  "applies_to": "frames",
+  "params": {
+   "cell_px": 12,
+   "curve": 0.06
+  },
+  "palette_params": {
+   "ink": "ink",
+   "ground": "ground"
+  }
+ }
 }

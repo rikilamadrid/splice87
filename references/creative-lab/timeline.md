@@ -77,3 +77,19 @@ planned sound's error. From a plan the planned sounds are its placed designed cu
 (default `sfx`). When more than one onset lies within `--window-ms` (150 ms) of a planned sound the match is
 reported as ambiguous and that sound fails. Exit 0 when all are found, unambiguous, within the tolerance. Sharp attacks measure to about a millisecond; a slow
 swell or a sound under a loud bed can be missed or read late, so the report is evidence for the ear, not a verdict.
+
+## Picture ahead of sound (visual lead)
+
+Picture keyed exactly on its sound reads as late at full speed. In a sound-first passage (music, a designed stem),
+`av_timeline.py lead TL.json --frames 2` returns, for each sound anchor (every `sfx`, accented or strong `beat`, the
+start of each `music-cue`), the frame its visual hit should land on: 2 to 3 frames before the sound, rounded down so
+the lead is never less than asked. Key the kit's land times or the edit on those frames.
+
+`av_timeline.py lead-check TL.json` pairs each `visual-hit` with the nearest sound anchor within 150 ms and reports it
+`in-sync` (leads 2-3 frames), `late` (less, or after the sound), `early` (more) or `unpaired`; exit 1 when any is late
+or early. Dialogue lip sync is exact and is not led.
+
+Gesture sounds are planned from the picture side: `sound_plan.py gesture GESTURES.json` turns moves into a whoosh whose
+loudest point (54 % in) sits on the visual speed peak, with `prepare`, `cross` and `release` markers, and a separate
+impact only where the motion visibly stops; tails are shortened to clear the next sound and a title leaves 80 ms
+before its own impact (`sound_plan.py check` refuses a tail that overruns and a whoosh that peaks on an impact frame).

@@ -13,6 +13,12 @@ Standard library (+ ffmpeg for `verify`). The format is references/creative-lab/
   av_timeline.py export TL.json --to ev|sound-events|markers|dialogue [--out FILE]
   av_timeline.py verify --planned TL.json|PLAN.json --actual AUDIO.wav [--tolerance-ms 20] [--window-ms 150]
         [--kinds sfx] [--json]
+  av_timeline.py lead TL.json [--frames 2] [--fps 30] [--out KEYS.json]
+        picture keys for a sound-first edit: the frame each visual hit should land on, 2-3 frames BEFORE its sound
+        (sfx, accented or strong beats, music-cue starts), so it reads as in sync at full speed
+  av_timeline.py lead-check TL.json [--window-ms 150] [--json]
+        each visual-hit against its nearest sound: in-sync when the picture leads by 2-3 frames, late or early
+        otherwise (exit 1)
 
 A TIMELINE is {"version": 1, "fps": 30, "duration": S | null, "events": [...]}; an event is
   {t, kind, id, source, t1?, label?, strength?: strong|normal|weak, protect?, cue?, transition?, accent?, from?, data?}
@@ -538,6 +544,64 @@ def verify(planned, audio, tolerance_ms=20.0, window_ms=150.0, kinds=("sfx",), d
             "ok": bool(rows) and all(r["ok"] for r in rows)}
 
 
+# ---------------------------------------------------------------- visual lead (Creative Lab wave 2b)
+LEAD_FRAMES = (2.0, 3.0)        # picture keyed 2-3 frames before its sound reads as in sync at full speed
+SOUND_ANCHORS = ("sfx", "beat", "music-cue")
+
+
+def _anchors(tl, kinds=SOUND_ANCHORS):
+    """Sound events a picture should hit: every sfx, accented or strong beats, the start of each music cue."""
+    out = []
+    for e in tl["events"]:
+        if e["kind"] not in kinds:
+            continue
+        if e["kind"] == "beat" and not (e.get("accent") or e.get("strength") == "strong"):
+            continue
+        out.append(e)
+    return out
+
+
+def visual_lead(tl, frames=2.0, fps=None, kinds=SOUND_ANCHORS):
+    """Picture keys for a sound-first timeline: for each sound anchor, the frame the visual hit should land on so it
+    leads its sound by `frames` (2 to 3) frames. The frame is rounded down, so the lead is never less than asked."""
+    frames = float(frames)
+    if not LEAD_FRAMES[0] <= frames <= LEAD_FRAMES[1]:
+        raise TimelineError(f"the visual lead is {LEAD_FRAMES[0]:g} to {LEAD_FRAMES[1]:g} frames, not {frames:g}")
+    fps = float(fps or tl.get("fps") or 30.0)
+    keys = []
+    for e in _anchors(tl, kinds):
+        f_sound = float(e["t"]) * fps
+        f_vis = math.floor(f_sound - frames + 1e-6)
+        if f_vis < 0:
+            keys.append({"sound": e["id"], "kind": e["kind"], "t_sound": e["t"], "frame": None,
+                         "note": "too close to the start for a visual lead"})
+            continue
+        keys.append({"sound": e["id"], "kind": e["kind"], "t_sound": e["t"], "frame": f_vis, "t_visual": round(f_vis / fps, 6),
+                     "lead_frames": round(f_sound - f_vis, 3), **({"label": e["label"]} if e.get("label") else {})})
+    return {"fps": fps, "lead_frames": frames, "keys": keys}
+
+
+def lead_check(tl, fps=None, window_ms=150.0, lead=LEAD_FRAMES):
+    """Each visual-hit paired with the nearest sound anchor within window_ms: in sync when the picture leads by 2-3
+    frames; `late` when it leads by less (or lands after the sound), `early` when by more. Visual hits with no sound
+    nearby are reported unpaired, not failed."""
+    fps = float(fps or tl.get("fps") or 30.0)
+    sounds = _anchors(tl)
+    rows = []
+    for v in (e for e in tl["events"] if e["kind"] == "visual-hit"):
+        near = [s for s in sounds if abs(float(s["t"]) - float(v["t"])) * 1000 <= window_ms]
+        if not near:
+            rows.append({"visual": v["id"], "t": v["t"], "sound": None, "verdict": "unpaired"})
+            continue
+        s = min(near, key=lambda s: abs(float(s["t"]) - float(v["t"])))
+        lf = round((float(s["t"]) - float(v["t"])) * fps, 3)
+        verdict = "in-sync" if lead[0] - 1e-6 <= lf <= lead[1] + 1e-6 else ("late" if lf < lead[0] else "early")
+        rows.append({"visual": v["id"], "t": v["t"], "sound": s["id"], "t_sound": s["t"], "lead_frames": lf, "verdict": verdict})
+    bad = [r for r in rows if r["verdict"] in ("late", "early")]
+    return {"fps": fps, "rows": rows, "ok": not bad, "late": sum(r["verdict"] == "late" for r in rows),
+            "early": sum(r["verdict"] == "early" for r in rows)}
+
+
 # ---------------------------------------------------------------- CLI
 def _write(obj, out):
     text = json.dumps(obj, indent=1)
@@ -575,8 +639,32 @@ def main(argv=None):
     f.add_argument("--window-ms", type=float, default=150.0)
     f.add_argument("--kinds", default="sfx")
     f.add_argument("--json", action="store_true")
+    ld = sub.add_parser("lead")
+    ld.add_argument("timeline")
+    ld.add_argument("--frames", type=float, default=2.0)
+    ld.add_argument("--fps", type=float)
+    ld.add_argument("--out")
+    lc = sub.add_parser("lead-check")
+    lc.add_argument("timeline")
+    lc.add_argument("--fps", type=float)
+    lc.add_argument("--window-ms", type=float, default=150.0)
+    lc.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
     try:
+        if a.cmd == "lead":
+            _write(visual_lead(require_valid(read_json(a.timeline)), a.frames, a.fps), a.out)
+            return 0
+        if a.cmd == "lead-check":
+            r = lead_check(require_valid(read_json(a.timeline)), a.fps, a.window_ms)
+            if a.json:
+                print(json.dumps(r, indent=1))
+            else:
+                for row in r["rows"]:
+                    tail = "" if row["sound"] is None else f" -> {row['sound']} leads {row['lead_frames']:+g} frames"
+                    print(f"{row['verdict']:9} {row['visual']}{tail}")
+                verdict = "OK" if r["ok"] else f"{r['late']} late, {r['early']} early"
+                print(f"lead-check: {verdict} (2-3 frames ahead of the sound)")
+            return 0 if r["ok"] else 1
         if a.cmd == "validate":
             probs = validate(read_json(a.timeline))
             for p in probs:

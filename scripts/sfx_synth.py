@@ -10,7 +10,7 @@ category in DIR/spectrograms/ for a human check. Every sound is deterministic: t
 gives identical bytes.
 
 Library use (see sfx_cues.py): render(category, seed, duration=None, params=None) returns float samples in [-1, 1].
-`pen-draw` and `circle-scribble` accept any duration (exact to the sample, soft attack and release); the others have a
+`pen-draw`, `circle-scribble` and `whoosh` accept any duration (exact to the sample, soft attack and release); the others have a
 natural length. Nothing here is a recording: these are designed sounds, never to be presented as location audio.
 
 Method: filtered noise and decaying modal sinusoids shaped by exponential and raised-cosine envelopes, with RBJ biquads
@@ -439,6 +439,44 @@ def s_air_soft(rng, d=None):
     return finish(out, -18, 0.05, 0.08), {"duration_s": round(n / SR, 3)}
 
 
+WHOOSH_CROSS = 0.54        # the fly-by's fastest point sits at about 54 % of its length (Creative Lab pass 2, item 11)
+
+
+def s_whoosh(rng, d=None):
+    """A designed whoosh at ANY length (default 0.8 s) whose loudest point (the cross) sits at 54 % of the cue: three
+    layers under one envelope that rises as (u/0.54)^2.2 and releases as ((1-u)/0.46)^1.6 — a low sweep (pink noise,
+    lowpass gliding 180 -> 650 -> 220 Hz), a mid body (band of white noise whose centre glides 700 -> 3.2 kHz -> 900 Hz)
+    and a 25 ms top transient (hp 3.5 kHz) on the cross. Lows under 80 Hz are cut. No impact: an impact is its own cue."""
+    n = n_of(d if d else 0.8)
+    c = WHOOSH_CROSS
+    env = [((i / n) / c) ** 2.2 if i / n < c else max(0.0, (1 - i / n) / (1 - c)) ** 1.6 for i in range(n)]
+    lo_src, mid_src = pink(rng, n), white(rng, n)
+    y1 = y2 = y3 = 0.0
+    out = []
+    for i in range(n):
+        u = i / n
+        bell = math.sin(math.pi * min(1.0, u / (2 * c))) if u < c else math.sin(math.pi * (0.5 + 0.5 * (u - c) / (1 - c)))
+        f_lo = 180 + 470 * max(0.0, bell) if u < c else 220 + 430 * max(0.0, bell)
+        f_mid = 700 + 2500 * max(0.0, bell) if u < c else 900 + 2300 * max(0.0, bell)
+        a_lo = 1 - math.exp(-TWO_PI * f_lo / SR)
+        a_hi = 1 - math.exp(-TWO_PI * f_mid / SR)
+        a_bot = 1 - math.exp(-TWO_PI * f_mid / 3 / SR)
+        y1 += a_lo * (lo_src[i] - y1)
+        y2 += a_hi * (mid_src[i] - y2)
+        y3 += a_bot * (mid_src[i] - y3)
+        out.append((0.9 * y1 + 0.75 * (y2 - y3)) * env[i])
+    tn = min(n_of(0.025), n // 3)
+    if tn > 8:
+        tr = filt(white(rng, tn), ("hp", 3500, 0.707))
+        w = hann(tn)
+        at = max(0, min(n - tn, int(c * n) - tn // 2))
+        for j in range(tn):
+            out[at + j] += 0.22 * tr[j] * w[j]
+    out = filt(out, ("hp", 80, 0.707))
+    edge = min(0.01, (d or 0.8) / 8)
+    return finish(out, -12, edge, edge), {"duration_s": round(n / SR, 4), "cross_s": round(c * n / SR, 4)}
+
+
 def s_swell(rng, d=None):
     """A gentle reveal rise, 1.8 s: noise through a lowpass gliding 200 Hz -> 2.8 kHz plus a soft two-tone pad (220 and
     330 Hz, detuned) swelling with a quadratic envelope and releasing in 0.2 s. No siren-like pitch rise."""
@@ -540,12 +578,13 @@ CATEGORIES = {
     "typewriter-key": (s_typewriter_key, True),
     "typewriter-bell": (s_typewriter_bell, True),
     "air-soft": (s_air_soft, True),
+    "whoosh": (s_whoosh, True),
     "swell": (s_swell, True),
     "soft-impact": (s_soft_impact, True),
     "room-tone": (s_room_tone, True),
     "paper-room": (s_paper_room, True),
 }
-ANY_LENGTH = {"pen-draw", "circle-scribble"}
+ANY_LENGTH = {"pen-draw", "circle-scribble", "whoosh"}
 LOOPS = {"room-tone", "paper-room"}
 BED_VARIANT_CAP = 2     # 30 s beds are slow in pure Python: two variants are enough
 
@@ -559,7 +598,7 @@ def category_seed(cat, variant, base_seed=0):
 
 
 def render(category, seed, duration=None, with_params=False):
-    """Float samples in [-1, 1] (48 kHz mono). `duration` (s) is honoured exactly by pen-draw and circle-scribble."""
+    """Float samples in [-1, 1] (48 kHz mono). `duration` (s) is honoured exactly by pen-draw, circle-scribble and whoosh."""
     if category not in CATEGORIES:
         raise KeyError(f"unknown SFX category {category!r}")
     rng = random.Random(seed)

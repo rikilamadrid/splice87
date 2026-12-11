@@ -7,6 +7,9 @@
                 [--fragment f.json] [--seq-in S]
   sound_plan.py from-events EVENTS.json --tone calm|neutral|energetic|comedic|tense|nostalgic
                 [--film-type documentary|personal|comedy|promo|...] [--duration S] [--out PLAN.json]
+  sound_plan.py gesture GESTURES.json [--fps 30] [--out PLAN.json]
+                GESTURES is {"fps": 30, "next_sound_t"?: S, "gestures": [{id, t0, t1, peak_t?, travel, stops?, kind?}]}:
+                envelope-based whoosh and impact cues (see gesture_cues)
 
 PLAN is {"fps": 30, "rules": {...}, "events": [...], "cues": [...]} (or a bare list of cues). A cue:
   id         unique string
@@ -25,6 +28,9 @@ PLAN is {"fps": 30, "rules": {...}, "events": [...], "cues": [...]} (or a bare l
              {kind: silence}                 a deliberate absence (contrast)
   dialogue   {protect: bool, duck_db}: a designed cue over dialogue must protect it and duck >= 6 dB (the cue moves, never the voice)
   music      {relation: under | replaces | hits-beat, beat_t?}: hits-beat must land within 1 frame of beat_t
+  markers    {prepare, cross, release} timeline seconds (gesture envelopes): prepare and release are the cue's start and
+             end, a whoosh's cross is its loudest point (54 % in); check refuses a tail that runs past the next designed
+             onset and a whoosh that peaks on an impact frame (they do separate jobs)
   authentic  set by the tool: true only for location recordings. Synth and library cues are designed and can never claim it.
 Voices and reactions are never invented: source kinds voice / reaction / laugh / crowd / applause, and designed sources
 whose category or file names a voice, laugh, crowd, cheer or reaction, are refused. Use the location recording.
@@ -289,6 +295,31 @@ def check(plan, events=None, dialogue=None, duration=None, rules=None):
             problems.append({"id": c["id"], "rule": "density", "message": f"{len(inside)} designed onsets in "
                              f"{s:.1f}-{s + win:.1f} s; cap is {cap:.1f} (1 per {R['density_per_s']:g} s)"})
             flagged_until = s + win
+    designed_onsets = sorted(c["_onset"] for c in ons)
+    for c in placed:                                                # envelope cues: markers, tail clearance, separate jobs
+        mk = c.get("markers")
+        if not isinstance(mk, dict):
+            continue
+        pre, cross, rel_ = (mk.get(k) for k in ("prepare", "cross", "release"))
+        if None in (pre, cross, rel_) or not float(pre) <= float(cross) <= float(rel_):
+            problems.append({"id": c["id"], "rule": "markers", "message": "markers need prepare <= cross <= release"})
+            continue
+        if abs(float(pre) - c["_onset"]) > frame + 1e-9 or abs(float(rel_) - c["_end"]) > frame + 1e-9:
+            problems.append({"id": c["id"], "rule": "markers", "message": "prepare and release must be the cue's start "
+                             f"and end ({c['_onset']:.3f}, {c['_end']:.3f} s)"})
+        if (c.get("source") or {}).get("category") == "whoosh":
+            want = c["_onset"] + syn.WHOOSH_CROSS * c["_duration"]
+            if abs(want - float(cross)) > frame + 1e-9:
+                problems.append({"id": c["id"], "rule": "markers", "message": f"the whoosh peaks at {want:.3f} s, not on "
+                                 f"its cross marker {float(cross):.3f} s"})
+        nxt = next((t for t in designed_onsets if t > c["_onset"] + 1e-9), None)
+        if nxt is not None and c["_end"] > nxt + 1e-9:
+            problems.append({"id": c["id"], "rule": "tail", "message": f"tail runs to {c['_end']:.3f} s, past the next "
+                             f"sound at {nxt:.3f} s: shorten it so it clears"})
+        for o in placed:
+            if o is not c and o.get("purpose") == "impact" and abs(o["_onset"] - float(cross)) <= frame + 1e-9:
+                problems.append({"id": c["id"], "rule": "separate-jobs", "message": f"the whoosh peaks on impact {o['id']}: "
+                                 "a whoosh peaks where the motion is fastest, an impact lands where it stops"})
     if sum(1 for c in placed if c.get("purpose") != "silence") > int(R["silence_after"]) and \
             not any(c.get("purpose") == "silence" for c in placed):
         warnings.append({"id": None, "message": f"more than {R['silence_after']} cues and no silence: consider one "
@@ -529,6 +560,93 @@ def from_events(events, tone, film_type=None, duration=None, fps=30.0):
             "events": evs, "cues": cues, "suggestions": suggestions}
 
 
+# ---------------------------------------------------------------- gesture envelopes (Creative Lab wave 2b)
+TITLE_GAP_S = 0.08          # a title whoosh leaves its last 80 ms empty for the separate impact
+MIN_WHOOSH_S = 0.12         # shorter than this, a whoosh is a click: leave it out
+SIZES = {"small": (1.3, 0.15, 0.3), "medium": (1.6, 0.35, 0.7), "large": (1.8, 0.7, 1.15)}   # (x duration, min, max)
+
+
+def gesture_size(travel, dur):
+    if travel < 0.15 and dur < 0.25:
+        return "small"
+    if travel >= 0.6 or dur >= 0.8:
+        return "large"
+    return "medium"
+
+
+def gesture_cues(gestures, fps=30.0, next_sound_t=None, gain_db=-10.0):
+    """Gestures -> (cues, notes). A gesture is {id, t0, t1, peak_t?, travel (share of the frame crossed), stops?,
+    kind?: object|title|transition, label?}. Each moving gesture gets a whoosh whose envelope is sized by the gesture
+    (small 0.15-0.3 s, medium 0.35-0.7 s, large up to 1.15 s) with markers prepare / cross / release and its cross (the
+    loudest point, 54 % in) on the visual speed peak (peak_t, else the middle of the move). A gesture that visibly stops,
+    lands or attaches (stops: true) also gets a separate impact on its stop frame t1. The whoosh is shortened, never
+    moved, so its tail clears the next sound (a title leaves 80 ms before its own impact); one that would be shorter
+    than 0.12 s is left out with the reason."""
+    gs = sorted((dict(g) for g in gestures), key=lambda g: float(g["t0"]))
+    frame = 1.0 / float(fps)
+    cues, notes = [], []
+    impacts = [float(g["t1"]) for g in gs if g.get("stops")]
+    for i, g in enumerate(gs):
+        gid = str(g.get("id") or f"g{i + 1}")
+        t0, t1 = float(g["t0"]), float(g["t1"])
+        if t1 <= t0:
+            raise ValueError(f"gesture {gid}: t1 must be after t0")
+        travel = float(g.get("travel", 0.3))
+        peak = float(g.get("peak_t", (t0 + t1) / 2))
+        if not t0 <= peak <= t1:
+            raise ValueError(f"gesture {gid}: peak_t must lie inside the move")
+        label = g.get("label") or g.get("kind") or "the move"
+        size = gesture_size(travel, t1 - t0)
+        k, lo, hi = SIZES[size]
+        L = min(hi, max(lo, (t1 - t0) * k))
+        if g.get("kind") == "title" and g.get("stops"):
+            L = min(L, 0.48)
+        c = syn.WHOOSH_CROSS
+        limit, why_limit = None, None
+        if g.get("stops"):
+            limit, why_limit = t1 - (TITLE_GAP_S if g.get("kind") == "title" else 0.0), "its own impact"
+        later = [t for t in impacts if t > t1 + 1e-9] + [float(gg["t0"]) for gg in gs[i + 1:]]
+        if next_sound_t is not None and float(next_sound_t) > peak:
+            later.append(float(next_sound_t))
+        nxt = min(later) if later else None
+        if nxt is not None and (limit is None or nxt < limit):
+            limit, why_limit = nxt, "the next sound"
+        if limit is not None and peak + (1 - c) * L > limit:
+            L = (limit - peak) / (1 - c)
+            notes.append(f"{gid}: whoosh shortened to {max(0.0, L):.3f} s so its tail clears {why_limit}")
+        start = peak - c * L
+        if L < MIN_WHOOSH_S or start < 0:
+            notes.append(f"{gid}: no whoosh (a {max(0.0, L):.2f} s envelope would read as a click"
+                         + (" or start before the timeline" if start < 0 else "") + ")")
+        else:
+            cues.append({"id": f"{gid}-whoosh", "anchor": {"t": round(peak, 6), "event": f"{label} at its fastest"},
+                         "purpose": "transition", "why": f"a {size} gesture ({travel:.0%} of the frame in "
+                         f"{t1 - t0:.2f} s): the whoosh peaks where the motion is fastest",
+                         "relation": "lead", "offset_ms": round(c * L * 1000, 3), "duration": round(L, 6),
+                         "source": {"kind": "synth", "category": "whoosh"}, "gain_db": gain_db - (3.0 if size == "small" else 0.0),
+                         "fades": {"in_ms": 0, "out_ms": 0, "shape": "linear"}, "spatial": {"pan": 0.0, "width": 1.0},
+                         "markers": {"prepare": round(start, 6), "cross": round(peak, 6), "release": round(start + L, 6)},
+                         "gesture": {"id": gid, "size": size, "t0": t0, "t1": t1, "travel": travel}})
+        if g.get("stops"):
+            cues.append({"id": f"{gid}-impact", "anchor": {"t": round(t1, 6), "event": f"{label} stops"},
+                         "purpose": "impact", "why": "the impact lands where the motion visibly stops; it is not the whoosh's job",
+                         "relation": "sync", "offset_ms": 0, "source": {"kind": "synth", "category": "soft-impact"},
+                         "gain_db": gain_db + 2.0, "fades": {"in_ms": 0, "out_ms": 20, "shape": "linear"},
+                         "spatial": {"pan": 0.0, "width": 1.0}, "gesture": {"id": gid}})
+    if any(abs(a["anchor"]["t"] - b["anchor"]["t"]) <= frame for a in cues for b in cues
+           if a is not b and a["purpose"] == "transition" and b["purpose"] == "impact"):
+        notes.append("a whoosh peak falls on an impact frame: give the gesture a peak_t inside the move")
+    return cues, notes
+
+
+def plan_from_gestures(spec, fps=None):
+    s = read_json(spec) if isinstance(spec, (str, Path)) else spec
+    fps = float(fps or s.get("fps") or 30.0)
+    cues, notes = gesture_cues(s.get("gestures") or [], fps, s.get("next_sound_t"), float(s.get("gain_db", -10.0)))
+    return {"version": 1, "fps": fps, "note": "gesture envelopes: whoosh and impact are separate cues; run sound_plan.py check",
+            "events": [], "cues": cues, "suggestions": notes}
+
+
 # ---------------------------------------------------------------- CLI
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Timeline sound-design cue plans: check, render, propose")
@@ -556,8 +674,21 @@ def main(argv=None):
     f.add_argument("--duration", type=float)
     f.add_argument("--fps", type=float, default=30.0)
     f.add_argument("--out")
+    gz = sub.add_parser("gesture")
+    gz.add_argument("gestures")
+    gz.add_argument("--fps", type=float)
+    gz.add_argument("--out")
     a = ap.parse_args(argv)
     try:
+        if a.cmd == "gesture":
+            plan = plan_from_gestures(a.gestures, a.fps)
+            text = json.dumps(plan, indent=2) + "\n"
+            if a.out:
+                Path(a.out).write_text(text)
+                print(f"{len(plan['cues'])} cues, {len(plan['suggestions'])} notes -> {a.out}")
+            else:
+                sys.stdout.write(text)
+            return 0
         if a.cmd == "from-events":
             plan = from_events(a.events, a.tone, a.film_type, a.duration, a.fps)
             text = json.dumps(plan, indent=2) + "\n"

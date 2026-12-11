@@ -37,7 +37,13 @@
 //               geo   (geojson, view:[lon,lat,zoom], fill, stroke, highlight:[names], highlightColor, route:[[lon,lat]...],
 //                      curve, routeColor, width, dash, markers:[{at,label,sub,f,align}], labelFont, labelSize;
 //                      projection equirect|ortho, sphere, graticule, raster, routes, areaLabels (each: at, text, f, dur, size, tracking, color, font, and out/outDur = frame it starts to fade and its length);
-//                      highlightGlow, routeGlow, rasterAdjust; animate cx, cy, zoom (camera), draw/draw2.. (routes 0..1), hi, borderDraw, rasterOpacity, opacity)
+//                      highlightGlow, routeGlow, rasterAdjust; animate cx, cy, zoom (camera), draw/draw2.. (routes 0..1), hi, borderDraw, rasterOpacity, opacity;
+//                      highlightDouble {offset, width, blur, opacity, color}: a thin feathered companion line inside each highlighted
+//                      border (archival double stroke), skipped on regions too small to carry it)
+// "billboard": true on a text or geo layer keeps its type upright while the camera rolls ("rot"): a text layer's
+//   position still follows the camera, and a geo layer's marker labels and areaLabels turn back about their anchors.
+// "animate": {"dissolve": [0..1]} eats any layer away through a fixed noise texture (textured dissolve exit; 0 = whole,
+//   1 = gone); "dissolveScale" (px at 1080, default 7) sizes the grain, "dissolveSoft" (0.02..0.5, default 0.12) its edge.
 // Every layer: id, opacity, rotation (animate "rot"), blend (normal|multiply|screen|overlay|softLight),
 //   z (camera depth, default 1; 0 = fixed overlay; textures default 0), sfx {event, cue, gain, on},
 //   effects {glow, blur, shadow}, pitch (perspective tilt, with tiltShift and haze; also spec-level "pitch").
@@ -70,6 +76,7 @@ struct Raster: Decodable { let image: String; let bounds: [Double]; let opacity:
 struct Graticule: Decodable { let step: Double?; let color: String?; let width: Double?; let over: Bool? }
 struct Sphere: Decodable { let fill: String?; let stroke: String?; let width: Double? }
 struct Glow: Decodable { let color: String?; let radius: Double?; let intensity: Double?; let core: Double?; let coreColor: String? }
+struct DoubleStroke: Decodable { let offset: Double?; let width: Double?; let blur: Double?; let opacity: Double?; let color: String? }
 struct Effects: Decodable { let glow: Glow?; let blur: Double?; let shadow: Shadow? }
 struct TiltShift: Decodable { let focus: Double?; let width: Double?; let maxBlur: Double? }
 struct Haze: Decodable { let color: String?; let amount: Double?; let reach: Double? }
@@ -124,7 +131,9 @@ struct Layer: Decodable {
     let markers: [Marker]?; let labelFont: String?; let labelSize: Double?
     let projection: String?; let sphere: Sphere?; let graticule: Graticule?; let raster: Raster?
     let routes: [Route]?; let areaLabels: [AreaLabel]?
-    let highlightGlow: Glow?; let routeGlow: Glow?; let rasterAdjust: RasterAdjust?
+    let highlightGlow: Glow?; let routeGlow: Glow?; let rasterAdjust: RasterAdjust?; let highlightDouble: DoubleStroke?
+    // upright type under a camera roll; textured dissolve
+    let billboard: Bool?; let dissolveScale: Double?; let dissolveSoft: Double?
     // effects and perspective (any layer)
     let effects: Effects?; let pitch: PitchSpec?
     // smallest legible size for this layer, in pixels at a 1080 short side (--check warns, --strict fails); default 30 for text
@@ -326,7 +335,7 @@ func stepped(_ frame: Double) -> Double {
 }
 // Camera: x, y (px at 1080, screen coordinates: the camera moves right / down, so the picture moves left / up), zoom about the frame centre,
 // rot (degrees, camera rolls clockwise so the picture turns counter-clockwise). Scaled by the layer's z.
-func cameraTransform(_ z: Double, _ frame: Double) -> CGAffineTransform {
+func cameraTransform(_ z: Double, _ frame: Double, roll: Bool = true) -> CGAffineTransform {
     guard let cam = spec.camera, z != 0 else { return .identity }
     let f = stepped(frame)
     var x = value(cam.animate, "x", f, 0), y = value(cam.animate, "y", f, 0)
@@ -338,6 +347,7 @@ func cameraTransform(_ z: Double, _ frame: Double) -> CGAffineTransform {
         rot += (h.rotAmp ?? 0) * fbm(seed &* 7 &+ 3, t + 200)
     }
     let zl = 1 + (zoom - 1) * z
+    if !roll { rot = 0 }
     if x == 0 && y == 0 && zl == 1 && rot == 0 { return .identity }
     let c = CGPoint(x: fW / 2, y: fH / 2)
     return CGAffineTransform(translationX: -c.x, y: -c.y).concatenating(CGAffineTransform(scaleX: zl, y: zl))
@@ -1095,7 +1105,10 @@ func rasterLevel(_ name: String, _ img: CGImage, _ adj: RasterAdjust?, _ k: Int)
     return out
 }
 func drawRaster(_ name: String, _ img: CGImage, _ adj: RasterAdjust?, _ rr: CGRect, _ ctx: CGContext, _ alpha: Double) {
-    let vis = rr.intersection(CGRect(x: -2, y: -2, width: fW + 4, height: fH + 4))
+    // under a camera or layer roll the frame's corners come from outside the upright frame: cover its circumscribed square
+    let m = ctx.ctm, rolled = abs(m.b) > 1e-9 || abs(m.c) > 1e-9, d = hypot(fW, fH)
+    let need = rolled ? CGRect(x: (fW - d) / 2 - 2, y: (fH - d) / 2 - 2, width: d + 4, height: d + 4) : CGRect(x: -2, y: -2, width: fW + 4, height: fH + 4)
+    let vis = rr.intersection(need)
     if vis.isNull || vis.width < 0.5 || vis.height < 0.5 { return }
     let ratio = rr.width / Double(img.width)
     var k = 0; while k < 10 && ratio * Double(1 << (k + 1)) <= 1.0 && img.width >> (k + 1) >= 16 { k += 1 }
@@ -1132,6 +1145,7 @@ func drawGeo(_ l: Layer, _ ctx: CGContext, _ frame: Double) {
         }
     }
     if let g = l.graticule, g.over != true { drawGraticule(g, v, ctx) }
+    var doubles: [(CGPath, CGPath)] = []      // highlighted regions (fill, outline) for the companion line
     if let gj = l.geojson {
         let feats = loadGeo(gj), names = geoNames[gj] ?? [], hi = Set(l.highlight ?? [])
         let hiT = value(l, "hi", frame, 1), bd = l.animate?["borderDraw"] != nil ? min(1, max(0, value(l, "borderDraw", frame, 1))) : nil
@@ -1160,6 +1174,7 @@ func drawGeo(_ l: Layer, _ ctx: CGContext, _ frame: Double) {
             }
             let isHi = hi.contains(names[i])
             if isHi && twoPass { hiAll.addPath(path) }
+            if isHi && l.highlightDouble != nil && (pass == 1 || !twoPass) { doubles.append((path, strokePath)) }
             if twoPass && (pass == 0) == isHi { continue }
             ctx.addPath(path); ctx.setFillColor(isHi ? lerpColor(l.fill, l.highlightColor ?? l.fill, hiT) : color(l.fill)); ctx.fillPath()
             if let st = l.stroke { ctx.addPath(strokePath); ctx.setStrokeColor(color(st)); ctx.setLineWidth(0.8 * unit); ctx.strokePath() }
@@ -1175,6 +1190,7 @@ func drawGeo(_ l: Layer, _ ctx: CGContext, _ frame: Double) {
           }
         }
     }
+    if let dbl = l.highlightDouble, !doubles.isEmpty { drawDoubleStroke(dbl, l, doubles, ctx, frame) }
     if let g = l.graticule, g.over == true { drawGraticule(g, v, ctx) }
     for rs in routeSpecs(l) {
         if let g = l.routeGlow { glowPass(ctx, g) { drawRoute(rs, l, v, $0, frame, override: color(g.color ?? rs.color ?? l.routeColor ?? l.color)) } }
@@ -1202,8 +1218,9 @@ func drawGeo(_ l: Layer, _ ctx: CGContext, _ frame: Double) {
                 let line = CTLineCreateWithAttributedString(attr)
                 let w = CTLineGetTypographicBounds(line, nil, nil, nil)
                 let dy = k == 0 ? 2 * unit : -((l.labelSize ?? 26) * 0.95) * unit
-                ctx.textPosition = CGPoint(x: right ? p.x + 18 * unit + (1 - e) * 10 * unit : p.x - 18 * unit - w - (1 - e) * 10 * unit, y: p.y + dy)
                 ctx.saveGState()   // a soft ink halo keeps labels legible over light silhouettes
+                uprightAbout(ctx, l, frame, p)
+                ctx.textPosition = CGPoint(x: right ? p.x + 18 * unit + (1 - e) * 10 * unit : p.x - 18 * unit - w - (1 - e) * 10 * unit, y: p.y + dy)
                 ctx.setShadow(offset: .zero, blur: 8 * unit, color: color(spec.background ?? "#000000", alpha: 0.95))
                 CTLineDraw(line, ctx)
                 ctx.restoreGState()
@@ -1216,7 +1233,9 @@ func drawGeo(_ l: Layer, _ ctx: CGContext, _ frame: Double) {
         let e = ease("outCubic", t), tr = (a.tracking ?? 14) * unit * (1 + 0.35 * (1 - e))
         // optional exit: `out` is the frame it starts to fade, `outDur` the frames it takes (default 15)
         let fo = a.out.map { 1 - min(1, max(0, (frame - $0) / max(1, a.outDur ?? 15))) } ?? 1; if fo <= 0 { continue }
+        ctx.saveGState(); uprightAbout(ctx, l, frame, p)
         drawText1(a.text, a.font ?? l.labelFont, (a.size ?? 30) * unit, tr, color(a.color ?? l.color, alpha: e * fo), centre: CGPoint(x: p.x, y: p.y + 10 * unit * (1 - e)), ctx)
+        ctx.restoreGState()
     }
     ctx.restoreGState()
     // CTLineDraw moves the text position, which is not part of the graphics state: reset it so later text
@@ -1278,6 +1297,30 @@ func composeEffects(_ l: Layer, _ off: CGContext, _ frame: Double) -> CGContext 
         grp.saveGState(); grp.setAlpha(CGFloat(min(1, core))); grp.draw(c.makeImage()!, in: full); grp.restoreGState()
     }
     return grp
+}
+// The archival double stroke: a thin line `offset` px inside each highlighted border, feathered by `blur` and drawn at
+// `opacity` (it follows borderDraw, so it arrives as the trace completes). A region whose box is under 8 offsets on a
+// side gets none: there the two lines would read as one thick smudge.
+func drawDoubleStroke(_ d: DoubleStroke, _ l: Layer, _ regions: [(CGPath, CGPath)], _ ctx: CGContext, _ frame: Double) {
+    let o = (d.offset ?? 4) * unit, w = max(0.3, (d.width ?? 1) * unit)
+    let bd = l.animate?["borderDraw"] != nil ? min(1, max(0, value(l, "borderDraw", frame, 1))) : 1
+    let op = (d.opacity ?? 0.5) * bd
+    if op <= 0.001 { return }
+    let off = makeContext(W, H); off.concatenate(ctx.ctm)
+    var drawn = 0
+    for (fill, outline) in regions {
+        let b = fill.boundingBox
+        if min(b.width, b.height) < 8 * o { continue }
+        off.saveGState(); off.addPath(fill); off.clip()
+        off.addPath(outline); off.setStrokeColor(color(d.color ?? l.highlightStroke ?? l.highlightColor ?? l.stroke)); off.setLineJoin(.round)
+        off.setLineWidth(2 * (o + w / 2)); off.strokePath()
+        if o > w / 2 { off.setBlendMode(.clear); off.addPath(outline); off.setLineWidth(2 * (o - w / 2)); off.strokePath() }
+        off.restoreGState(); drawn += 1
+    }
+    if drawn == 0 { return }
+    let img = ((d.blur ?? 2) > 0 ? boxBlur(off, (d.blur ?? 2) * unit) : off).makeImage()!
+    ctx.saveGState(); ctx.concatenate(ctx.ctm.inverted()); ctx.setAlpha(CGFloat(op))
+    ctx.draw(img, in: CGRect(x: 0, y: 0, width: W, height: H)); ctx.restoreGState()
 }
 // A glow behind whatever draw() paints (in the current layer space), used by geo highlightGlow and routeGlow.
 func glowPass(_ ctx: CGContext, _ g: Glow, _ draw: (CGContext) -> Void) {
@@ -1342,10 +1385,32 @@ func pitchDegrees(_ ps: PitchSpec, _ anim: [String: [Key]]?, _ frame: Double) ->
     return ps.deg
 }
 
+// The camera roll a layer receives, in radians as CoreGraphics applies it (y up), handheld roll included.
+func cameraRoll(_ z: Double, _ frame: Double) -> Double {
+    guard spec.camera != nil, z != 0 else { return 0 }
+    let full = cameraTransform(z, frame), flat = cameraTransform(z, frame, roll: false)
+    return atan2(Double(full.b), Double(full.a)) - atan2(Double(flat.b), Double(flat.a))
+}
+// A billboard text layer follows the camera's position, zoom and roll with its anchor, but its glyphs stay upright.
+func layerCamera(_ l: Layer, _ frame: Double) -> CGAffineTransform {
+    let full = cameraTransform(zOf(l), frame)
+    guard l.billboard == true, l.type == "text", full != .identity else { return full }
+    let pos = l.position ?? [0.5, 0.5], a = CGPoint(x: pos[0] * fW, y: fH * (1 - pos[1]))
+    let upright = cameraTransform(zOf(l), frame, roll: false), p1 = a.applying(full), p0 = a.applying(upright)
+    return upright.concatenating(CGAffineTransform(translationX: p1.x - p0.x, y: p1.y - p0.y))
+}
+// Turn the current space back by the roll the layer received, about p, so a label drawn there reads upright.
+func uprightAbout(_ ctx: CGContext, _ l: Layer, _ frame: Double, _ p: CGPoint) {
+    guard l.billboard == true else { return }
+    let r = cameraRoll(zOf(l), frame) - rotOf(l, frame) * .pi / 180
+    if r == 0 { return }
+    ctx.translateBy(x: p.x, y: p.y); ctx.rotate(by: -r); ctx.translateBy(x: -p.x, y: -p.y)
+}
+
 // ---- layer dispatch: every layer is isolated (camera, blend and all graphics state end with the layer) ----
 func drawLayerBody(_ l: Layer, _ i: Int, _ ctx: CGContext, _ frame: Double) {
     ctx.saveGState()
-    let cam = cameraTransform(zOf(l), frame)
+    let cam = layerCamera(l, frame)
     if cam != .identity { ctx.concatenate(cam) }
     switch l.type {
     case "text": drawText(l, i, ctx, frame)
@@ -1366,13 +1431,16 @@ func drawLayer(_ l: Layer, _ i: Int, _ ctx: CGContext, _ frame: Double) {
     let mode = blendMode(l.blend)
     let needsEffects = l.effects != nil || l.animate?["blur"] != nil
     let pitchSpec = l.pitch ?? (l.animate?["pitch"] != nil ? PitchSpec(deg: 0) : nil)
-    if mode == .normal && !needsEffects && pitchSpec == nil { drawLayerBody(l, i, ctx, frame); return }
+    let dissolve = l.animate?["dissolve"] != nil ? min(1, max(0, value(l, "dissolve", frame, 0))) : 0
+    if dissolve >= 1 { return }
+    if mode == .normal && !needsEffects && pitchSpec == nil && dissolve <= 0 { drawLayerBody(l, i, ctx, frame); return }
     // an effected, pitched or blended layer is drawn on its own transparent surface first, then composited as a group
     let off = makeContext(W, H)
     drawLayerBody(l, i, off, frame)
     var res = off
     if needsEffects { res = composeEffects(l, res, frame) }
     if let ps = pitchSpec { res = applyPitch(res, pitchDegrees(ps, l.animate, frame), ps) }
+    if dissolve > 0 { applyDissolve(res, dissolve, l) }
     guard let img = res.makeImage() else { fail("cannot composite layer \(label(l, i))") }
     ctx.saveGState(); ctx.setBlendMode(mode); ctx.draw(img, in: CGRect(x: 0, y: 0, width: W, height: H)); ctx.restoreGState()
 }
@@ -1388,6 +1456,48 @@ func render(_ t: Double, _ base: Int) -> CGContext {
         return out
     }
     return ctx
+}
+// Textured dissolve: a fixed two-octave value-noise field (seeded by the layer's seed, grain dissolveScale px at 1080)
+// is compared with the animated threshold; a pixel keeps clamp((n - t') / soft) of its (premultiplied) value, where t'
+// runs from -soft to 1 so 0 leaves the layer whole and 1 removes it. The field does not move: the remnants are the
+// texture's own islands, which is what reads as paper or ink being eaten away rather than a fade.
+var noiseFields: [String: [Float]] = [:]
+func noiseField(_ seed: UInt64, _ cell: Double) -> [Float] {
+    let key = "\(seed)|\(cell)|\(W)x\(H)"
+    if let f = noiseFields[key] { return f }
+    func lattice(_ x: Int, _ y: Int, _ s: UInt64) -> Float {
+        var h = UInt64(bitPattern: Int64(x)) &* 0x9E3779B97F4A7C15 ^ UInt64(bitPattern: Int64(y)) &* 0xC2B2AE3D27D4EB4F ^ s &* 0x165667B19E3779F9
+        h ^= h >> 29; h = h &* 0xBF58476D1CE4E5B9; h ^= h >> 32
+        return Float(h & 0xFFFFFF) / Float(0xFFFFFF)
+    }
+    func vnoise(_ x: Double, _ y: Double, _ s: UInt64) -> Float {
+        let xi = Int(floor(x)), yi = Int(floor(y)); var fx = Float(x - floor(x)), fy = Float(y - floor(y))
+        fx = fx * fx * (3 - 2 * fx); fy = fy * fy * (3 - 2 * fy)
+        let a = lattice(xi, yi, s), b = lattice(xi + 1, yi, s), c = lattice(xi, yi + 1, s), d = lattice(xi + 1, yi + 1, s)
+        return (a + (b - a) * fx) * (1 - fy) + (c + (d - c) * fx) * fy
+    }
+    var out = [Float](repeating: 0, count: W * H)
+    let c1 = max(1.0, cell), c2 = max(1.0, cell / 2.7)
+    for y in 0..<H { for x in 0..<W {
+        out[y * W + x] = 0.68 * vnoise(Double(x) / c1, Double(y) / c1, seed) + 0.32 * vnoise(Double(x) / c2, Double(y) / c2, seed &+ 17)
+    } }
+    noiseFields[key] = out
+    return out
+}
+func applyDissolve(_ ctx: CGContext, _ t: Double, _ l: Layer) {
+    let soft = Float(min(0.5, max(0.02, l.dissolveSoft ?? 0.12)))
+    let field = noiseField(UInt64(abs(l.seed ?? 7)), (l.dissolveScale ?? 7) * unit)
+    let th = -soft + Float(t) * (1 + soft), bpr = ctx.bytesPerRow
+    let p = ctx.data!.assumingMemoryBound(to: UInt8.self)
+    for y in 0..<H {
+        let row = p + y * bpr, fy = y * W
+        for x in 0..<W {
+            let o = x * 4; if row[o + 3] == 0 { continue }
+            let m = min(1, max(0, (field[fy + x] - th) / soft))
+            if m >= 1 { continue }
+            for c in 0..<4 { row[o + c] = UInt8(Float(row[o + c]) * m) }
+        }
+    }
 }
 // Motion blur: average n sub-frames across the shutter (premultiplied, so alpha edges blur correctly).
 func renderFrame(_ n: Int) -> CGContext {
@@ -1455,7 +1565,7 @@ func validate() {
         validateMorph(l, who)
         var cols: [String?] = [l.color, l.fill, l.stroke, l.highlightColor, l.highlightStroke, l.routeColor, l.borderColor, l.captionColor, l.box?.color, l.shadow?.color,
                                l.sphere?.fill, l.sphere?.stroke, l.graticule?.color, l.effects?.glow?.color, l.effects?.glow?.coreColor, l.effects?.shadow?.color,
-                               l.highlightGlow?.color, l.routeGlow?.color, l.rasterAdjust?.tint, l.pitch?.haze?.color, spec.pitch?.haze?.color]
+                               l.highlightGlow?.color, l.routeGlow?.color, l.highlightDouble?.color, l.rasterAdjust?.tint, l.pitch?.haze?.color, spec.pitch?.haze?.color]
         for r in l.routes ?? [] { cols.append(r.color) }
         for a in l.areaLabels ?? [] { cols.append(a.color) }
         for c in cols { if let c = c { _ = rgba(c) } }
@@ -1528,7 +1638,7 @@ func safeCheck() -> Int {
         }
         for f in 0..<spec.frames {
             let fr = Double(f), lay = layoutText(l, i, fr)
-            let m = textMatrix(l, fr, lay).concatenating(cameraTransform(zOf(l), fr))
+            let m = textMatrix(l, fr, lay).concatenating(layerCamera(l, fr))
             var bb = CGRect.null
             for (g, p, _) in visibleGlyphs(l, lay, fr) {
                 var gl = g.glyph, r = CTFontGetBoundingRectsForGlyphs(g.font, .default, &gl, nil, 1)

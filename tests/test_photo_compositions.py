@@ -55,7 +55,9 @@ def content(layout):
     return {"editorial": {"images": [item("a"), item("b"), item("c")], "caption": "Lisbon, spring 1998"},
             "split": {"images": [item("a", "1998"), item("e", "2024")]},
             "scrapbook": {"images": [item("a"), item("b"), item("c"), item("d")], "note": "the summer we stayed"},
-            "polaroid-row": {"images": [item("a", "the kitchen"), item("b", "the dog"), item("d", "Sunday")]}}[layout]
+            "polaroid-row": {"images": [item("a", "the kitchen"), item("b", "the dog"), item("d", "Sunday")]},
+            "comic": {"images": [item("a", "Meanwhile"), dict(item("b"), balloon={"text": "Look!", "at": [0.3, 0.8]}),
+                                 dict(item("c"), sfx="Pop!"), item("d")]}}[layout]
 
 
 def build(layout, size=(1920, 1080), family="travel-journal", **extra):

@@ -2113,6 +2113,392 @@
    ],
    "validation": "K: tests/test_av_timeline.py (synthetic: conversions, merge provenance, motivated defaults, dialogue blocking, a 37 ms offset measured within 3 ms); one sound_plan stem rendered from two demo pages' events verified at 1.1 ms mean error. No production.",
    "status": "experimental"
+  },
+  {
+   "id": "type.textured-dissolve-exit",
+   "category": "graphics",
+   "title": "Textured dissolve exit",
+   "purpose": "A title or label is eaten away through a fixed noise texture in about 8 frames with a long ease tail, so it leaves like ink or paper rather than fading.",
+   "fit": {
+    "intents": [
+     "memory",
+     "time-jump",
+     "introduce"
+    ],
+    "tones": [
+     "nostalgic",
+     "calm"
+    ]
+   },
+   "needs": [],
+   "avoid": "Clean corporate or Swiss looks; text that must stay readable to its last frame; every exit of a film (it is a signature, not a default).",
+   "source_conditions": "Any kit text layer; the style or the graphic asks for it.",
+   "parameters": {
+    "exit": "dissolve (style kit.exit or lifecycle prefer)",
+    "frames": "8-14",
+    "dissolveScale": "grain px at 1080 (default about 12 % of the type size)",
+    "dissolveSoft": "edge softness 0.02-0.5"
+   },
+   "routes": {
+    "kit": "style kit.exit = dissolve; motion_lifecycle.py writes animate.dissolve",
+    "native": "none (After Effects equivalent: a Gradient Wipe driven by a noise layer, not built)",
+    "independent": "motion_render.swift animate.dissolve"
+   },
+   "implements": [
+    "script:scripts/motion_lifecycle.py",
+    "script:scripts/motion_render.swift"
+   ],
+   "formats": [
+    "horizontal",
+    "vertical"
+   ],
+   "resources": "light",
+   "limits": "The noise field is fixed per layer (seeded), so remnants are the texture's own islands; no paper-fibre texture is scanned.",
+   "licensing": "original implementation; no third-party assets",
+   "references": [
+    "references/motion-kit.md",
+    "references/research/creative-lab-2026-12-pass2.md"
+   ],
+   "validation": "K: tests/test_creative_wave2b.py (keys, audit, and on macOS a render whose coverage falls frame by frame to zero with islands, not a uniform fade). Not native; not yet used in a production.",
+   "status": "working"
+  },
+  {
+   "id": "map.delayed-bearing-orbit",
+   "category": "cartography",
+   "title": "Delayed-bearing orbit on arrival",
+   "purpose": "The map's bearing turns 8-35 degrees as the arrival push completes, starting a quarter to two fifths of the move late, so a place is brought out rather than spun; labels stay upright.",
+   "fit": {
+    "intents": [
+     "place-change",
+     "introduce"
+    ],
+    "tones": [
+     "calm",
+     "neutral",
+     "nostalgic",
+     "tense"
+    ]
+   },
+   "needs": [
+    "place"
+   ],
+   "avoid": "Long routes (route_map refuses it: it disorients); a map window; more than one or two orbits per film.",
+   "source_conditions": "A globe_zoom or region_highlight with verified places or Natural Earth names.",
+   "parameters": {
+    "orbit": "true or {deg: 8-35 either way, delay: 0.25-0.4}"
+   },
+   "routes": {
+    "kit": "content orbit on globe_zoom or region_highlight",
+    "native": "none (After Effects: a parented camera null with a delayed rotation key, not built)",
+    "independent": "motion_kit camera rot + billboard labels in motion_render.swift"
+   },
+   "implements": [
+    "motion.globe_zoom",
+    "motion.region_highlight",
+    "script:scripts/motion_kit.py"
+   ],
+   "formats": [
+    "horizontal",
+    "vertical"
+   ],
+   "resources": "light",
+   "limits": "A flat camera roll, not a pitched 3D orbit; rasters are drawn past the frame so corners stay filled.",
+   "licensing": "Natural Earth: public domain; original implementation",
+   "references": [
+    "references/research/creative-lab-2026-12-pass2.md"
+   ],
+   "validation": "K: tests/test_creative_wave2b.py (rot keys start after the push and end with it, refusals, and on macOS upright billboard type and filled corners under the roll). Not native; not yet used in a production.",
+   "status": "working"
+  },
+  {
+   "id": "map.border-double-stroke",
+   "category": "cartography",
+   "title": "Archival double-stroke border",
+   "purpose": "A highlighted country keeps its heavy border plus a thin feathered companion line a few pixels inside it, after old printed atlases: one line at distance, a glow close up.",
+   "fit": {
+    "intents": [
+     "place-change",
+     "memory"
+    ],
+    "tones": [
+     "nostalgic",
+     "calm"
+    ]
+   },
+   "needs": [
+    "place"
+   ],
+   "avoid": "Small countries (the renderer gives them a single line); flat infographic maps; the counter-party (kept quieter).",
+   "source_conditions": "A region_highlight or route_map highlight with Natural Earth country names.",
+   "parameters": {
+    "map.options.border_double": "true"
+   },
+   "routes": {
+    "kit": "treatment option border_double (style map.options or content treatment_options)",
+    "native": "none (After Effects: Stroke plus Gaussian blur on an offset path, not built)",
+    "independent": "motion_render.swift geo highlightDouble"
+   },
+   "implements": [
+    "motion.region_highlight",
+    "script:scripts/map_treatments.py",
+    "script:scripts/motion_render.swift"
+   ],
+   "formats": [
+    "horizontal",
+    "vertical"
+   ],
+   "resources": "light",
+   "limits": "Natural Earth borders at 110m/50m; the companion is clipped inside each highlighted polygon.",
+   "licensing": "Natural Earth: public domain; original implementation",
+   "references": [
+    "references/research/creative-lab-2026-12-pass2.md"
+   ],
+   "validation": "K: tests/test_creative_wave2b.py (option and spec, and on macOS a render whose only changes lie along the inside of the border). Not native; not yet used in a production.",
+   "status": "working"
+  },
+  {
+   "id": "sound.gesture-envelope",
+   "category": "sound",
+   "title": "Whoosh and impact as separate envelope cues",
+   "purpose": "A moving object, title or transition gets a whoosh sized by the gesture whose loudest point sits on the visual speed peak (prepare, cross, release markers), and a separate impact only where the motion visibly stops; tails are shortened to clear the next sound.",
+   "fit": {
+    "intents": [
+     "rhythm",
+     "introduce",
+     "place-change"
+    ],
+    "tones": [
+     "energetic",
+     "comedic",
+     "neutral",
+     "tense"
+    ]
+   },
+   "needs": [
+    "graphics|video"
+   ],
+   "avoid": "Quiet or reflective films; camera creeps; a whoosh on every move.",
+   "source_conditions": "Gesture times from the kit's cue sheet or the timeline: start, stop, speed peak, share of the frame crossed.",
+   "parameters": {
+    "gestures": "[{id, t0, t1, peak_t?, travel, stops?, kind?}]",
+    "next_sound_t": "optional"
+   },
+   "routes": {
+    "kit": "none",
+    "native": "the rendered stem goes in as one designed audio item (native_build)",
+    "independent": "sound_plan.py gesture, then check and render"
+   },
+   "implements": [
+    "script:scripts/sound_plan.py",
+    "script:scripts/sfx_synth.py"
+   ],
+   "formats": [
+    "horizontal",
+    "vertical"
+   ],
+   "resources": "light",
+   "limits": "Generated sounds only; envelope sizes come from published guidance, not measurements of a library; no listening judgement is claimed.",
+   "licensing": "original, generated by SPLICE87",
+   "references": [
+    "references/sfx-vocabulary.md",
+    "references/research/creative-lab-2026-12-pass2.md"
+   ],
+   "validation": "K: tests/test_creative_wave2b.py (cross on the speed peak, separate impact, tail clearance, check refusals, synth and rendered stem peaking on the cross marker). No listening review; not yet used in a production.",
+   "status": "experimental"
+  },
+  {
+   "id": "sound.visual-lead",
+   "category": "sound",
+   "title": "Picture 2-3 frames ahead of its sound",
+   "purpose": "In a sound-first passage, visual hits are keyed two to three frames before their sounds so they read as in sync at full speed; a check reports hits that land late or early.",
+   "fit": {
+    "intents": [
+     "rhythm",
+     "comedy"
+    ],
+    "tones": [
+     "energetic",
+     "comedic",
+     "neutral"
+    ]
+   },
+   "needs": [
+    "music|graphics"
+   ],
+   "avoid": "Dialogue lip sync (that is exact, not led); slow reflective passages where nothing hits.",
+   "source_conditions": "A shared timeline (av_timeline.py merge) with sfx, accented beats or music cues and the kit's visual hits.",
+   "parameters": {
+    "frames": "2-3"
+   },
+   "routes": {
+    "kit": "key the kit's land times on the frames av_timeline.py lead returns",
+    "native": "none",
+    "independent": "av_timeline.py lead and lead-check"
+   },
+   "implements": [
+    "script:scripts/av_timeline.py"
+   ],
+   "formats": [
+    "horizontal",
+    "vertical"
+   ],
+   "resources": "light",
+   "limits": "The kit does not re-time itself: the keys are applied by the editor or a component's timing inputs.",
+   "licensing": "original implementation",
+   "references": [
+    "references/creative-lab/timeline.md",
+    "references/research/creative-lab-2026-12-pass2.md"
+   ],
+   "validation": "K: tests/test_creative_wave2b.py (keys never lead by less than asked, verdicts in-sync, late and unpaired, CLI). Not yet used in a production.",
+   "status": "working"
+  },
+  {
+   "id": "style.signature-looks",
+   "category": "graphics",
+   "title": "Signature looks for print, screen and table styles",
+   "purpose": "Render the surface a style names but the kit cannot draw: riso halftone plates, a pixel framebuffer, a CRT or glyph screen, a backlit light table with a loupe, a pop-up page.",
+   "fit": {
+    "intents": [
+     "memory",
+     "introduce",
+     "contrast",
+     "rhythm"
+    ],
+    "tones": [
+     "nostalgic",
+     "comedic",
+     "calm",
+     "energetic"
+    ]
+   },
+   "needs": [],
+   "avoid": "Archive evidence and documents that must read as authentic; faces in riso colour; long stretches of CRT or pixel treatment.",
+   "source_conditions": "A rendered kit still or clip, or a photograph for the light table and pop-up.",
+   "parameters": {
+    "look": "riso | pixel | crt | glyph | ascii-crt | light-table | popup",
+    "set": "per-look parameters (style_looks.py list)"
+   },
+   "routes": {
+    "kit": "creative_styles.py frames applies the style's look to its style frames",
+    "native": "none (Photoshop and After Effects equivalents are not built)",
+    "independent": "style_looks.py apply"
+   },
+   "implements": [
+    "script:scripts/style_looks.py",
+    "script:scripts/creative_styles.py"
+   ],
+   "formats": [
+    "horizontal",
+    "vertical"
+   ],
+   "resources": "light to moderate (ffmpeg geq per pixel)",
+   "limits": "Independent ffmpeg passes, not GPU shaders; the pop-up has no real folds or cardboard edges; the glyph face is a built-in 5x7 bitmap.",
+   "licensing": "original implementation; no third-party assets",
+   "references": [
+    "references/creative-lab/README.md"
+   ],
+   "validation": "K: tests/test_style_looks.py measures each look on generated stills and clips (halftone dots and misregistration, palette membership and flat cells, scanline period, curvature, afterglow, glyph density, loupe magnification, card foreshortening). The styles stay experimental until the director accepts the rendered looks.",
+   "status": "experimental"
+  },
+  {
+   "id": "photo.comic-page",
+   "category": "photography",
+   "title": "Comic page: panels, captions, balloons and sound words",
+   "purpose": "Two to six pictures as a comic page: panels in tiers read left to right then down, one per beat, with narration captions, speech balloons whose tails point at the speaker, and a sound word; a playful way to tell a small story from stills or clips.",
+   "fit": {
+    "intents": [
+     "comic",
+     "rhythm",
+     "introduce",
+     "memory"
+    ],
+    "tones": [
+     "comedic",
+     "energetic",
+     "nostalgic"
+    ]
+   },
+   "needs": [
+    "photos>=2"
+   ],
+   "avoid": "Grief, tense or documentary-evidence passages; balloons that put invented words in a real person's mouth (only what was said, or clearly playful narration the director approves).",
+   "source_conditions": "Two to six pictures (or clips) of one small sequence; a balloon's `at` marks the speaker's mouth in panel fractions; words come from the footage, the transcript or the director.",
+   "parameters": {
+    "layout": "comic",
+    "images": "2-6, each with caption?, balloon? {text, at: [x, y]}, sfx?",
+    "gutter": "12-48 units (26)",
+    "backdrop": "optional, e.g. halftone or sunburst"
+   },
+   "routes": {
+    "kit": "motion_kit.py render photo_stack layout comic (spec JSON + ProRes 4444)",
+    "native": "none (a Photoshop or After Effects page is not built)",
+    "independent": "motion_kit"
+   },
+   "implements": [
+    "motion.photo_stack",
+    "script:scripts/motion_kit.py"
+   ],
+   "formats": [
+    "horizontal",
+    "vertical"
+   ],
+   "resources": "light",
+   "limits": "Rectangular panels only (no slanted gutters or panel breakouts); balloons are ellipses with a straight tail; lettering uses the style's label face, not a hand-lettered comic font.",
+   "licensing": "original implementation; no third-party assets",
+   "references": [
+    "references/motion-kit.md#photo-compositions-and-photo-lifecycle"
+   ],
+   "validation": "K: tests/test_comic_backdrops.py (panels tile the title-safe frame a gutter apart in reading order, lettering inside its panel, balloon off its speaker with the tail toward them, refusals, lifecycle audit, and on macOS a render with ground in the gutters, ink rules and a paper balloon). Not native; no production; aesthetic acceptance is the director's.",
+   "status": "working"
+  },
+  {
+   "id": "graphics.procedural-backdrop",
+   "category": "graphics",
+   "title": "Procedural backdrop under a graphic",
+   "purpose": "A seeded moving ground (gradient, blobs, halftone, sunburst, grid, stripes) from the style's palette under a title, chapter, counter or photo page, so cards are not flat without stock footage; same seed, same frames.",
+   "fit": {
+    "intents": [
+     "introduce",
+     "rhythm",
+     "comic",
+     "contrast"
+    ],
+    "tones": [
+     "energetic",
+     "comedic",
+     "neutral",
+     "calm",
+     "nostalgic"
+    ]
+   },
+   "needs": [],
+   "avoid": "Maps and documents (refused: they draw their own ground); behind dense reading; several different backdrops in one film.",
+   "source_conditions": "An opaque graphic; the style's palette supplies ground, tint and ink.",
+   "parameters": {
+    "backdrop": "kind or {kind, seed?, amount? 0-1 (0.35), speed? 0-3}",
+    "kind": "gradient | blobs | halftone | sunburst | grid | stripes"
+   },
+   "routes": {
+    "kit": "content backdrop on an opaque component (frames in backdrop/, backdrop.json to regenerate)",
+    "native": "backdrops.py render --kind K --seed S OUT.mov places as a plate (native_build)",
+    "independent": "backdrops.py render"
+   },
+   "implements": [
+    "script:scripts/backdrops.py",
+    "script:scripts/motion_kit.py"
+   ],
+   "formats": [
+    "horizontal",
+    "vertical"
+   ],
+   "resources": "light (ffmpeg geq; halftone and grid at full resolution are the slowest)",
+   "limits": "Fields are computed by ffmpeg, not shaders; the strength is capped for readability, so a low-contrast palette may get a faint pattern (recorded as capped).",
+   "licensing": "original implementation; no third-party assets",
+   "references": [
+    "references/motion-kit.md"
+   ],
+   "validation": "K: tests/test_comic_backdrops.py (frame-identical for one seed, different for another, motion, ink contrast measured on rendered pixels, ray count and grid pitch, kit placement and refusals, and on macOS a render where the ground moves behind still type). Not used in a production; aesthetic acceptance is the director's.",
+   "status": "working"
   }
  ]
 }

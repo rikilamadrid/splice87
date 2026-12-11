@@ -28,6 +28,9 @@ jobs:
           python3 splice87/tests/test_photo_compositions.py
           python3 splice87/tests/test_subject_mask.py
           python3 splice87/tests/test_creative_studies.py
+          python3 splice87/tests/test_creative_wave2b.py
+          python3 splice87/tests/test_style_looks.py
+          python3 splice87/tests/test_comic_backdrops.py
   skill:
     runs-on: ubuntu-latest
     steps:
@@ -118,6 +121,9 @@ jobs:
           python3 splice87/tests/test_web_render.py
           python3 splice87/tests/test_footage_compositions.py
           python3 splice87/tests/test_creative_studies.py
+          python3 splice87/tests/test_creative_wave2b.py
+          python3 splice87/tests/test_style_looks.py
+          python3 splice87/tests/test_comic_backdrops.py
       - name: "Creative studies: licence-checked Commons fetch, dialogue ducking automation, study composer (synthetic media)"
         run: |
           python3 splice87/tests/test_commons_fetch.py
