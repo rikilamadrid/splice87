@@ -398,6 +398,24 @@ def layer_path(spec_root, file, project=None):
     raise BuildError(f"layer file missing: {file} (looked next to the spec and under the project root)")
 
 
+def snap_source(item, fps, key_in="sourceIn", key_out="sourceOut"):
+    """Put a plan's source in-point on the sequence frame grid, moving an explicit out-point by the same amount so the
+    span is unchanged. Premiere lands an off-grid in-point a frame early (variable-frame-rate phone copies did, native
+    build 2026-12-11), and the readback then fails. A canonical source (source_sha256) keeps its own source grid."""
+    if item.get("source_sha256") or item.get(key_in) is None:
+        return item
+    start = float(item[key_in])
+    if not math.isfinite(start):
+        return item                                   # source_range refuses it with the item's name
+    shift = snap(start, fps) - start
+    if not shift:
+        return item
+    item = dict(item, **{key_in: start + shift})
+    if item.get(key_out) is not None:
+        item[key_out] = float(item[key_out]) + shift
+    return item
+
+
 def load_plan(plan_path, pkgs, fps=None, project=None, gfx_bin="03 Graphics", *, plan_data=None):
     plan = json.loads(Path(plan_path).read_text() if plan_data is None else plan_data)
     fps = frame_rate(fps if fps is not None else (plan.get("fps") or 30))
@@ -408,7 +426,7 @@ def load_plan(plan_path, pkgs, fps=None, project=None, gfx_bin="03 Graphics", *,
     for v in plan.get("video", []):
         if v["kind"] == "mov":
             continue                                  # graphics layers come from package specs
-        v = dict(v, t0=snap(v["t0"], fps), t1=snap(v["t1"], fps))
+        v = snap_source(dict(v, t0=snap(v["t0"], fps), t1=snap(v["t1"], fps)), fps)
         if "anchor" in v and "crop_anchor" not in v:
             v["crop_anchor"] = v["anchor"]
         if v.get("id") is not None and v["id"] in subst:
@@ -426,12 +444,13 @@ def load_plan(plan_path, pkgs, fps=None, project=None, gfx_bin="03 Graphics", *,
         spec = json.loads(Path(sp).read_text())
         root = Path(sp).resolve().parent
         for g in spec.get("graphics_layers", []):
-            vids.append(dict(kind="mov", src=Path(g["file"]).name, path=layer_path(root, g["file"], project),
+            vids.append(snap_source(dict(kind="mov", src=Path(g["file"]).name, path=layer_path(root, g["file"], project),
                              id=g.get("id") or f"gfx:{g['file']}@{snap(g['seq_in'], fps)}", role=g.get("role"),
                              t0=snap(g["seq_in"], fps), t1=snap(g["seq_out"], fps), sourceIn=g.get("src_in", 0),
                              sourceOut=g.get("src_out"), z=g.get("z_order", 0),
-                             under_picture=g.get("under_picture", False), keyframes=g.get("native_keyframes", [])))
-    auds = [dict(a, t0=snap(a["t0"], fps), t1=snap(a["t1"], fps)) for a in plan.get("audio", [])]
+                             under_picture=g.get("under_picture", False), keyframes=g.get("native_keyframes", [])),
+                                    fps))
+    auds = [snap_source(dict(a, t0=snap(a["t0"], fps), t1=snap(a["t1"], fps)), fps) for a in plan.get("audio", [])]
     for it in vids + auds:
         if it["t1"] <= it["t0"]:
             raise BuildError(f"{it.get('src')}: t1 {it['t1']} is not after t0 {it['t0']}")

@@ -50,6 +50,37 @@ class Layout(unittest.TestCase):
         self.assertEqual(out[2], 1)          # starts when the first ends: shares its lane
         self.assertEqual(out[3], 3)
 
+    def test_source_in_points_are_snapped_to_the_sequence_grid_keeping_their_span(self):
+        # native build 2026-12-11: an off-grid sourceIn (variable-frame-rate phone copy) landed a frame early
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "layer.mov").write_bytes(b"mov")
+            spec = root / "package.json"
+            spec.write_text(json.dumps({"graphics_layers": [
+                {"file": "layer.mov", "seq_in": 0, "seq_out": 1, "src_in": 0.512, "src_out": 1.512}]}))
+            plan = {"size": [1920, 1080], "fps": 30, "video": [
+                {"kind": "clip", "src": "phone.mov", "t0": 0, "t1": 2, "sourceIn": 12.345, "sourceOut": 14.345},
+                {"kind": "clip", "src": "open.mov", "t0": 2, "t1": 3, "sourceIn": 7.012},
+                {"kind": "clip", "src": "canon.mov", "t0": 3, "t1": 4, "sourceIn": 2 * 1001 / 30000,
+                 "sourceOut": 2 * 1001 / 30000 + 1, "source_sha256": "0" * 64},
+            ], "audio": [{"src": "voice.wav", "t0": 0, "t1": 2, "sourceIn": 3.21, "sourceOut": 5.21}]}
+            _, fps, vids, auds = nb.load_plan(None, [str(spec)], plan_data=json.dumps(plan))
+        phone, open_end, canon, layer = vids
+        on_grid = lambda t: abs(t * fps - round(t * fps)) < 1e-9
+        self.assertAlmostEqual(phone["sourceIn"], 370 / 30)                  # 12.345 s is frame 370.35
+        self.assertAlmostEqual(phone["sourceOut"] - phone["sourceIn"], 2)
+        self.assertAlmostEqual(open_end["sourceIn"], 210 / 30)
+        self.assertIsNone(open_end.get("sourceOut"))
+        self.assertEqual(canon["sourceIn"], 2 * 1001 / 30000)                # a canonical source keeps its own grid
+        self.assertAlmostEqual(layer["sourceIn"], 15 / 30)
+        self.assertAlmostEqual(layer["sourceOut"] - layer["sourceIn"], 1)
+        self.assertAlmostEqual(auds[0]["sourceIn"], 96 / 30)
+        self.assertAlmostEqual(auds[0]["sourceOut"] - auds[0]["sourceIn"], 2)
+        for item, kind in ((phone, "video"), (open_end, "video"), (layer, "video"), (auds[0], "audio")):
+            start, end = nb.source_range(item, kind, fps)
+            self.assertTrue(on_grid(start), (item["src"], start))
+            self.assertAlmostEqual(end - start, (item["t1"] - item["t0"]))
+
     def test_touching_clips_share_a_lane_but_any_frame_overlap_needs_two(self):
         for overlap_frames in (0, 1, 2, 3):
             with self.subTest(overlap_frames=overlap_frames):
