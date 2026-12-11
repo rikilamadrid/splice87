@@ -1058,6 +1058,20 @@ class FinalProducts(Base):
             rep = L.verify_final_products(self.prod, doc, self.pol)
         self.assertEqual(rep["files"]["01 - Footage/a.mov"]["kind"], "archived")
 
+    def test_a_nested_collection_keeps_its_folders_and_the_result_reports_verified(self):
+        dest = self.tmp / "Library"
+        dest.mkdir()
+        r = C.archive_products(self.prod, to=dest, collection="01 - Film Library/Travel", pol=self.pol, apply=True)
+        self.assertTrue((dest / "01 - Film Library" / "Travel" / "Trip" / ".provenance" / "manifest.json").is_file())
+        self.assertFalse((dest / "01 - Film Library Travel").exists())         # not flattened into one name
+        self.assertTrue(r["verified"])                                          # the manifest says verified
+        self.assertEqual(C.safe_collection("../a//b:c/."), "a/b c")
+
+    def test_appledouble_files_are_not_premiere_projects(self):
+        projects, main, _, _ = C.project_classes(["Film.prproj", "._Film.prproj", "sub/._Old.prproj"])
+        self.assertEqual(projects, ["Film.prproj"])
+        self.assertEqual(main, ["Film.prproj"])
+
     def test_local_final_products_archive_layout(self):
         dest = self.tmp / "Films"
         dest.mkdir()

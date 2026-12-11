@@ -314,7 +314,8 @@ def project_classes(files):
     """(all projects, main projects, auto-saves and backups, retention copies) among the production-relative paths FILES:
     the one classification Context uses, shared with native_retention so that "which .prproj is a main project" has one
     answer. Auto-saves and backups are cleanup's own (is_autosave); native retention's copies are neither."""
-    projects = sorted(r for r in files if r.lower().endswith(".prproj"))
+    projects = sorted(r for r in files if r.lower().endswith(".prproj")
+                      and not Path(r).name.startswith("._"))      # AppleDouble metadata on exFAT, not a project
     copies = {r for r in projects if in_retention(r)}
     return (projects, [r for r in projects if not is_autosave(r) and r not in copies],
             [r for r in projects if is_autosave(r) and r not in copies], copies)
@@ -710,6 +711,13 @@ def product_items(doc, rels, extras=()):
 def safe_name(name):
     name = re.sub(r"[/\\:\x00-\x1f]+", " ", str(name)).strip().lstrip(".").strip()
     return name or "Film"
+
+
+def safe_collection(collection):
+    """A collection may be nested ("01 - Film Library/Travel"): each segment is made safe on its own, so the slash
+    keeps its meaning instead of being flattened into one folder name; empty, "." and ".." segments are dropped."""
+    parts = [safe_name(s) for s in re.split(r"[/\\]+", str(collection)) if s.strip() not in ("", ".", "..")]
+    return "/".join(parts) or "Films"
 
 
 def products_layout(items, digest, size):
@@ -2579,7 +2587,7 @@ def archive_products(project, to=None, vault=False, collection=None, film=None, 
              "mode": 0o644, "mtime_ns": files[e["sources"][0]]["mtime_ns"]} for e in entries]
     if vault:
         cfg = Path(vault_config) if vault_config else S.home_dir() / "vault.json"
-        relative = f"{safe_name(collection or 'Films')}/{film_name}"
+        relative = f"{safe_collection(collection or 'Films')}/{film_name}"
         destination, location = relative, "vault"
     else:
         base = Path(to).expanduser()
@@ -2595,7 +2603,7 @@ def archive_products(project, to=None, vault=False, collection=None, film=None, 
             vr = V.Vault(cfg, inspector=inspector).registered_root()
             if vr and (base == vr or base.is_relative_to(vr)):
                 raise Refused("--to is inside the Film Vault: use --vault so the vault's identity checks apply")
-        folder = base / safe_name(collection) / film_name if collection else base / film_name
+        folder = base / safe_collection(collection) / film_name if collection else base / film_name
         destination, location = str(folder), "local"
     report = {"production": root.name, "location": location, "destination": destination,
               "layout": [{"path": e["path"], "kind": e["kind"], "roles": e["roles"], "sources": e["sources"],
@@ -2616,7 +2624,7 @@ def archive_products(project, to=None, vault=False, collection=None, film=None, 
              "file_count": len(entries), "total_bytes": doc["total_bytes"], "verified_at": now()}
     rec["archives"] = [a for a in rec["archives"] if a.get("destination") != destination] + [entry]
     L.write_atomic(root / PRODUCTS_RECORD, rec)
-    return {"status": "archived", **report, "manifest_sha256": manifest_sha, "verified": r.get("status") == "archived",
+    return {"status": "archived", **report, "manifest_sha256": manifest_sha, "verified": r.get("status") in ("archived", "verified"),
             "originals_retained": True}
 
 
@@ -2672,7 +2680,7 @@ def migration_proposal(envelope=None, archive=None, vault_config=None, inspector
             "production history and working files"
         left[key][0] += 1
         left[key][1] += e["size"]
-    out.update({"proposed_destination": f"{safe_name(collection or 'Films')}/{film_name}",
+    out.update({"proposed_destination": f"{safe_collection(collection or 'Films')}/{film_name}",
                 "layout": [{"path": e["path"], "kind": e["kind"], "roles": e["roles"], "from": [f"data/{x}" for x in e["sources"]],
                             "size": e["size"]} for e in layout],
                 "duplicates_collapsed": collapsed,
