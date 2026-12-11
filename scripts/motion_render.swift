@@ -293,10 +293,21 @@ func makeContext(_ w: Int, _ h: Int) -> CGContext {
     return ctx
 }
 func assetURL(_ name: String) -> URL { name.hasPrefix("/") ? URL(fileURLWithPath: name) : specDir.appendingPathComponent(name) }
+// Decoded upright at full size: a phone JPEG stored sideways carries an EXIF orientation that
+// CGImageSourceCreateImageAtIndex ignores (native build 2026-12-11). Same pattern as subject_mask.swift.
+func decodeOriented(_ url: URL) -> CGImage? {
+    guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+    let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] ?? [:]
+    let pw = (props[kCGImagePropertyPixelWidth] as? Int) ?? 0, ph = (props[kCGImagePropertyPixelHeight] as? Int) ?? 0
+    guard pw > 0, ph > 0 else { return CGImageSourceCreateImageAtIndex(src, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary) }
+    let opts: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
+                                 kCGImageSourceThumbnailMaxPixelSize: max(pw, ph), kCGImageSourceShouldCacheImmediately: true]
+    return CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary)
+}
 func loadImage(_ name: String) -> CGImage {
     if let i = images[name] { return i }
     let url = assetURL(name)
-    guard let src = CGImageSourceCreateWithURL(url as CFURL, nil), let img = CGImageSourceCreateImageAtIndex(src, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary) else { fail("cannot read image: \(url.path)") }
+    guard let img = decodeOriented(url) else { fail("cannot read image: \(url.path)") }
     images[name] = img
     return img
 }
@@ -750,7 +761,7 @@ func footageImage(_ l: Layer) -> CGImage? {
     let idx = min(max(baseFrame - (l.frameStart ?? 0), 0), n - 1) + 1
     if let (k, img) = footageFrame[pat], k == idx { return img }
     let url = assetURL(String(format: pat, idx))
-    guard let src = CGImageSourceCreateWithURL(url as CFURL, nil), let img = CGImageSourceCreateImageAtIndex(src, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary) else { fail("cannot read footage frame: \(url.path)") }
+    guard let img = decodeOriented(url) else { fail("cannot read footage frame: \(url.path)") }
     footageFrame[pat] = (idx, img)
     return img
 }
