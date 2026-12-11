@@ -35,7 +35,7 @@ class Base(unittest.TestCase):
         p.write_bytes(data)
         return C.sha256_file(p)
 
-    def make(self, cid, brief_text, deps=("assets/sorter@v1.svg",), ops=("render", "review", "revise", "deliver", "publish"),
+    def make(self, cid, brief_text, deps=("assets/sorter-v1.svg",), ops=("render", "review", "revise", "deliver", "publish"),
              reviewers=("Reviewer B",), takeover=False, budget=10_000):
         brief = f"briefs/{cid}.md"
         manifest = {"schema": C.MANIFEST_SCHEMA, "commission_id": cid,
@@ -66,8 +66,8 @@ class Lifecycle(Base):
         self.make("seed-sorters", "Two fictional seed sorters close up a counter.", reviewers=("Reviewer B", "Worker A"))
         job = C.claim(self.root, "seed-sorters", "Worker A")
         self.assertEqual(C.claim(self.root, "seed-sorters", "Worker A")["job_id"], job["job_id"])   # a replayed claim
-        C.commit(self.root, "seed-sorters", 1, "Worker A", "plate", self.render("r1.png"), ["assets/sorter@v1.svg"])
-        C.commit(self.root, "seed-sorters", 1, "Worker A", "plate", self.render("r1.png"), ["assets/sorter@v1.svg"])
+        C.commit(self.root, "seed-sorters", 1, "Worker A", "plate", self.render("r1.png"), ["assets/sorter-v1.svg"])
+        C.commit(self.root, "seed-sorters", 1, "Worker A", "plate", self.render("r1.png"), ["assets/sorter-v1.svg"])
         self.assertEqual([e["version"] for e in C.publish(self.root, "seed-sorters")], [1])
         self.assertEqual(C.publish(self.root, "seed-sorters"), [], "a replayed publication wrote a second entry")
         with self.assertRaisesRegex(C.Refused, "did the work"):
@@ -83,7 +83,7 @@ class Lifecycle(Base):
         with self.assertRaisesRegex(C.Refused, "different plate"):
             C.commit(self.root, "seed-sorters", 1, "Worker A", "plate", self.render("other.png", b"changed"))
         C.commit(self.root, "seed-sorters", 2, "Worker A", "plate", self.render("r2.png", b"\x89PNG revised"),
-                 ["assets/sorter@v1.svg"])
+                 ["assets/sorter-v1.svg"])
         C.review(self.root, "seed-sorters", 2, "Reviewer B", "approve", "the shield now reads in time")
         out = C.deliver(self.root, "seed-sorters", 2, "deliveries/seed")
         self.assertEqual(C.deliver(self.root, "seed-sorters", 2, "deliveries/seed"), out)            # replay
@@ -107,7 +107,7 @@ class Lifecycle(Base):
         mark = self.tmp / "committed"
         code = (f"import sys, time; sys.path.insert(0, {str(SCRIPTS)!r}); import commission as C; "
                 f"C.commit({str(self.root)!r}, 'bell-return', 1, 'Worker A', 'plate', {str(self.render('b1.png'))!r}, "
-                f"['assets/sorter@v1.svg']); open({str(mark)!r}, 'w').write('x'); time.sleep(60); "
+                f"['assets/sorter-v1.svg']); open({str(mark)!r}, 'w').write('x'); time.sleep(60); "
                 f"C.publish({str(self.root)!r}, 'bell-return')")
         worker = subprocess.Popen([sys.executable, "-c", code], start_new_session=True)
         for _ in range(200):
@@ -123,7 +123,7 @@ class Lifecycle(Base):
         self.assertEqual([(e["revision"], e["state"]) for e in json.loads(recovered.stdout)["published"]], [(1, "committed")])
         self.assertEqual(json.loads(self.cli("publish", "--root", self.root, "--id", "bell-return").stdout)["published"], [])
         replay = self.cli("commit", "--root", self.root, "--id", "bell-return", "--revision", 1, "--worker", "Worker A",
-                          "--type", "plate", "--artifact", self.render("b1.png"), "--input", "assets/sorter@v1.svg")
+                          "--type", "plate", "--artifact", self.render("b1.png"), "--input", "assets/sorter-v1.svg")
         self.assertEqual(replay.returncode, 0, replay.stderr)
         self.assertEqual(len(C.status(self.root, "bell-return")["jobs"]), 1, "a replay produced a second job")
         C.review(self.root, "bell-return", 1, "Reviewer B", "approve", "the bell pays off the opening")
@@ -138,7 +138,7 @@ class Refusals(Base):
         C.claim(self.root, "seed-sorters", "Worker A")
 
     def approved(self):
-        C.commit(self.root, "seed-sorters", 1, "Worker A", "plate", self.render("r1.png"), ["assets/sorter@v1.svg"])
+        C.commit(self.root, "seed-sorters", 1, "Worker A", "plate", self.render("r1.png"), ["assets/sorter-v1.svg"])
         C.review(self.root, "seed-sorters", 1, "Reviewer B", "approve", "the staging reads clearly")
 
     def test_undeclared_inputs_and_types_beyond_scope_are_refused(self):
@@ -219,24 +219,24 @@ class EpisodicReuse(Base):
     def test_an_asset_upgrade_keeps_old_revisions_reopenable(self):
         self.make("episode-1", "First fictional short.")
         C.claim(self.root, "episode-1", "Worker A")
-        C.commit(self.root, "episode-1", 1, "Worker A", "plate", self.render("e1.png"), ["assets/sorter@v1.svg"])
-        self.make("episode-2", "Second fictional short with the same sorter.", deps=("assets/sorter@v1.svg",
-                                                                                     "assets/sorter@v2.svg"))
+        C.commit(self.root, "episode-1", 1, "Worker A", "plate", self.render("e1.png"), ["assets/sorter-v1.svg"])
+        self.make("episode-2", "Second fictional short with the same sorter.", deps=("assets/sorter-v1.svg",
+                                                                                     "assets/sorter-v2.svg"))
         C.claim(self.root, "episode-2", "Worker A")
         C.commit(self.root, "episode-2", 1, "Worker A", "plate", self.render("e2.png", b"\x89PNG episode two"),
-                 ["assets/sorter@v2.svg"])
+                 ["assets/sorter-v2.svg"])
         self.assertEqual(C.status(self.root, "episode-1")["reopen_problems"], [])
         refs = C.references(self.root)
-        self.assertTrue({"assets/sorter@v1.svg", "assets/sorter@v2.svg", "briefs/episode-1.md"} <= refs, refs)
-        (self.root / "assets" / "sorter@v1.svg").write_bytes(b"<svg>overwritten in place</svg>")
-        self.assertIn("revision 1: input assets/sorter@v1.svg is missing or changed",
+        self.assertTrue({"assets/sorter-v1.svg", "assets/sorter-v2.svg", "briefs/episode-1.md"} <= refs, refs)
+        (self.root / "assets" / "sorter-v1.svg").write_bytes(b"<svg>overwritten in place</svg>")
+        self.assertIn("revision 1: input assets/sorter-v1.svg is missing or changed",
                       C.status(self.root, "episode-1")["reopen_problems"])
 
     def test_cleanup_protects_commission_references(self):
         import cleanup
         self.make("episode-1", "First fictional short.")
         keys = cleanup.commission_reference_keys(self.root)
-        self.assertTrue(cleanup.keys_of(self.root / "assets" / "sorter@v1.svg") & keys)
+        self.assertTrue(cleanup.keys_of(self.root / "assets" / "sorter-v1.svg") & keys)
         (C.Commission(self.root, "episode-1").dir / "jobs.json").write_text("{broken")
         with self.assertRaises(C.Refused):
             cleanup.commission_reference_keys(self.root)
