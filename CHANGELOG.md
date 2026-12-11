@@ -34,6 +34,17 @@ All notable changes to SPLICE87 (formerly Film Editor), by Lamadrid Labs. The fo
 ### Fixed
 
 - `cache_watch.py report` says where Premiere's caches really are (#53, native acceptance step 12). On this workstation the internal `Media Cache`, `Media Cache Files` and `Peak Files` folders are symlinks to an external scratch drive. The report listed them under the internal path. Each cache is now measured once at its resolved location, shown as `resolved`. The caches under the storage policy's `paths.media_cache` are measured too, as is Premiere's internal `Common/Metadata Cache`.
+### Fixed
+
+- Kdenlive projects from the independent route no longer crash Kdenlive 26.08.3 (Refs #115). The audio tracks' mixer `volume` and `panner` filters are now written the way Kdenlive writes a neutral track: 0 dB, centred and disabled. An enabled track `panner` made Kdenlive 26.08.3 (MLT 7.43.0) crash with SIGSEGV in `mlt_frame_get_audio` within about 25 s of opening the project, in 3 of 3 runs. The old `level` of 1 was also +1 dB on every audio track, because MLT reads `level` in dB, so headless renders of rebuilt projects are 1 dB quieter on those tracks.
+
+### Added
+
+- `references/backends/kdenlive-mlt.json` records the tested Kdenlive/MLT versions, the minimum supported MLT (7.43.0, from Kdenlive 26.08.3) and a GUI caveat on MLT 7.43.0: keep audio track balance centred, because an enabled track panner crashes it. GUI editing is marked partial: rebuild rather than save from the GUI. A dependency's `versions` record makes `backend_plan.py discover --versions` and `splice.py doctor --deep` warn about a too-old or known-bad version (one that breaks the generated project or its render) and show a caveat as a NOTE. `independent_build.py check --project` warns that a Kdenlive project written before 1.32 (an enabled track panner or a non-zero track level) needs a rebuild. `tests/test_kdenlive_compat.py` covers these.
+
+### Known limits
+
+- On one synthetic fixture, a generated project opened, played, saved, reopened cold and played again in Kdenlive 26.08.3 without a crash. A GUI save still changes the film: Kdenlive hides camera sound on video tracks, rewrites the dissolve and adds a frame. Moving an audio track's balance in Kdenlive 26.08.3 still crashes it.
 
 ## 1.31.0 — 2026-12-11
 

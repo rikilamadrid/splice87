@@ -393,6 +393,9 @@ def cmd_check(a):
         refused, cautions = intent_refusals(a.production, a.project, a.sources)
         report["refused"] += refused
         report["warnings"] += cautions
+        if backend == "kdenlive-mlt" and a.project:
+            from backends import kdenlive_mlt
+            report["warnings"] += kdenlive_mlt.rebuild_warnings(a.project)
         block, p_warn, p_refuse = provenance_of(production, backend, a.variant, a.project)
         report["warnings"] += p_warn
         report["provenance"] = block and block["summary"]

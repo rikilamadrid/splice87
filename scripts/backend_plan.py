@@ -137,6 +137,7 @@ def validate_manifest(m):
     for d in m.get("dependencies", []):
         if not (d.get("name") and isinstance(d.get("detect"), dict) and "required" in d and d.get("licence")):
             probs.append(f"dependency {d.get('name')}: needs name, required, detect and licence")
+        probs += _versions_problems(d)
     for sec in ("native_editing", "rendering"):
         for c in m.get(sec, []):
             probs += _status_problems(c, f"{sec} {c.get('capability')}")
@@ -250,16 +251,84 @@ def detect(spec, env, versions=False):
     return {"found": False, "path": None, "version": None}
 
 
+def version_tuple(text):
+    """The first dotted version number in `text` ("melt 7.43.0" -> (7, 43, 0)), None when there is none."""
+    for word in (text or "").replace(",", " ").split():
+        parts = word.strip("v()").split(".")
+        if len(parts) >= 2 and all(p.isdigit() for p in parts):
+            return tuple(int(p) for p in parts)
+    return None
+
+
+def version_findings(dep, version):
+    """Warnings for a detected version against the dependency's `versions` record: older than `minimum`, or listed in
+    `known_bad` (a version that breaks the generated project or its render). Nothing is said when the version is
+    unknown (doctor without --deep runs no program)."""
+    spec, found = dep.get("versions"), version_tuple(version)
+    if not spec or found is None:
+        return []
+    label = spec.get("of", dep["name"])
+    shown = ".".join(map(str, found))
+    out = []
+    minimum = version_tuple(spec.get("minimum"))
+    if minimum and found < minimum:
+        out.append(f"{dep['name']}: {label} {shown} is older than the minimum tested {spec['minimum']}")
+    for bad in spec.get("known_bad", []):
+        if any(version_tuple(v) == found for v in bad["versions"]):
+            out.append(f"{dep['name']}: {label} {shown} is a known-bad version ({bad['scope']}): {bad['problem']}. "
+                       f"{bad['advice']}")
+    return out
+
+
+def version_notes(dep, version):
+    """Notes for a detected version: `caveats` are scoped limits of a working version (for example a GUI action to
+    avoid), shown as a NOTE, never a warning."""
+    spec, found = dep.get("versions"), version_tuple(version)
+    if not spec or found is None:
+        return []
+    label = spec.get("of", dep["name"])
+    return [f"{dep['name']}: {label} {'.'.join(map(str, found))}, {c['scope']}: {c['note']}"
+            for c in spec.get("caveats", []) if any(version_tuple(v) == found for v in c["versions"])]
+
+
+def _versions_problems(d):
+    spec = d.get("versions")
+    if spec is None:
+        return []
+    where = f"dependency {d.get('name')}: versions"
+    if not isinstance(spec, dict):
+        return [f"{where} must be an object"]
+    probs = []
+    if "minimum" in spec and version_tuple(spec["minimum"]) is None:
+        probs.append(f"{where}.minimum must be a version number")
+    if not all(version_tuple(v) for v in spec.get("tested", [])):
+        probs.append(f"{where}.tested must list version numbers")
+    for bad in spec.get("known_bad", []):
+        if not (isinstance(bad, dict) and bad.get("versions") and all(version_tuple(v) for v in bad["versions"])
+                and all(bad.get(k) for k in ("scope", "problem", "advice", "evidence"))):
+            probs.append(f"{where}.known_bad entries need versions, scope, problem, advice and evidence")
+    for cav in spec.get("caveats", []):
+        if not (isinstance(cav, dict) and cav.get("versions") and all(version_tuple(v) for v in cav["versions"])
+                and all(cav.get(k) for k in ("scope", "note", "evidence"))):
+            probs.append(f"{where}.caveats entries need versions, scope, note and evidence")
+    return probs
+
+
 def discover(env=None, manifests=None, versions=False):
     """Installed state of every backend. Reads PATH, the application folders and the environment; runs no program
     unless versions=True (then only `--version` of a command line binary)."""
     env = dict(os.environ if env is None else env)
     out = {}
     for bid, m in (manifests or load_manifests()).items():
-        deps, missing = [], []
+        deps, missing, warnings, notes = [], [], [], []
         for d in m["dependencies"]:
             r = detect(d["detect"], env, versions)
-            deps.append({"name": d["name"], "required": d["required"], **r, "note": d.get("note", "")})
+            found = version_findings(d, r["version"]) if r["found"] else []
+            noted = version_notes(d, r["version"]) if r["found"] else []
+            deps.append({"name": d["name"], "required": d["required"], **r, "note": d.get("note", ""),
+                         "warnings": found, "notes": noted})
+            warnings += found
+            notes += noted
             if d["required"] and not r["found"]:
                 missing.append(d["name"])
         required = [d for d in deps if d["required"]]
@@ -268,7 +337,7 @@ def discover(env=None, manifests=None, versions=False):
         else:
             status = "available" if any(d["found"] for d in deps) else "missing"
         out[bid] = {"id": bid, "name": m["name"], "kind": m["kind"], "status": status, "missing": missing,
-                    "dependencies": deps, "overall_validation": _overall(m), "evidence_status": _overall(m)}
+                    "dependencies": deps, "warnings": warnings, "notes": notes, "overall_validation": _overall(m), "evidence_status": _overall(m)}
     return out
 
 
@@ -289,14 +358,16 @@ def strategy(disc):
         rec = ("Build the timeline in FableCut: free, editable titles, shapes, mattes and audio, render-validated on the "
                "benchmark." + eng)
     elif "kdenlive-mlt" in ready:
-        rec = ("Use Kdenlive as a render recipe: it renders a film headlessly, but opening it for hand editing "
-               "crashed in testing." + eng)
+        rec = ("Use Kdenlive as a render recipe: it renders a film headlessly; the project opens in Kdenlive, but "
+               "saving it there drops camera sound." + eng)
     elif engines:
         rec = ("No editor is installed. SPLICE87 can still make finished graphics, joins and sound clips"
                f" ({', '.join(engines)}), but not an editable timeline.")
     else:
         rec = "Nothing to build with yet: install ffmpeg first (it also verifies exports)."
-    return {"ready": ready, "missing": miss, "recommended": rec}
+    warnings = [w for b, r in disc.items() if r["status"] == "available" for w in r.get("warnings", [])]
+    notes = [n for b, r in disc.items() if r["status"] == "available" for n in r.get("notes", [])]
+    return {"ready": ready, "missing": miss, "recommended": rec, "warnings": warnings, "notes": notes}
 
 
 # ---------------------------------------------------------------- the production's own choice
@@ -724,6 +795,10 @@ def main(argv=None):
                 print(f"{b}: {r['status']}" + (f" (missing: {', '.join(r['missing'])})" if r["missing"] else ""))
                 for x in found:
                     print(f"    {x['name']}: {x['path']}" + (f"  [{x['version']}]" if x["version"] else ""))
+                    for w in x.get("warnings", []):
+                        print(f"    WARNING: {w}")
+                    for n in x.get("notes", []):
+                        print(f"    NOTE: {n}")
             print("recommended: " + strategy(disc)["recommended"])
             return 0
         if a.verb == "show":
