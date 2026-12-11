@@ -6,6 +6,12 @@ All notable changes to SPLICE87 (formerly Film Editor), by Lamadrid Labs. The fo
 - **MINOR**: new backward-compatible capabilities and integrations.
 - **MAJOR**: breaking changes, with migration instructions.
 
+## Unreleased
+
+### Fixed
+
+- Outputs can be published on a macOS exFAT drive (#53, native acceptance step 11). `storage_plan.publish_output` falls back from a hard link to `renamex_np(RENAME_EXCL)`, but on macOS exFAT both fail with ENOTSUP (errno 45). So `native_finish.py` exported and measured every round on the WORKPRINT87 production drive and then could not deliver the last round to `--out`. It now claims the destination with an exclusive create and copies into it. An existing destination is still never replaced, and any other rename error is still raised.
+
 ## 1.31.0 — 2026-12-11
 
 Release notes: [docs/releases/1.31.0.md](docs/releases/1.31.0.md).

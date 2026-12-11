@@ -142,6 +142,38 @@ class EditionRetention(unittest.TestCase):
                 self.assertEqual(src.read_bytes(), b"other")
 
 
+class PublishOnExfat(unittest.TestCase):
+    """Native acceptance 2026-12-11: on the macOS exFAT production drive both os.link and renamex_np(RENAME_EXCL)
+    fail with ENOTSUP, so native_finish could not deliver its last round to --out."""
+
+    def test_no_hardlinks_and_no_exclusive_rename_publishes_by_exclusive_copy(self):
+        nolink = OSError(errno.ENOTSUP, "Operation not supported")
+        with tempfile.TemporaryDirectory() as temp:
+            src, dst = (Path(temp) / name for name in ("complete", "export"))
+            src.write_bytes(b"finished")
+            with mock.patch.object(SP.os, "link", side_effect=nolink), \
+                    mock.patch.object(SP, "rename_exclusive", side_effect=nolink):
+                SP.publish_output(src, dst)
+                self.assertEqual(dst.read_bytes(), b"finished")
+                self.assertFalse(src.exists())
+                src.write_bytes(b"other")
+                with self.assertRaises(FileExistsError):
+                    SP.publish_output(src, dst)
+                self.assertEqual(dst.read_bytes(), b"finished")
+                self.assertEqual(src.read_bytes(), b"other")
+
+    def test_another_rename_failure_is_not_hidden(self):
+        with tempfile.TemporaryDirectory() as temp:
+            src, dst = (Path(temp) / name for name in ("complete", "export"))
+            src.write_bytes(b"finished")
+            with mock.patch.object(SP.os, "link", side_effect=OSError(errno.ENOTSUP, "no")), \
+                    mock.patch.object(SP, "rename_exclusive", side_effect=OSError(errno.EIO, "io")):
+                with self.assertRaises(OSError):
+                    SP.publish_output(src, dst)
+            self.assertTrue(src.exists())
+            self.assertFalse(dst.exists())
+
+
 def media(path, kind="video", payload=None, variant=0):
     """A small real video or JPEG when ffmpeg is available (deliverables are decoded by verify), else bytes. A
     different `variant` gives different bytes."""

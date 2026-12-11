@@ -1023,11 +1023,34 @@ def publish_output(src, out):
                     os.fsync(target.fileno())
                 publish_output(staged, out)
         elif e.errno in (errno.EXDEV, errno.ENOTSUP, errno.EPERM, errno.ENOSYS):
-            rename_exclusive(src, out)
+            try:
+                rename_exclusive(src, out)
+            except OSError as r:
+                # macOS exFAT has neither hard links nor RENAME_EXCL (both ENOTSUP): claim the name with an
+                # exclusive create and copy into it. An existing destination is never replaced.
+                if r.errno not in (errno.ENOTSUP, errno.EINVAL, errno.ENOSYS):
+                    raise
+                copy_exclusive(src, out)
+                os.unlink(src)
             return
         else:
             raise
     os.unlink(src)
+
+
+def copy_exclusive(src, out):
+    """Copy SRC to a new OUT created with O_EXCL (FileExistsError if anything is there); a failed copy removes the
+    partial OUT it created, never a file it did not create."""
+    with open(src, 'rb') as source, open(out, 'xb') as target:
+        try:
+            shutil.copyfileobj(source, target, MiB)
+            target.flush()
+            os.fsync(target.fileno())
+        except BaseException:
+            target.close()
+            os.unlink(out)
+            raise
+    shutil.copystat(src, out)
 
 
 def rename_exclusive(src, out):
