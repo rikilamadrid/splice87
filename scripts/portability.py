@@ -41,6 +41,22 @@ def sha256(path, block=1 << 20):
     return h.hexdigest()
 
 
+# Premiere's own regenerable caches, which a .prproj also names (PeakFilePath, ConformedAudioPath): never media, never
+# moved with a production, rebuilt by Premiere when absent. Counting them made every production non-portable.
+CACHE_SUFFIXES = (".pek", ".cfa")
+CACHE_FOLDERS = ("Peak Files", "Media Cache Files", "Media Cache")
+
+
+def is_cache_ref(path):
+    p = Path(path)
+    return p.suffix.lower() in CACHE_SUFFIXES or any(part in CACHE_FOLDERS for part in p.parts[:-1])
+
+
+def media_refs(pj):
+    """The media a project references: S.prproj_refs without Premiere's cache files."""
+    return [r for r in S.prproj_refs(pj) if not is_cache_ref(r)]
+
+
 def main_projects(root):
     return [p for p in S.prproj_files(root) if not S.is_backup_project(p, root)]
 
@@ -49,7 +65,8 @@ def audit(root):
     root = Path(root).resolve()
     out = dict(project=str(root), projects=[], inside=0, outside=0, missing=0, volume_bound=0)
     for pj in main_projects(root):
-        refs = S.prproj_refs(pj)
+        refs = media_refs(pj)
+        caches = sum(1 for r in S.prproj_refs(pj) if is_cache_ref(r))
         rows = []
         for r in refs:
             p = Path(r)
@@ -61,7 +78,7 @@ def audit(root):
             row = dict(path=r, exists=p.exists(), inside=inside, volume_bound=r.startswith("/Volumes/"),
                        symlink=p.is_symlink())
             rows.append(row)
-        out["projects"].append(dict(prproj=str(pj.relative_to(root)), references=rows))
+        out["projects"].append(dict(prproj=str(pj.relative_to(root)), references=rows, cache_references=caches))
         out["inside"] += sum(1 for r in rows if r["inside"])
         out["outside"] += sum(1 for r in rows if not r["inside"])
         out["missing"] += sum(1 for r in rows if not r["exists"])
@@ -74,7 +91,7 @@ def manifest(root, hash_files=True):
     root = Path(root).resolve()
     files = {}
     for pj in main_projects(root):
-        for r in S.prproj_refs(pj):
+        for r in media_refs(pj):
             p = Path(r)
             if p.is_file() and p.resolve().is_relative_to(root):
                 rel = p.resolve().relative_to(root).as_posix()
@@ -129,7 +146,7 @@ def relink_plan(root, new_root, old_root=None, man=None):
                 index.setdefault(n, []).append((p, p.stat().st_size))
             except OSError:
                 pass
-    missing = sorted({r for pj in main_projects(root) for r in S.prproj_refs(pj) if not os.path.exists(r)})
+    missing = sorted({r for pj in main_projects(root) for r in media_refs(pj) if not os.path.exists(r)})
     old = Path(old_root) if old_root else common_root(missing)
     manifest_root = Path(man["root"]) if man.get("root") else Path(old_root) if old_root else root
     cache = {}

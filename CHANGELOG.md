@@ -49,6 +49,9 @@ All notable changes to SPLICE87 (formerly Film Editor), by Lamadrid Labs. The fo
 
 - A native build refused before it sent anything, for example by the media preflight on a progressive JPEG, no longer blocks a re-run under the same name (#53, native acceptance step 11). The refused run had left a journal holding only `start` and `halt`. Its own recipe, re-running with `--working-copies`, was then refused as "an earlier run was interrupted", and `--resume` was refused for want of a build plan. Only a version bump got past it. A journal that records no mutation is now set aside like a finished one.
 - `BOUNDARY_WORDS` recognises the connector's native refusal of a Volume key past the clip end, `Time 2.5s is outside the clip` (#53, native acceptance step 5). Natively a key exactly at the clip's start or end is accepted.
+### Fixed
+
+- `portability.py` no longer counts Premiere's own cache files as media (#53, native acceptance step 13). A saved Premiere 26.5.3 project names its peak and conformed-audio files (`PeakFilePath`, `ConformedAudioPath`, `… 48000.pek` under `~/Library/…/Peak Files`). The audit therefore reported a relinked, fully self-contained production as not portable, and a missing cache file could enter a relink plan and distort the inferred prefix. They are now counted apart as `cache_references` and kept out of the audit, the manifest and the relink plan.
 
 ## 1.31.0 — 2026-12-11
 
