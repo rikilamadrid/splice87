@@ -282,6 +282,63 @@ class VaultGuard(Base):
         with self.assertRaisesRegex(L.Refused, "outside the production and the vault"):
             self.set("local-cleanup", archive="Productions/Synthetic Trip")
 
+    def _external_original(self):
+        originals = self.tmp / "Original Media" / "trip"
+        originals.mkdir(parents=True)
+        cam = originals / "IMG_0001.MOV"
+        cam.write_bytes(b"camera original" * 64)
+        (originals / "IMG_0002.MOV").write_bytes(b"not used by the film")
+        prproj(self.prod / "Synthetic Trip.prproj", {"Film Master": [self.prod / "01 - Footage" / "a.mp4", cam]})
+        self.to_approved()
+        self.archive()
+        return originals, cam
+
+    def test_external_original_passes_with_an_identical_copy_in_a_verified_originals_archive(self):
+        originals, _ = self._external_original()
+        with self.assertRaisesRegex(L.Refused, "outside the production and the vault"):
+            self.set("local-cleanup", archive="Productions/Synthetic Trip")
+        self.vault.archive(originals, "Originals/trip", exclude=["IMG_0002.MOV"])
+        doc, _ = self.set("local-cleanup", archive="Productions/Synthetic Trip", originals_archives=["Originals/trip"])
+        ev = doc["history"][-1]["evidence"]
+        self.assertEqual(ev["originals_archives"], ["Originals/trip"])
+        self.assertEqual(ev["external_matched"], 1)
+        self.assertEqual(doc["originals_archives"], ["Originals/trip"])       # recorded for the Archived step
+
+    def test_external_original_refuses_when_the_archived_copy_differs_or_is_corrupt(self):
+        originals, cam = self._external_original()
+        self.vault.archive(originals, "Originals/trip", exclude=["IMG_0002.MOV"])
+        cam.write_bytes(b"camera original" * 63 + b"edited locally!")   # same size, different bytes
+        with self.assertRaisesRegex(L.Refused, "no identical copy in the originals archives"):
+            self.set("local-cleanup", archive="Productions/Synthetic Trip", originals_archives=["Originals/trip"])
+        cam.write_bytes(b"camera original" * 64)
+        (self.volume / "Originals/trip/data/IMG_0001.MOV").write_bytes(b"camera originaX" * 64)
+        with self.assertRaisesRegex(L.Refused, "SHA-256 differs from the manifest"):
+            self.set("local-cleanup", archive="Productions/Synthetic Trip", originals_archives=["Originals/trip"])
+
+    def test_an_unverified_or_missing_originals_archive_refuses(self):
+        originals, _ = self._external_original()
+        with self.assertRaisesRegex(L.Refused, "originals archive Originals/none: no valid manifest"):
+            self.set("local-cleanup", archive="Productions/Synthetic Trip", originals_archives=["Originals/none"])
+        self.vault.archive(originals, "Originals/trip", exclude=["IMG_0002.MOV"])
+        m = self.volume / "Originals/trip/manifest.json"
+        m.write_text(json.dumps(dict(json.loads(m.read_text()), status="copying")))
+        with self.assertRaisesRegex(L.Refused, "originals archive Originals/trip is not verified"):
+            self.set("local-cleanup", archive="Productions/Synthetic Trip", originals_archives=["Originals/trip"])
+
+    def test_appledouble_companions_are_not_premiere_projects(self):
+        """exFAT keeps macOS metadata in ._name files; a ._x.prproj is not XML and must not be read as a project."""
+        self.to_approved()
+        (self.prod / "._Synthetic Trip.prproj").write_bytes(b"\x00\x05\x16\x07\x00\x02\x00\x00Mac OS X        ")
+        self.archive()
+        doc, _ = self.set("local-cleanup", archive="Productions/Synthetic Trip")
+        self.assertEqual(doc["state"], "local-cleanup")
+        self.assertTrue(L.is_project_name("a.prproj"))
+        self.assertFalse(L.is_project_name("._a.prproj"))
+        lone = self.tmp / "loose" / "sub"
+        lone.mkdir(parents=True)
+        (lone.parent / "._stray.prproj").write_bytes(b"\x00\x05\x16\x07")
+        self.assertFalse(L._has_project(lone.parent))
+
     def test_relinked_vault_project_and_relocated_links(self):
         """A relinked project referencing the vault directly, and a local file relocated to the vault as a link."""
         self.to_approved()

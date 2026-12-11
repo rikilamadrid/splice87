@@ -46,7 +46,7 @@ import tempfile
 import unicodedata
 import urllib.parse
 import xml.etree.ElementTree as ET
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import storage as S  # noqa: E402
@@ -111,6 +111,16 @@ def validate(doc):
             V.safe_relative(doc["products_archive"])
         except V.VaultError as e:
             errs.append(f"products_archive: {e}")
+    oa = doc.get("originals_archives")
+    if oa is not None:
+        if not isinstance(oa, list) or not all(isinstance(x, str) and x for x in oa):
+            errs.append("originals_archives must be a list of vault-relative paths")
+        else:
+            for x in oa:
+                try:
+                    V.safe_relative(x)
+                except V.VaultError as e:
+                    errs.append(f"originals_archives: {e}")
     pf = doc.get("products_folder")
     if pf is not None and not (isinstance(pf, str) and pf.startswith("/")):
         errs.append("products_folder must be an absolute path")
@@ -368,7 +378,7 @@ def production_of(path, pol):
         if c == Path.home() or c == Path(c.anchor):
             break
         if (c / ".film-editor").is_dir() or (c / "CLAUDE.md").is_file() or \
-                (c.is_dir() and any(x.suffix == ".prproj" for x in c.iterdir() if x.is_file())):
+                (c.is_dir() and any(is_project_name(x.name) for x in c.iterdir() if x.is_file())):
             return c
     # no marker at or above the path: a project kept in a sub-folder (Prod/Premiere/a.prproj) still makes the
     # nearest ancestor holding one, within SHALLOW levels, the production. The path's own subtree is left to
@@ -400,6 +410,12 @@ def _temp_roots():
     return roots
 
 
+def is_project_name(name):
+    """A Premiere project by name: a .prproj that is not an AppleDouble companion (._name.prproj, macOS metadata
+    written on exFAT and other non-Apple volumes, not XML)."""
+    return name.endswith(".prproj") and not name.startswith("._")
+
+
 def _marker_below(c, depth):
     """A Premiere project (.prproj) in a folder up to `depth` levels below c (hidden folders and links not followed)."""
     for x in c.iterdir():
@@ -412,7 +428,7 @@ def _marker_below(c, depth):
 
 def _has_project(c):
     try:
-        return any(x.suffix == ".prproj" and x.is_file() for x in c.iterdir())
+        return any(is_project_name(x.name) and x.is_file() for x in c.iterdir())
     except PermissionError:      # a sibling folder this user cannot read is not this path's production
         return False
 
@@ -420,7 +436,7 @@ def _has_project(c):
 def _is_production_dir(c):
     try:
         return (c / ".film-editor").is_dir() or (c / "CLAUDE.md").is_file() or \
-            any(x.suffix == ".prproj" and x.is_file() for x in c.iterdir())
+            any(is_project_name(x.name) and x.is_file() for x in c.iterdir())
     except OSError:
         return False
 
@@ -611,14 +627,40 @@ def _envelope_of(path, vroot):
     return None, None
 
 
-def verify_vault_copy(prod, doc, vroot, archive=None, hasher=None, vault=None):
-    """The guard for leaving Approved. Returns a report with `ok` and `problems`."""
+def _originals_index(vroot, archives, problems):
+    """{(size, sha256): vault path} over verified originals envelopes (vault.py archive of camera originals kept
+    outside the production). A missing, unreadable or unverified envelope is a problem, never silently skipped."""
+    index = {}
+    for rel in archives:
+        try:
+            folder = V.safe_under(vroot, rel)
+            m = V.read_json(folder / "manifest.json")
+            V.validate_manifest(m)
+        except (V.VaultError, OSError, ValueError, KeyError) as e:
+            problems.append(f"originals archive {rel}: no valid manifest ({e})")
+            continue
+        if m.get("status") != "verified":
+            problems.append(f"originals archive {rel} is not verified (status {m.get('status')!r})")
+            continue
+        for e in m["entries"]:
+            index.setdefault((e["size"], e["sha256"]), folder / "data" / e["path"])
+    return index
+
+
+def verify_vault_copy(prod, doc, vroot, archive=None, hasher=None, vault=None, originals=None):
+    """The guard for leaving Approved. Returns a report with `ok` and `problems`.
+
+    `originals` (default: the doc's `originals_archives`) names vault envelopes holding camera originals that the
+    deliverables reference from outside the production. Such a reference passes only when the local file's bytes
+    (size and SHA-256) equal a file recorded in one of them, and that vault file re-hashes to its manifest."""
     hasher = hasher or V.sha256
     prod = Path(prod)
     archive = archive or doc.get("archive")
+    originals = list(originals if originals is not None else doc.get("originals_archives") or [])
     problems = []
     rep = {"archive": archive, "deliverables": list(doc.get("deliverables") or []), "problems": problems,
-           "media_checked": 0, "local_files": 0, "local_matched": 0, "local_relocated": 0, "unique_local": []}
+           "media_checked": 0, "local_files": 0, "local_matched": 0, "local_relocated": 0, "unique_local": [],
+           "originals_archives": originals, "external_matched": 0}
     if prod.is_symlink():
         problems.append(f"{prod} is a symlink: name the production folder itself")
         rep["ok"] = False
@@ -649,9 +691,11 @@ def verify_vault_copy(prod, doc, vroot, archive=None, hasher=None, vault=None):
     entries = {e["path"]: e for e in manifest["entries"]}
     by_content = {(e["size"], e["sha256"]) for e in manifest["entries"]}
     source_root = Path(manifest.get("source_root") or prod)
+    external = _originals_index(vroot, originals, problems)
+    external_sizes = {s for s, _ in external}
 
     # 1. a project copy on the vault, and every deliverable sequence's media on the vault
-    projects = [p for p in entries if p.endswith(".prproj") and not S.is_backup_project("/" + p, "/")]
+    projects = [p for p in entries if is_project_name(PurePosixPath(p).name) and not S.is_backup_project("/" + p, "/")]
     rep["vault_projects"] = projects
     if not projects:
         problems.append(f"vault archive {archive} holds no Premiere project (.prproj)")
@@ -715,6 +759,19 @@ def verify_vault_copy(prod, doc, vroot, archive=None, hasher=None, vault=None):
             if p.is_symlink():
                 return f"{path}: a local link that does not lead to a verified vault file"
             return on_vault(data / rel, path)         # a reference to the original location: its archived copy
+        if external:                                  # an original kept outside the production: an identical copy
+            if p.is_symlink() or not p.is_file():
+                return f"{path}: outside the production and the vault, and not readable here to compare"
+            if p.stat().st_size in external_sizes:
+                if str(p) not in cache:
+                    cache[str(p)] = hasher(p)
+                copy = external.get((p.stat().st_size, cache[str(p)]))
+                if copy is not None:
+                    why = on_vault(copy, path)
+                    if why is None:
+                        rep["external_matched"] += 1
+                    return why
+            return f"{path}: outside the production and the vault; no identical copy in the originals archives"
         return f"{path}: outside the production and the vault"
 
     for name in rep["deliverables"]:
@@ -940,7 +997,8 @@ def delivery_check(prod):
 
 
 def transition(prod, to, by, pol, note=None, approved_by=None, deliverables=(), archive=None, vault_config=None,
-               inspector=None, hasher=None, delivery=None, products_archive=None, products_folder=None):
+               inspector=None, hasher=None, delivery=None, products_archive=None, products_folder=None,
+               originals_archives=None):
     prod = Path(prod).expanduser()
     if is_protected(prod, pol):
         raise Refused(f"{Path(index_key(prod)).name} is a protected production (storage-policy protected_productions): never touched")
@@ -965,6 +1023,10 @@ def transition(prod, to, by, pol, note=None, approved_by=None, deliverables=(), 
     if archive:
         V.safe_relative(archive)
         doc["archive"] = archive
+    if originals_archives:
+        for rel in originals_archives:
+            V.safe_relative(rel)
+        doc["originals_archives"] = list(dict.fromkeys([*(doc.get("originals_archives") or []), *originals_archives]))
     if products_archive and products_folder:
         raise Refused("name one final-products archive: --products-archive (vault) or --products-folder (local)")
     if products_archive or products_folder:
@@ -1018,6 +1080,9 @@ def transition(prod, to, by, pol, note=None, approved_by=None, deliverables=(), 
             raise Refused(f"{LABELS[to]} refused — the vault copy is not verified:\n  " + "\n  ".join(rep["problems"]))
         entry["evidence"] = {k: rep[k] for k in ("archive", "media_checked", "local_files", "local_matched",
                                                  "local_relocated")}
+        if rep.get("originals_archives"):
+            entry["evidence"]["originals_archives"] = rep["originals_archives"]
+            entry["evidence"]["external_matched"] = rep["external_matched"]
         if isinstance(hasher, V.HashJournal):          # a resumed verification says how many digests it reused
             entry["evidence"]["hash_journal"] = hasher.report()
         entry["evidence"]["archive_kind"] = "envelope"
@@ -1227,6 +1292,9 @@ def main(argv=None):
     s.add_argument("--archive", help="vault-relative archive destination (vault.py archive --destination)")
     s.add_argument("--products-archive", help="vault-relative final-products archive (cleanup.py archive-products --vault)")
     s.add_argument("--products-folder", help="local final-products folder (cleanup.py archive-products --to)")
+    s.add_argument("--originals-archive", action="append", default=[],
+                   help="vault-relative envelope (vault.py archive) of camera originals the deliverables reference "
+                        "from outside the production; recorded, and matched by size and SHA-256 (repeatable)")
     s.add_argument("--vault-config")
     s.add_argument("--hash-journal", help="resumable verification: record each digest in this journal and, after an "
                    "interruption, reuse only digests of files unchanged since (device, inode, size, mtime, ctime) "
@@ -1235,6 +1303,7 @@ def main(argv=None):
     s = sub.add_parser("verify", help="run the vault guard read-only")
     s.add_argument("--project", required=True)
     s.add_argument("--archive")
+    s.add_argument("--originals-archive", action="append", default=[])
     s.add_argument("--products-archive")
     s.add_argument("--products-folder")
     s.add_argument("--vault-config")
@@ -1281,7 +1350,8 @@ def main(argv=None):
                 print(json.dumps(rep, indent=1, ensure_ascii=False))
                 return 0 if rep["ok"] else 2
             vroot, vault = vault_root(a.vault_config)
-            rep = verify_vault_copy(prod, doc, vroot, archive=a.archive, vault=vault)
+            rep = verify_vault_copy(prod, doc, vroot, archive=a.archive, vault=vault,
+                                    originals=a.originals_archive or None)
             if a.json:
                 print(json.dumps(rep, indent=1))
             else:
@@ -1303,7 +1373,7 @@ def main(argv=None):
             doc, removed = transition(prod, a.state, a.by, pol, a.note, a.approved_by, a.deliverable, a.archive,
                                       a.vault_config, hasher=hasher, products_archive=a.products_archive,
                                       products_folder=str(Path(a.products_folder).expanduser().resolve())
-                                      if a.products_folder else None)
+                                      if a.products_folder else None, originals_archives=a.originals_archive)
             print(f"{doc['production']}: {LABELS[doc['history'][-1]['from']]} -> {LABELS[doc['state']]}")
             if removed:
                 print(f"local stub removed ({len(removed)} paths); the vault record is authoritative")

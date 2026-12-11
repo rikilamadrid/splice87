@@ -182,6 +182,8 @@ python3 scripts/lifecycle.py show   --project "<root>"
 python3 scripts/lifecycle.py verify --project "<root>" --archive "Productions/My Film"    # the guard, read-only
 python3 scripts/lifecycle.py set approved --project "<root>" --by "<agent>" --approved-by "<director>" --deliverable "My Film YT master v03"
 python3 scripts/lifecycle.py set local-cleanup --project "<root>" --by "<agent>" --archive "Productions/My Film"
+python3 scripts/lifecycle.py set local-cleanup --project "<root>" --by "<agent>" --archive "Productions/My Film" \
+    --originals-archive "Productions/My Film — Camera Originals"   # originals kept outside the production
 python3 scripts/lifecycle.py set archived --project "<root>" --by "<agent>"
 python3 scripts/lifecycle.py set local-cleanup --project "<root>" --by "<agent>" --products-archive "Films/My Film"
 python3 scripts/lifecycle.py verify --project "<root>" --products-folder "/path/Finished Films/My Film"   # read-only
@@ -189,6 +191,19 @@ python3 scripts/lifecycle.py validate "<root>/.film-editor/lifecycle.json"
 ```
 
 Exit codes: 0 ok, 2 refused, 1 usage error.
+
+**Originals kept outside the production.** A deliverable may reference camera originals in a shared media folder
+(for example `Original Media/Videos/<trip>`), outside both the production and the archive envelope. The guard refuses
+such a reference ("outside the production and the vault") until an identical copy is archived: `vault.py archive
+<folder> --destination "<…> — Camera Originals"` (only the referenced files, every other entry an explicit
+`--exclude`; keep each file's `._` companion on exFAT, which holds its extended attributes), then pass
+`--originals-archive` with that envelope. A reference passes only when the local file's size and SHA-256 equal a
+file recorded in a verified originals envelope, and that vault file re-hashes to its manifest. The envelopes are
+recorded in the lifecycle (`originals_archives`) so `set archived` re-checks them. Nothing outside the production is
+ever removed by local cleanup; the originals stay where they are.
+
+AppleDouble companions (`._name.prproj`, macOS metadata on exFAT) are never read as Premiere projects, locally or in
+the vault copy.
 
 ## At startup and preflight
 

@@ -26,6 +26,11 @@ All notable changes to SPLICE87 (formerly Film Editor), by Lamadrid Labs. The fo
 - `references/orchestration.md`: productions run concurrently; an operation is blocked only by a real technical, safety or resource dependency.
 - exFAT: exclusive JSON writes and publishing a finished file fall back to verified exclusive-create copies; `archive-products` keeps nested collections and reports verification correctly; AppleDouble files are not Premiere projects.
 - Validated lessons from a finished production in the craft, structure, sound, discovery, motion and publication references.
+- `lifecycle.py set local-cleanup --originals-archive REL` (repeatable; also `verify`): deliverable media kept outside
+  the production pass only with a byte-identical (size and SHA-256) copy in a verified vault envelope, re-hashed
+  against its manifest; the envelopes are recorded for the Archived step. Before, such media always refused.
+- The vault guard and production discovery no longer read AppleDouble `._*.prproj` companions as Premiere projects
+  (a vault envelope copied from exFAT holds them as regular files).
 
 ## 1.31.0 — 2026-12-11
 
