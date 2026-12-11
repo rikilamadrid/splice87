@@ -641,7 +641,7 @@ def verify_vault_copy(prod, doc, vroot, archive=None, hasher=None, vault=None):
     data = folder / "data"
     if vault is not None:                              # re-hash every archived file against its manifest
         try:
-            vault.verify_files(folder, manifest)
+            vault.verify_files(folder, manifest, hasher=hasher)
         except V.VaultError as e:
             problems.append(f"vault archive {archive} integrity: {e}")
     else:
@@ -1018,6 +1018,8 @@ def transition(prod, to, by, pol, note=None, approved_by=None, deliverables=(), 
             raise Refused(f"{LABELS[to]} refused — the vault copy is not verified:\n  " + "\n  ".join(rep["problems"]))
         entry["evidence"] = {k: rep[k] for k in ("archive", "media_checked", "local_files", "local_matched",
                                                  "local_relocated")}
+        if isinstance(hasher, V.HashJournal):          # a resumed verification says how many digests it reused
+            entry["evidence"]["hash_journal"] = hasher.report()
         entry["evidence"]["archive_kind"] = "envelope"
         entry["evidence"]["verified_at"] = now()
         if rep.get("relocated"):
@@ -1226,6 +1228,10 @@ def main(argv=None):
     s.add_argument("--products-archive", help="vault-relative final-products archive (cleanup.py archive-products --vault)")
     s.add_argument("--products-folder", help="local final-products folder (cleanup.py archive-products --to)")
     s.add_argument("--vault-config")
+    s.add_argument("--hash-journal", help="resumable verification: record each digest in this journal and, after an "
+                   "interruption, reuse only digests of files unchanged since (device, inode, size, mtime, ctime) "
+                   "hashed within --journal-max-age hours")
+    s.add_argument("--journal-max-age", type=float, default=24.0, help="hours a journalled digest stays usable (24)")
     s = sub.add_parser("verify", help="run the vault guard read-only")
     s.add_argument("--project", required=True)
     s.add_argument("--archive")
@@ -1292,8 +1298,10 @@ def main(argv=None):
             print(f"exception recorded: keep {', '.join(doc['cleanup_exception']['keep'])}")
             return 0
         if a.cmd == "set":
+            hasher = (V.HashJournal(a.hash_journal, max_age_s=a.journal_max_age * 3600)
+                      if a.hash_journal else None)
             doc, removed = transition(prod, a.state, a.by, pol, a.note, a.approved_by, a.deliverable, a.archive,
-                                      a.vault_config, products_archive=a.products_archive,
+                                      a.vault_config, hasher=hasher, products_archive=a.products_archive,
                                       products_folder=str(Path(a.products_folder).expanduser().resolve())
                                       if a.products_folder else None)
             print(f"{doc['production']}: {LABELS[doc['history'][-1]['from']]} -> {LABELS[doc['state']]}")

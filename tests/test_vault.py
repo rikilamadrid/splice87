@@ -663,6 +663,58 @@ class VaultTests(unittest.TestCase):
         self.assertNotIn(dest.parent, seen)
         self.assertFalse((dest / V.STAGING).exists())
 
+class StreamingHashAndResumableJournal(unittest.TestCase):
+    """Long verifications hash in bounded memory and can resume without trusting a changed file."""
+    def test_streaming_digest_matches_hashlib_across_chunk_boundaries(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / 'big.bin'
+            data = os.urandom(V.HASH_CHUNK * 2 + 123)
+            f.write_bytes(data)
+            self.assertEqual(V.sha256(f), hashlib.sha256(data).hexdigest())
+            (Path(d) / 'empty').write_bytes(b'')
+            self.assertEqual(V.sha256(Path(d) / 'empty'), hashlib.sha256(b'').hexdigest())
+
+    def test_an_interrupted_run_reuses_only_unchanged_recent_digests(self):
+        with tempfile.TemporaryDirectory() as d:
+            a, b = Path(d) / 'a.mov', Path(d) / 'b.mov'
+            a.write_bytes(b'one' * 1000)
+            b.write_bytes(b'two' * 1000)
+            jpath = Path(d) / 'j' / 'journal.jsonl'
+            clock = [1000.0]
+            j1 = V.HashJournal(jpath, max_age_s=3600, now=lambda: clock[0])
+            ha, hb = j1(a), j1(b)
+            self.assertEqual((j1.hashed, j1.reused), (2, 0))
+            with jpath.open('a') as f:
+                f.write('{"path": "torn')                      # an interruption mid-write
+            b.write_bytes(b'TWO' * 1000)                         # same size, new content
+            j2 = V.HashJournal(jpath, max_age_s=3600, now=lambda: clock[0] + 10)
+            self.assertEqual(j2(a), ha)
+            self.assertNotEqual(j2(b), hb)                       # changed file: hashed again, never trusted
+            self.assertEqual(j2(b), V.sha256(b))
+            self.assertEqual((j2.reused, j2.hashed), (2, 1))     # a reused; b hashed once, then reused
+            j3 = V.HashJournal(jpath, max_age_s=3600, now=lambda: clock[0] + 7200)
+            j3(a)
+            self.assertEqual((j3.reused, j3.hashed), (0, 1))     # too old: hashed again
+
+    def test_verify_files_uses_the_given_hasher(self):
+        calls = []
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d).resolve() / 'env'
+            (folder / 'data').mkdir(parents=True)
+            f = folder / 'data' / 'x.bin'
+            f.write_bytes(b'abc')
+            doc = {'entries': [{'path': 'x.bin', 'size': 3, 'sha256': V.sha256(f)}], 'directories': [],
+                   'file_count': 1, 'total_bytes': 3}
+            vault = V.Vault.__new__(V.Vault)
+            def hasher(p):
+                calls.append(Path(p).name)
+                return V.sha256(p)
+            self.assertEqual(V.Vault.verify_files(vault, folder, doc, check_identity=False, hasher=hasher)['status'],
+                             'verified')
+            self.assertEqual(calls, ['x.bin'])
+
+
 class ExclusiveJsonWithoutHardLinks(unittest.TestCase):
     """exFAT has no hard links (Errno 45): an exclusive JSON write falls back to an exclusive create."""
     def test_exclusive_write_falls_back_and_still_never_overwrites(self):

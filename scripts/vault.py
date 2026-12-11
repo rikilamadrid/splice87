@@ -57,12 +57,80 @@ def now():
     return dt.datetime.now(dt.timezone.utc).isoformat()
 
 
+HASH_CHUNK = 4 * 1024 * 1024
+F_NOCACHE = 48                                  # macOS fcntl: read around the unified buffer cache
+
+
 def sha256(path):
+    """Streaming SHA-256 in bounded memory (one 4 MiB buffer). On macOS the read bypasses the buffer cache
+    (F_NOCACHE), so verifying hundreds of gigabytes does not evict the working set of other jobs."""
     h = hashlib.sha256()
-    with Path(path).open('rb') as f:
-        for data in iter(lambda: f.read(1024 * 1024), b''):
-            h.update(data)
+    buf = bytearray(HASH_CHUNK)
+    view = memoryview(buf)
+    with Path(path).open('rb', buffering=0) as f:
+        if sys.platform == 'darwin':
+            with contextlib.suppress(OSError):
+                import fcntl
+                fcntl.fcntl(f.fileno(), F_NOCACHE, 1)
+        while True:
+            n = f.readinto(buf)
+            if not n:
+                break
+            h.update(view[:n])
     return h.hexdigest()
+
+
+class HashJournal:
+    """A resumable record of digests computed by one long verification (JSON lines, appended and fsynced).
+
+    A digest is reused only for the same file (device and inode) whose size, modification and status-change times
+    are unchanged and which was hashed within `max_age_s`; anything else is hashed again. The status-change time
+    (st_ctime_ns) moves on every write, truncation, rename or attribute change, so a changed file is never trusted.
+    `reused` and `hashed` count what happened, for the evidence record."""
+
+    def __init__(self, path, max_age_s=24 * 3600, now=None):
+        self.path = Path(path).expanduser()
+        self.max_age_s = max_age_s
+        self._now = now or (lambda: dt.datetime.now(dt.timezone.utc).timestamp())
+        self.reused = self.hashed = 0
+        self.entries = {}
+        if self.path.is_file():
+            with self.path.open(encoding='utf-8') as f:
+                for line in f:
+                    try:
+                        e = json.loads(line)
+                        self.entries[e['path']] = e
+                    except (ValueError, KeyError, TypeError):
+                        continue                 # a torn last line after an interruption: ignored
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+
+    @staticmethod
+    def fingerprint(st):
+        return [st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns]
+
+    def __call__(self, path):
+        p = str(Path(path).resolve())
+        st = os.stat(p)
+        e = self.entries.get(p)
+        if (e and e.get('fp') == self.fingerprint(st) and isinstance(e.get('sha256'), str)
+                and 0 <= self._now() - e.get('at', 0) <= self.max_age_s):
+            self.reused += 1
+            return e['sha256']
+        digest = sha256(p)
+        after = os.stat(p)
+        if self.fingerprint(after) != self.fingerprint(st):
+            raise VaultError(f'{p} changed while it was being hashed')
+        e = {'path': p, 'fp': self.fingerprint(st), 'sha256': digest, 'at': self._now()}
+        with self.path.open('a', encoding='utf-8') as f:
+            f.write(json.dumps(e) + '\n')
+            f.flush()
+            os.fsync(f.fileno())
+        self.entries[p] = e
+        self.hashed += 1
+        return digest
+
+    def report(self):
+        return {'journal': str(self.path), 'reused': self.reused, 'hashed': self.hashed, 'max_age_s': self.max_age_s}
 
 
 def volume_identity(path):
@@ -700,7 +768,7 @@ class Vault:
         except (OSError, RuntimeError):
             return False
 
-    def verify_files(self, folder, doc, check_identity=True):
+    def verify_files(self, folder, doc, check_identity=True, hasher=None):
         data = safe_under(folder, 'data')
         expected = {e['path'] for e in doc['entries']}
         links = {e['path']: e['target'] for e in doc.get('symlinks', [])}
@@ -728,7 +796,7 @@ class Vault:
             if check_identity:
                 self.connected()
             p = safe_under(data, e['path'])
-            if not p.is_file() or p.stat().st_size != e['size'] or sha256(p) != e['sha256']:
+            if not p.is_file() or p.stat().st_size != e['size'] or (hasher or sha256)(p) != e['sha256']:
                 raise VaultError(f'archive integrity failed: {e["path"]}')
         return {'status': 'verified', 'file_count': doc['file_count'], 'total_bytes': doc['total_bytes']}
 

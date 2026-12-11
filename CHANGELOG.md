@@ -8,6 +8,13 @@ All notable changes to SPLICE87 (formerly Film Editor), by Lamadrid Labs. The fo
 
 ## Unreleased
 
+- Heavy jobs (renders, encodes, model inference, long verifications) go through `scripts/heavy_queue.py`: one
+  machine-wide slot by default, a memory-pressure and swap gate, measured peak memory per job and resume after an
+  interruption. Orchestration reference: collaboration is not unlimited simultaneous execution.
+- `vault.sha256` streams in a fixed 4 MiB buffer and reads around the macOS buffer cache (F_NOCACHE).
+- `lifecycle.py set --hash-journal FILE`: a resumable archive verification that reuses only digests of files unchanged
+  since they were hashed (device, inode, size, mtime, ctime) within `--journal-max-age` hours, and records the reuse
+  in the evidence.
 - Approval keeps four facts separate: technical validation, factual verification, creative approval and archival
   authorization. `delivery.json` → `director_acceptance` records the director's creative approval and archival
   authorization in their own words; with both, fact-check and failed-review findings are carried as `open_findings`

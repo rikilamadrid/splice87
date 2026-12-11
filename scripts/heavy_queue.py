@@ -1,0 +1,171 @@
+#!/usr/bin/env python3
+"""Bounded, pressure-aware, resumable queue for heavy jobs (renders, encodes, model inference, long verifications).
+
+Every agent of every production that starts a heavy job goes through this queue, so collaboration never turns into
+unlimited simultaneous execution:
+
+- Slots: at most `--slots` heavy jobs run on this machine at once (default 1), across sessions and agents. A slot is an
+  exclusive lock file under the SPLICE87 home (`state/heavy-slots/`), released by the OS if the holder dies.
+- Pressure gate: before a job starts, the macOS memory-pressure free percentage must be at least `--min-free` and
+  free swap at least `--min-swap-mb`; otherwise the job waits (no polling faster than `--poll` seconds).
+- Measured: each job runs under /usr/bin/time -l; its wall time and peak resident memory are recorded.
+- Resumable: finished jobs are checkpointed in the state file and skipped when the queue is run again, so an
+  interrupted queue resumes where it stopped instead of starting over. A failed job stays failed until rerun.
+
+Usage:
+  heavy_queue.py run --queue jobs.json --state state.json [--slots 1] [--min-free 35] [--min-swap-mb 512]
+  heavy_queue.py status --state state.json
+
+jobs.json: {"jobs": [{"name": "O1", "cmd": ["python3", "exp.py", "O1"], "cwd": "/path", "env": {"K": "V"}}]}
+"""
+import argparse
+import contextlib
+import fcntl
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from splice_home import data_home  # noqa: E402
+
+
+def memory_free_pct():
+    """macOS memory_pressure 'free percentage'; None where the tool does not exist."""
+    try:
+        out = subprocess.run(["memory_pressure"], capture_output=True, text=True, timeout=30).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    m = re.search(r"free percentage:\s*(\d+)%", out)
+    return int(m.group(1)) if m else None
+
+
+def swap_free_mb():
+    try:
+        out = subprocess.run(["sysctl", "-n", "vm.swapusage"], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    m = re.search(r"free = ([\d.]+)M", out)
+    return float(m.group(1)) if m else None
+
+
+def gate_ok(min_free, min_swap_mb, free=memory_free_pct, swap=swap_free_mb):
+    """(ok, reason). Unknown measurements (non-macOS) do not block."""
+    f, s = free(), swap()
+    if f is not None and f < min_free:
+        return False, f"memory free {f}% < {min_free}%"
+    if s is not None and s < min_swap_mb:
+        return False, f"swap free {s:.0f} MB < {min_swap_mb} MB"
+    return True, f"memory free {f}%, swap free {s} MB"
+
+
+@contextlib.contextmanager
+def slot(slots, home=None, poll=5.0, sleep=time.sleep):
+    """Hold one of `slots` machine-wide heavy-job slots for the duration of the block."""
+    d = Path(home or data_home()) / "state" / "heavy-slots"
+    d.mkdir(parents=True, exist_ok=True)
+    while True:
+        for i in range(max(1, slots)):
+            fh = open(d / f"slot-{i}.lock", "a+")
+            try:
+                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                fh.close()
+                continue
+            try:
+                fh.seek(0)
+                fh.truncate()
+                fh.write(json.dumps({"pid": os.getpid(), "since": time.time()}))
+                fh.flush()
+                yield i
+            finally:
+                fcntl.flock(fh, fcntl.LOCK_UN)
+                fh.close()
+            return
+        sleep(poll)
+
+
+def run_job(job):
+    cmd = list(job["cmd"])
+    timed = Path("/usr/bin/time").exists() and sys.platform == "darwin"
+    env = dict(os.environ, **{k: str(v) for k, v in (job.get("env") or {}).items()})
+    t0 = time.time()
+    p = subprocess.run((["/usr/bin/time", "-l"] if timed else []) + cmd, cwd=job.get("cwd"), env=env,
+                       capture_output=True, text=True)
+    m = re.search(r"(\d+)\s+maximum resident set size", p.stderr or "")
+    return {"exit": p.returncode, "seconds": round(time.time() - t0, 1),
+            "peak_rss_mb": round(int(m.group(1)) / 1048576) if m else None,
+            "tail": ((p.stdout or "") + (p.stderr or ""))[-2000:]}
+
+
+def run(queue, state_path, slots=1, min_free=35, min_swap_mb=512, poll=30.0, home=None,
+        runner=run_job, gate=gate_ok, sleep=time.sleep, log=print):
+    jobs = queue["jobs"]
+    names = [j["name"] for j in jobs]
+    if len(set(names)) != len(names):
+        raise ValueError("job names must be unique (they key the checkpoint)")
+    state_path = Path(state_path)
+    st = json.loads(state_path.read_text()) if state_path.exists() else {"done": {}, "failed": {}}
+
+    def save():
+        tmp = state_path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(st, indent=1))
+        os.replace(tmp, state_path)
+
+    for job in jobs:
+        n = job["name"]
+        if n in st["done"]:
+            log(f"skip {n}: done")
+            continue
+        with slot(slots, home, sleep=sleep):
+            waited = 0.0
+            while True:
+                ok, why = gate(min_free, min_swap_mb)
+                if ok:
+                    break
+                if waited == 0 or waited % 300 < poll:
+                    log(f"wait {n}: {why}")
+                sleep(poll)
+                waited += poll
+            rec = runner(job)
+        rec["waited_s"] = waited
+        if rec["exit"] == 0:
+            st["done"][n] = rec
+            st["failed"].pop(n, None)
+        else:
+            st["failed"][n] = rec
+        save()
+        log(f"{n}: exit {rec['exit']}, {rec['seconds']} s, peak {rec['peak_rss_mb']} MB")
+    return st
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    r = sub.add_parser("run")
+    r.add_argument("--queue", required=True)
+    r.add_argument("--state", required=True)
+    r.add_argument("--slots", type=int, default=1)
+    r.add_argument("--min-free", type=int, default=35)
+    r.add_argument("--min-swap-mb", type=int, default=512)
+    r.add_argument("--poll", type=float, default=30.0)
+    s = sub.add_parser("status")
+    s.add_argument("--state", required=True)
+    a = ap.parse_args(argv)
+    if a.cmd == "status":
+        st = json.loads(Path(a.state).read_text())
+        for n, rec in st["done"].items():
+            print(f"done   {n}: {rec['seconds']} s, peak {rec['peak_rss_mb']} MB")
+        for n, rec in st["failed"].items():
+            print(f"FAILED {n}: exit {rec['exit']}")
+        return 0
+    st = run(json.loads(Path(a.queue).read_text()), a.state, a.slots, a.min_free, a.min_swap_mb, a.poll,
+             log=lambda m: print(m, flush=True))
+    return 0 if not st["failed"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

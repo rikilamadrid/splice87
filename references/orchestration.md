@@ -31,6 +31,35 @@ Isolate concurrent work: each production has its own root, scratch jobs and leas
 worktree and branch; no two workers write the same files. Say which jobs run concurrently and why each blocked step
 is blocked.
 
+## Collaboration is not unlimited simultaneous execution
+
+Concurrency is decided by measured resources, not by how many specialists a production has. On a 24 GB workstation
+one Live Archive lab render peaked at about 1 GB, a Premiere project parse at about 1.5 GB, and a local VLM or speech
+model holds several GB while it is loaded; the low-memory stop that killed every background job came from running
+three render queues, a loaded local VLM, speech recognition, Photos exports and a long archive verification at
+once, beside the director's own applications, with swap nearly full.
+
+- **Light work runs concurrently:** metadata discovery, web research, planning, writing, analysis of existing
+  measurements.
+- **Heavy work goes through one bounded queue:** renders, encodes, model inference and long verifications run via
+  `scripts/heavy_queue.py run --queue Q --state S` (one machine-wide slot by default, across agents and
+  productions). It waits while the memory-pressure free percentage or free swap is below its threshold, records each
+  job's wall time and peak memory, and checkpoints finished jobs so an interrupted queue resumes instead of
+  restarting. Never start parallel render queues to save time; an exFAT drive is saturated by more than one
+  renderer anyway.
+- **Load a local model only for a batch,** run the batch through the queue, then stop the server.
+- **Long verifications are resumable:** `lifecycle.py set … --hash-journal FILE` journals each digest. After an
+  interruption only files unchanged since they were hashed (device, inode, size, modification and status-change
+  time) within `--journal-max-age` hours are reused; anything else is hashed again, and the evidence records how many
+  digests were reused. Hashing streams in a fixed 4 MiB buffer and, on macOS, reads around the buffer cache, so a
+  verification of hundreds of gigabytes does not evict other jobs' memory. The archival requirements are unchanged.
+- **Keep agent contexts few:** finish and close a specialist before opening another for the same production;
+  prefer a single specialist that owns a queue over several that each start renders.
+- **Do not poll aggressively:** wait on completion notifications; use long fallback wakeups, and one reminder loop
+  per orchestrator at most.
+- **After a low-memory stop,** measure first (`memory_pressure`, `sysctl vm.swapusage`, the process list), stop only
+  this studio's orphaned jobs, never the director's applications, then resume through the queue.
+
 ## Plan the delegation first (default)
 
 Before delegating, run `python3 scripts/orchestrate_plan.py dispatch TASKS.json --project ROOT [--phase ID] [--routing ROUTING.json]` (`plan` shows the same decisions without recording anything; `limits` shows the workstation alone). It detects the host (`--host auto`: Claude Code, Codex, or none), starts a session phase in the project's task ledger (`session.py task start --max-workers N`, under the project lease), and writes a static plan file (default `ROOT/.film-editor/orchestration/PHASE.plan.json`) that names the native delegation call for that host, or, where delegation is unavailable, an efficient sequential fallback: every task inline, in dependency order, one at a time, with the reason recorded. It chooses for each task, from its signals and the host's memory pressure, swap and CPUs: inline or a worker, the dependency waves and the phase's worker cap (at most three, fewer under memory pressure, none beyond the orchestrator when it is critical). Routing is session's: the model and effort come from the harness-discovered options in `--routing` through `session.py`'s `phase_route` (profile mechanical, standard or complex), and are recorded as `unknown` when no options are given; this tool names no model. It drops duplicated work (same `key`, or an output already current for its inputs), gives each worker a bounded context, one owned output (`output`, default `orchestration/PHASE/ID.md`) and a conclusion-only return, and preserves actual dependencies when duplicate tasks are removed. Premiere work is always the lease holder's, inline.
