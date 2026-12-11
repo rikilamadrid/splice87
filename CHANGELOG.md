@@ -6,6 +6,12 @@ All notable changes to SPLICE87 (formerly Film Editor), by Lamadrid Labs. The fo
 - **MINOR**: new backward-compatible capabilities and integrations.
 - **MAJOR**: breaking changes, with migration instructions.
 
+## Unreleased
+
+### Fixed
+
+- Retention no longer mistakes macOS AppleDouble companions for production files (#67). On exFAT, FAT and network volumes macOS writes `._<name>` beside each file. A native acceptance run on an exFAT disposable production found two effects. `native_retention.py` read `._<sequence>.jsonl` as an unreadable build journal and kept every sequence as an interrupted build. `retention.py plan` read the `._` copy of the pre-retention `.prproj` backup as an unreadable Premiere project and held nothing. `cleanup.is_appledouble` now recognises a companion by its `._` name and the AppleDouble magic together. The build-journal scan, `cleanup.project_classes` and `cleanup.project_files` skip only those. Any other unreadable journal or project still blocks retention.
+
 ## 1.31.0 — 2026-12-11
 
 Release notes: [docs/releases/1.31.0.md](docs/releases/1.31.0.md).

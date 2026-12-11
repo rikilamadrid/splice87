@@ -935,7 +935,7 @@ def purge(production, plan_id, archive_root=None, yes=False, device_of=_device, 
                         raise Refused(f'cannot read the Premiere project {project} ({error}): its references are unknown')
                     project_references.update(references)
                 if (prod == root and not independent
-                        and not cleanup.project_classes(p.relative_to(root).as_posix() for p in projects)[1]):
+                        and not cleanup.project_classes((p.relative_to(root).as_posix() for p in projects), root)[1]):
                     raise Refused('no main Premiere project found in the production: its references are unknown')
         except (cleanup.Refused, OSError) as exc:
             raise Refused(f'cannot check project dependencies: {exc}') from exc
