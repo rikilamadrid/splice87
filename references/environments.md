@@ -101,6 +101,21 @@ Taking over a stale lease has one gate, inside the claim itself: `claim`, `start
 
 **Application leases.** After Effects and Photoshop operation leases, and the machine Blender lease the Blender pilot holds for each run (`session.application_lease_path("blender")`), record the session's identity (harness pid and start time). `python3 scripts/session.py recover --app after-effects|photoshop|blender [--project ROOT] [--claim]` applies the same rules as above: a holder that is absent, a zombie or a reused pid is recoverable; a live, unreadable or other-workstation holder is never cleared. An Adobe operation lease left `running` or `uncertain` counts as in flight (the application may still be executing it), so `--claim` is held back until `--acknowledge-inflight`, and it refuses while the operation lock is held. Recoveries are logged in `leases/recoveries.jsonl` (and the production's `handoffs.jsonl` when `--project` is given). The Media Encoder lease stays persistent and is never reclaimed here. Space reservations in `resource_ledger.py` use the same identity: a claim whose recorded process is gone, a zombie or a reused pid expires; one written before start times were recorded is kept while its pid exists and listed as `unverified` by `resource_ledger.py list`.
 
+**Releasing your own uncertain Adobe lease.** When an After Effects or Photoshop operation fails, its lease is left `uncertain` and records a `cause`: the error, and how each osascript call made under it ended (`returned` with its exit code, `timeout`, or `unknown` when a call was never seen to return). `recover --app` reports such a lease as `mine` while your session lives, and prints the release command. Never delete the file by hand. Run:
+
+```sh
+python3 scripts/session.py recover --app after-effects|photoshop --release-own --generation TOKEN [--note TEXT] [--json]
+```
+
+`TOKEN` is the lease's `generation` (shown by `recover --app APP --json` and by the hint). The lease is released only when all of these hold:
+
+1. The holder matches this session exactly: pid, pid_started, account, config_dir and workstation (plus harness and thread), and the generation token matches.
+2. A non-blocking grab of `<app>.operation.lock` succeeds, so no operation is live.
+3. The lease is `uncertain` and its cause shows osascript `returned`. A `timeout`, an `unknown` return, or a lease with no recorded cause (written before this field existed) is never released here.
+4. The application is not running, or `adobe_common.idle_probe` finds it idle. The probe is read-only: it checks the running state, then reads `frontmost` with a 5 s AppleEvent timeout. It runs no script and never launches the application.
+
+Under both locks the lease is read again and compared with what was checked, a receipt is appended to `leases/recoveries.jsonl` (event `release-own-app-lease`: generation, holder, cause, probe result, the output folder's file names and sizes, note), and only then is the lease deleted. Every other case prints `REFUSED:` with its reason, exits 2 and changes nothing. A foreign holder's lease is never released this way; a gone holder's lease goes through `--claim` above. If the release is refused because osascript timed out or never returned, inspect the application. Then follow the in-flight rules above or ask the director.
+
 ### Ended Codex turn on a live shared server
 
 Use the current skill in the receiving, authorised account. Begin with `python3 scripts/splice.py recover --project ROOT --premiere` to read the outgoing generations. If the original session can release normally, use the normal handoff. Otherwise confirm the outgoing turn ended, check subprocesses and scheduled work, and verify the saved project against its recorded SHA-256. A waiting approval, an idle server, elapsed time or a stale heartbeat cannot establish quiescence. For Premiere, the guarded recovery requires a verified free connector port before taking ownership. Let a known production connector close through its normal workflow. The shared Codex server itself can keep running. Leave transfers blocked if any evidence is uncertain.

@@ -6,6 +6,18 @@ All notable changes to SPLICE87 (formerly Film Editor), by Lamadrid Labs. The fo
 - **MINOR**: new backward-compatible capabilities and integrations.
 - **MAJOR**: breaking changes, with migration instructions.
 
+## Unreleased
+
+### Added
+
+- A session can now release its own Adobe operation lease after an uncertain failure: `session.py recover --app after-effects|photoshop --release-own --generation TOKEN`. Until now, an `uncertain` lease held by the session itself had no safe way out, and a manual `rm` was forbidden. The command releases only when all of these hold:
+  - The holder matches exactly (pid, pid_started, account, config_dir, workstation, plus harness and thread) and the lease's generation token matches.
+  - A non-blocking grab of `<app>.operation.lock` succeeds.
+  - The lease is `uncertain` and its recorded cause shows osascript returned.
+  - The application is not running, or a read-only idle probe (`adobe_common.idle_probe`, which reads `frontmost` and runs no script) finds it idle.
+
+  The lease is compared and deleted under both locks. An append-only receipt goes to `leases/recoveries.jsonl` first, with the generation, cause, probe result and output listing. Every other case refuses with its reason and changes nothing. A foreign holder is never released, and nothing is released after a timeout or an unknown return. To support this, `adobe_common.application_operation` now records the failure's `cause` on the uncertain lease: the error and how each osascript call ended (`returned` with its exit code, `timeout`, or never seen to return). `recover --app` shows the release command for your own uncertain lease.
+
 ## 1.31.0 — 2026-12-11
 
 Release notes: [docs/releases/1.31.0.md](docs/releases/1.31.0.md).

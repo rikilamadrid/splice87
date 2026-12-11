@@ -6,6 +6,13 @@ identity (session.environment: harness pid and start time), so `session.py recov
 can tell a provably gone holder (absent, zombie, pid reused) from a live one; it clears the
 lease only then, under this operation lock, and only with --acknowledge-inflight once the
 director has inspected the application. A live holder's lease is never cleared.
+
+When an operation fails, the lease is marked `uncertain` and records its `cause`: the error, and whether every
+osascript call made under the lease returned (`returned`), timed out (`timeout`) or was never seen to return
+(`unknown`). The session that holds the lease can give it up with
+`session.py recover --app APP --release-own --generation TOKEN`. That works only when the cause is `returned`, the
+operation lock is free, and the application is either not running or found idle by `idle_probe`. See
+references/environments.md.
 """
 import contextlib
 import fcntl
@@ -180,6 +187,63 @@ def atomic_json(path, value):
     os.replace(tmp, path)
 
 
+def osascript(lease, stage, argv, timeout):
+    """Run one osascript call and record its outcome on the operation lease. The record is kept in memory and
+    written only if the operation fails. Each call is dispatched, then either returned (with its exit code) or
+    timeout. Only a call recorded as returned proves the application is no longer executing it."""
+    call = {'stage': stage, 'state': 'dispatched'}
+    if lease is not None:
+        lease.setdefault('osascript', []).append(call)
+    try:
+        result = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        call['state'] = 'timeout'
+        raise
+    call.update(state='returned', returncode=result.returncode)
+    return result
+
+
+def failure_cause(record, error):
+    """The cause an uncertain lease records: the error, and how its osascript calls ended. The cause is `returned`
+    only when at least one call was made and every call returned. Any timeout makes it `timeout`. Anything else
+    is `unknown`."""
+    calls = [dict(c) for c in record.get('osascript', [])]
+    states = {c.get('state') for c in calls}
+    summary = ('timeout' if 'timeout' in states else
+               'returned' if calls and states == {'returned'} else 'unknown')
+    return {'error': (type(error).__name__ + ': ' + str(error))[:500], 'osascript': summary, 'calls': calls}
+
+
+def idle_probe(app):
+    """Read-only check that the application is executing no script. It sends no script and changes nothing.
+
+    Returns {'running': False, 'idle': True} when the application is not running, and {'running': True, 'idle':
+    True} when it answers a property read (`frontmost`) within 5 s, which it cannot do while a script holds its
+    event loop. idle is False when that read times out (-1712), and None (cannot tell) on any other answer. A cold
+    application is never launched."""
+    if app not in ('after-effects', 'photoshop'):
+        raise AdobeError('No idle probe for this application')
+    try:
+        running = subprocess.run(['osascript', '-e', 'get running of application id "' + APPS[app] + '"'],
+                                 capture_output=True, text=True, timeout=15)
+    except subprocess.TimeoutExpired:
+        return {'running': None, 'idle': None, 'detail': 'the running-state check timed out'}
+    if running.returncode:
+        return {'running': None, 'idle': None, 'detail': 'the running-state check failed: ' + running.stderr.strip()[:200]}
+    if running.stdout.strip().lower() != 'true':
+        return {'running': False, 'idle': True, 'detail': 'the application is not running'}
+    source = 'with timeout of 5 seconds\nget frontmost of application id "' + APPS[app] + '"\nend timeout'
+    try:
+        answer = subprocess.run(['osascript', '-e', source], capture_output=True, text=True, timeout=15)
+    except subprocess.TimeoutExpired:
+        return {'running': True, 'idle': False, 'detail': 'the application did not answer within 15 s'}
+    if answer.returncode == 0:
+        return {'running': True, 'idle': True, 'detail': 'the application answered a property read at once'}
+    if '-1712' in answer.stderr:
+        return {'running': True, 'idle': False, 'detail': 'the application is busy (AppleEvent timed out, -1712)'}
+    return {'running': True, 'idle': None, 'detail': 'the idle probe failed: ' + answer.stderr.strip()[:200]}
+
+
 @contextlib.contextmanager
 def application_operation(app, output_dir, reserve=512 * 1024**2, estimate=None):
     if app not in APPS:
@@ -220,15 +284,16 @@ def application_operation(app, output_dir, reserve=512 * 1024**2, estimate=None)
         atomic_json(lease, record)
         try:
             yield record
-        except BaseException:
+        except BaseException as error:
             record['state'] = 'uncertain'
+            record['cause'] = failure_cause(record, error)
             atomic_json(lease, record)
             raise
         else:
             lease.unlink()
 
 
-def readiness_probe(app, output_dir):
+def readiness_probe(app, output_dir, lease=None):
     """Fixed, read-only app probe. Caller must already hold its operation lease.
 
     Never launch a cold application or interpret osascript exit zero as JS success.
@@ -241,8 +306,7 @@ def readiness_probe(app, output_dir):
     marker = out / ('readiness-' + uuid.uuid4().hex + '.json')
     running_source = 'get running of application id "' + APPS[app] + '"'
     try:
-        running = subprocess.run(['osascript', '-e', running_source], capture_output=True,
-                                 text=True, timeout=15)
+        running = osascript(lease, 'readiness running-state', ['osascript', '-e', running_source], 15)
     except subprocess.TimeoutExpired as exc:
         raise AdobeError('Adobe running-state probe timed out; inspect app before retrying') from exc
     if running.returncode:
@@ -267,8 +331,7 @@ def readiness_probe(app, output_dir):
     source = ('on run argv\nset scriptPath to item 1 of argv\ntell application id "' + APPS[app]
               + '"\nDoScriptFile (POSIX file scriptPath)\nend tell\nend run')
     try:
-        result = subprocess.run(['osascript', '-e', source, str(probe_script)], capture_output=True,
-                                text=True, timeout=30)
+        result = osascript(lease, 'readiness script', ['osascript', '-e', source, str(probe_script)], 30)
     except subprocess.TimeoutExpired as exc:
         raise AdobeError('Adobe readiness script timed out; inspect startup/dialog state before retrying') from exc
     if result.returncode:
@@ -312,12 +375,11 @@ def run_script(app, script_path, output_dir, verify=None, pre_dispatch=None, est
         estimate = storage_plan.estimate('script_light')
     _attestation_key()      # a key problem must surface before Adobe is touched, not after it has run
     with application_operation(app, out, estimate=estimate) as lease:
-        readiness = readiness_probe(app, out)
+        readiness = readiness_probe(app, out, lease)
         if pre_dispatch is not None:
             pre_dispatch()
         try:
-            p = subprocess.run(['osascript', '-e', source, str(script)], capture_output=True,
-                               text=True, timeout=120)
+            p = osascript(lease, 'script', ['osascript', '-e', source, str(script)], 120)
         except subprocess.TimeoutExpired as e:
             raise AdobeError('Adobe timed out; result uncertain. Inspect app/report; do not retry.') from e
         if p.returncode:
