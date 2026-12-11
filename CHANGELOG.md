@@ -6,6 +6,12 @@ All notable changes to SPLICE87 (formerly Film Editor), by Lamadrid Labs. The fo
 - **MINOR**: new backward-compatible capabilities and integrations.
 - **MAJOR**: breaking changes, with migration instructions.
 
+## Unreleased
+
+### Fixed
+
+- The picture presence check now sees media that Premiere reports offline (#53). Native acceptance on Premiere 26.5.3 showed that an offline picture's timeline record and `get_clip_info` carry no offline field at all. Only `get_project_items` and `get_project_item_info` report `offline: true`. `media_presence.check_timeline` therefore passed a picture whose media had gone offline after import. The builder now passes the offline project-item IDs from one recursive `get_project_items` to the check, at checkpoints and at the final readback. `media_presence.py timeline` takes `--items ITEMS.json` for the same purpose. The fake connector gains `FAKE_ITEM_OFFLINE`, which reproduces the native shape.
+
 ## 1.31.0 — 2026-12-11
 
 Release notes: [docs/releases/1.31.0.md](docs/releases/1.31.0.md).
