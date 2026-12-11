@@ -141,6 +141,15 @@ class Classification(Base):
         projects = [p.name for p in C.project_files(self.root, include_unverified_projects=True)]
         self.assertNotIn("._fixture.prproj", projects)
 
+    def test_storage_prproj_files_applies_the_same_appledouble_filter(self):
+        import storage
+        self.write("editing/Film.prproj", b"<PremiereData/>", old=False)
+        self.write("editing/._Film.prproj", b"\x00\x05\x16\x07\x00\x02\x00\x00Mac OS X        ", old=False)
+        self.write("editing/._Other.prproj", b"<PremiereData/>", old=False)   # named ._ but no magic: still a project
+        names = sorted(p.name for p in storage.prproj_files(self.root / "editing"))
+        self.assertEqual(names, ["._Other.prproj", "Film.prproj"])
+        self.assertIs(C.is_appledouble, storage.is_appledouble, "one filter, not two")
+
     def test_a_dot_underscore_project_that_is_not_appledouble_still_blocks(self):
         self.write("._fixture.prproj", b"<PremiereData>", old=False)
         report = SP.retention_report(self.root)

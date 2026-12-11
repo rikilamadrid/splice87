@@ -310,21 +310,9 @@ def in_retention(rel):
     return fold(rel).startswith(fold(RETENTION_DIR) + "/")
 
 
-APPLEDOUBLE_MAGIC = b"\x00\x05\x16\x07"
-
-
-def is_appledouble(path):
-    """Is PATH the AppleDouble companion (`._<name>`) macOS writes beside a file on exFAT, FAT and network volumes?
-    Both the name and the AppleDouble magic must match: anything else named `._*` is still a file of the production,
-    and still blocks when it cannot be read."""
-    path = Path(path)
-    if not path.name.startswith("._"):
-        return False
-    try:
-        with path.open("rb") as stream:
-            return stream.read(4) == APPLEDOUBLE_MAGIC
-    except OSError:
-        return False
+# One AppleDouble filter (name plus magic), kept in storage.py beside prproj_files, which applies it too.
+APPLEDOUBLE_MAGIC = S.APPLEDOUBLE_MAGIC
+is_appledouble = S.is_appledouble
 
 
 def project_classes(files, root=None):
