@@ -1129,13 +1129,14 @@ def _bind(files):
     return out
 
 
-def authorize(prod, operation, subjects, approved_by, basis, by, scope=None, bind=(), vault_config=None):
+def authorize(prod, operation, subjects, approved_by, basis, by, scope=None, bind=(), vault_config=None,
+              inspector=None):
     """Record the director's authorization for OPERATION on SUBJECTS (idempotent: the same operation, subjects and
     bindings is the same authorization)."""
     if not (operation and approved_by and basis and by):
         raise Refused("an authorization needs --operation, --approved-by, --basis (the director's words) and --by")
     prod = Path(prod).expanduser()
-    doc = load_any(prod, vault_config)
+    doc = load_any(prod, vault_config, inspector)
     subjects = list(dict.fromkeys(subjects))
     bindings = _bind(bind)
     aid = _auth_id(operation, subjects, {k: v["sha256"] for k, v in bindings.items()})
@@ -1147,6 +1148,10 @@ def authorize(prod, operation, subjects, approved_by, basis, by, scope=None, bin
              "approved_by": approved_by, "basis": basis, "recorded_by": by, "at": now(), "status": "active"}
     auths.append(entry)
     doc.pop("unrecorded", None)
+    if not state_path(prod).is_file() and doc.get("state") in ("local-cleanup", "archived"):
+        V.write_json(record_path(doc, vault_config, inspector), doc)      # the folder is gone: the vault record is authoritative
+        update_index(prod, doc, local_present=False)
+        return doc, entry
     doc = save(prod, doc)
     update_index(prod, doc, local_present=True)
     return doc, entry
@@ -1175,13 +1180,31 @@ def find_authorization(doc, operation, subjects=()):
     return None
 
 
-def consume_authorization(prod, aid, by, note=None):
-    doc = load(prod)
+CLOSEOUT_OPERATIONS = ("archive-records", "local-reclaim", "mark-archived")
+
+
+def _consume(doc, ids, by, note=None):
+    hit = False
     for a in doc.get("authorizations") or []:
-        if a["id"] == aid and a["status"] == "active":
+        if a["id"] in ids and a["status"] == "active":
             a.update(status="consumed", consumed_at=now(), consumed_by=by, **({"consumed_note": note} if note else {}))
+            hit = True
+    return hit
+
+
+def consume_authorization(prod, aid, by, note=None, vault_config=None, inspector=None):
+    """Mark an authorization consumed: in the local record, or (production folder gone after Archived) in the
+    record beside the vault archive."""
+    if state_path(prod).is_file():
+        doc = load(prod)
+        if _consume(doc, {aid}, by, note):
             doc.pop("unrecorded", None)
-            return save(prod, doc)
+            doc = save(prod, doc)
+        return doc
+    doc = load_any(prod, vault_config, inspector)
+    if _consume(doc, {aid}, by, note):
+        V.write_json(record_path(doc, vault_config, inspector), doc)
+        update_index(prod, doc, local_present=False)
     return doc
 
 
@@ -1292,6 +1315,8 @@ def transition(prod, to, by, pol, note=None, approved_by=None, deliverables=(), 
         if rep.get("relocated"):
             doc["relocated"] = rep["relocated"]      # survives the cleanup that removes the local links
     if to == "archived":
+        _consume(doc, {a["id"] for a in doc.get("authorizations") or [] if a["operation"] in CLOSEOUT_OPERATIONS},
+                 by, "the production was archived")
         left, kept = remaining_local(prod, doc)
         if left:
             raise Refused(f"Archived refused — local cleanup is not complete: {len(left)} files remain "
@@ -1535,6 +1560,12 @@ def main(argv=None):
     s.add_argument("--basis", required=True, help="the director's words")
     s.add_argument("--by", required=True, help="who records it")
     s.add_argument("--vault-config")
+    s = sub.add_parser("consume", help="mark an authorization used (operations that do not do it themselves)")
+    s.add_argument("--project", required=True)
+    s.add_argument("--id", required=True)
+    s.add_argument("--by", required=True)
+    s.add_argument("--note")
+    s.add_argument("--vault-config")
     s = sub.add_parser("authorizations", help="list recorded authorizations and whether each still applies")
     s.add_argument("--project", required=True)
     s.add_argument("--vault-config")
@@ -1593,6 +1624,11 @@ def main(argv=None):
             doc, e = authorize(prod, a.operation, a.subject, a.approved_by, a.basis, a.by, a.scope, a.bind,
                                a.vault_config)
             print(f"authorization {e['id']}: {e['operation']} ({len(e['subjects'])} subjects) — {authorization_status(e)}")
+            return 0
+        if a.cmd == "consume":
+            doc = consume_authorization(prod, a.id, a.by, a.note, a.vault_config)
+            print(f"authorization {a.id}: " + next((x["status"] for x in doc.get("authorizations") or []
+                                                     if x["id"] == a.id), "not found"))
             return 0
         if a.cmd == "authorizations":
             doc = load_any(prod, a.vault_config)

@@ -491,13 +491,22 @@ class LifecycleRecords(Base):
         self.clear_local(keep_state=True)
         self.closeout_records()                               # the reclaim wrote its own journal afterwards
         (self.prod / ".film-editor" / "cleanup" / "plan-1" / "journal.jsonl").write_text('{"event": "done"}\n')
+        for op in ("local-reclaim", "mark-archived"):
+            L.authorize(self.prod, op, ["Synthetic Trip"], "director", "Yes.", "test agent")
         doc, removed = self.set("archived")
         self.assertEqual(doc["state"], "archived")
         self.assertFalse(self.prod.exists())
         self.assertEqual(len(doc["records_archives"]), 2)     # local-cleanup snapshot, then the final one
         final = self.volume / doc["records_archives"][-1] / "data" / "cleanup/plan-1/journal.jsonl"
         self.assertEqual(final.read_text(), '{"event": "done"}\n')
+        self.assertEqual({x["status"] for x in doc["authorizations"]}, {"consumed"})
         bucket = next(self.trash.iterdir())
+        _, late = L.authorize(self.prod, "restore", ["Synthetic Trip"], "director", "Later.", "test agent",
+                              vault_config=self.vcfg, inspector=self.inspector)
+        self.assertFalse(self.prod.exists())                  # recorded beside the vault archive, no local folder
+        L.consume_authorization(self.prod, late["id"], "test agent", vault_config=self.vcfg, inspector=self.inspector)
+        side = json.loads((self.volume / "Productions/Synthetic Trip/lifecycle.json").read_text())
+        self.assertEqual([x["status"] for x in side["authorizations"] if x["id"] == late["id"]], ["consumed"])
         self.assertTrue((bucket / "handoffs.jsonl").is_file())  # recoverable, never deleted
         side = json.loads((self.volume / "Productions/Synthetic Trip/lifecycle.json").read_text())
         self.assertEqual(side["records_archives"], doc["records_archives"])
