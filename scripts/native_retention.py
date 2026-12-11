@@ -470,8 +470,11 @@ def decide(root, sequences, *, active=(), project_file=None, keep=2, film=None, 
             if len(top) >= keep:
                 break
         newest = max(top) if top else None
+        # Waived: only named sequences that are older than the newest verified version and are not verified
+        # themselves (a verified older version is a rollback, whatever `top` stopped at).
         waived = {d["id"] for d in members if fold(d["name"]) in authorized and newest is not None
-                  and d["ident"]["version"] < newest and d["ident"]["version"] not in top}
+                  and d["ident"]["version"] < newest and d["ident"]["version"] not in top
+                  and not verified_edition(root, project_file, d, records.get(d["ident"]["version"], {}), only_format)}
         for d in members:
             if d["id"] in waived:
                 d["authorization"] = authorized[fold(d["name"])]
@@ -486,7 +489,10 @@ def decide(root, sequences, *, active=(), project_file=None, keep=2, film=None, 
             ev = evidence.get(d["id"]) or {}
             d["role"] = auth["roles"].get(n)
             if d.get("authorization"):
-                if d["role"] in ("current", "approved", "in-flight"):
+                # The authorization releases superseded versions and failed builds (never recorded in
+                # versions.json); any other role the version authority gives (current, approved, in-flight,
+                # rollback, unverified) still keeps the sequence.
+                if not (n in auth["superseded"] or d["role"] is None):
                     keep_(d, "kept by the version authority (%s) despite the authorization" % d["role"])
                 continue
             if n not in auth["superseded"]:
@@ -740,14 +746,15 @@ def director_authorized(root):
 
 
 def consume_authorizations(root, rep, names_before):
-    """An authorization is consumed once none of its sequences remains in the project."""
-    removed = {fold(r["name"]) for r in rep["removed"]}
-    present = {fold(n) for n in names_before}
+    """An authorization is consumed by the first completed apply that acted on it, even if some named sequences
+    stayed protected: the director saw those sequences as they were then, so a later rebuild under the same name
+    must never inherit the authorization. A paused or failed apply consumes nothing (its resume needs it)."""
+    if rep.get("paused") or rep.get("error"):
+        return []
     used = {r.get("authorization") for r in rep["remove"] if r.get("authorization")}
     done = []
     for x in (L.load(root).get("authorizations") or []):
-        if x["id"] in used and x["status"] == "active" and \
-                all(fold(n) in removed or fold(n) not in present for n in x["subjects"]):
+        if x["id"] in used and x["status"] == "active":
             L.consume_authorization(root, x["id"], "native_retention.py apply", f"run {rep.get('plan_id')}")
             done.append(x["id"])
     return done

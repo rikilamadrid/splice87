@@ -277,8 +277,11 @@ class ExclusivePublish(unittest.TestCase):
         self.assertEqual(sorted(EP.sweep(self.dir)), sorted([abandoned.name, stale_lock.name]))
         self.assertTrue(live.exists())
         old = time.time() - EP.STALE_PARTIAL_S - 60
-        os.utime(live, (old, old))
-        self.assertEqual(EP.sweep(self.dir), [live.name])          # a day-old partial is abandoned whoever owns it
+        os.utime(live, (old, old))                                 # copystat's old mtime: ctime is still fresh
+        self.assertEqual(EP.sweep(self.dir), [])
+        later = time.time() + EP.STALE_PARTIAL_S + 60
+        with mock.patch.object(EP.time, "time", return_value=later):
+            self.assertEqual(EP.sweep(self.dir), [live.name])      # untouched for a day: abandoned whoever owns it
 
     def test_a_stale_lock_is_reclaimed_and_a_live_one_waits_then_refuses(self):
         key = EP.hashlib.sha256(self.dst.name.casefold().encode()).hexdigest()[:16]

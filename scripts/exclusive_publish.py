@@ -98,14 +98,17 @@ def _owner(path):
 
 
 def _stale(path, max_age):
+    """Abandoned: its owner process is gone, or it has not been touched for MAX_AGE (a recycled pid after a crash).
+    Age counts from the later of mtime and ctime: a staged partial carries its source's old mtime after copystat,
+    but utime cannot set ctime back, so a live publish's partial never looks old."""
     try:
-        age = time.time() - path.lstat().st_mtime
+        st = path.lstat()
     except FileNotFoundError:
         return False
     pid = _owner(path)
     if pid is not None and pid != os.getpid() and not _alive(pid):
         return True
-    return age > max_age
+    return time.time() - max(st.st_mtime, st.st_ctime) > max_age
 
 
 def sweep(directory):
@@ -169,8 +172,6 @@ def _stage_copy(src, directory, expected_sha256=None):
         if os.stat(partial).st_size != after.st_size or _sha256(partial) != digest.hexdigest():
             raise OSError(errno.EIO, 'copy does not match its source (size or SHA-256); nothing published',
                           os.fspath(partial))
-        with contextlib.suppress(OSError):
-            shutil.copystat(src, partial)    # mode and times, as a hard link would keep them
     except BaseException:
         partial.unlink(missing_ok=True)
         raise
@@ -189,18 +190,40 @@ def _publish_lock(out):
             break
         except FileExistsError:
             if _stale(lock, STALE_LOCK_S):
-                with contextlib.suppress(FileNotFoundError):
-                    lock.unlink()
+                _break_stale_lock(lock)
                 continue
             if time.monotonic() > deadline:
                 raise OSError(errno.EBUSY, 'another publish of this name is in progress', os.fspath(out))
             time.sleep(0.05)
+    token = f'{os.getpid()} {os.urandom(8).hex()}\n'
     try:
-        os.write(fd, f'{os.getpid()}\n'.encode())
+        os.write(fd, token.encode())
         os.close(fd)
         yield
     finally:
-        lock.unlink(missing_ok=True)
+        with contextlib.suppress(OSError):
+            if lock.read_text() == token:        # never remove a lock another publisher holds now
+                lock.unlink()
+
+
+def _break_stale_lock(lock):
+    """Move a stale lock aside atomically, then confirm it was the stale one. If another publisher replaced it in
+    between (we moved a live lock), put it back exclusively and let the caller wait."""
+    aside = lock.with_name(f'{lock.name}.{os.getpid()}-{os.urandom(4).hex()}.broken')
+    try:
+        os.rename(lock, aside)
+    except FileNotFoundError:
+        return
+    try:
+        if _stale(aside, STALE_LOCK_S):
+            return
+        content = aside.read_bytes()
+        with contextlib.suppress(FileExistsError):
+            fd = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            os.write(fd, content)
+            os.close(fd)
+    finally:
+        aside.unlink(missing_ok=True)
 
 
 def _checked_rename(path, out):
@@ -251,10 +274,13 @@ def _publish_copied(src, out, expected_sha256=None):
     _refuse_existing(out)                     # fail before copying a large file for nothing
     partial = _stage_copy(src, out.parent, expected_sha256)
     try:
-        return 'copy+' + _finalize(partial, out)
+        how = 'copy+' + _finalize(partial, out)
     except BaseException:
         partial.unlink(missing_ok=True)
         raise
+    with contextlib.suppress(OSError):
+        shutil.copystat(src, out)        # mode and times, as a move would keep them; only once published, so a
+    return how                           # partial in flight always has a fresh mtime and is never swept as stale
 
 
 def publish(src, out, allow_copy=True):

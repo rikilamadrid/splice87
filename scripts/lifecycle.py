@@ -123,8 +123,14 @@ def validate(doc):
             for a in au:
                 if not isinstance(a, dict) or not all(isinstance(a.get(k), str) and a.get(k) for k in AUTH_REQUIRED) \
                         or a.get("status") not in AUTH_STATUSES or not isinstance(a.get("subjects"), list) \
-                        or not isinstance(a.get("bindings", {}), dict):
+                        or not all(isinstance(x, str) and x for x in a["subjects"]) \
+                        or not isinstance(a.get("bindings", {}), dict) \
+                        or not all(isinstance(v, dict) and isinstance(v.get("sha256"), str) and isinstance(v.get("path"), str)
+                                   for v in (a.get("bindings") or {}).values()):
                     errs.append(f"authorization {a.get('id') if isinstance(a, dict) else a!r} is malformed")
+            ids = [a.get("id") for a in au if isinstance(a, dict)]
+            if len(ids) != len(set(ids)):
+                errs.append("authorization ids must be unique")
     oa = doc.get("originals_archives")
     if oa is not None:
         if not isinstance(oa, list) or not all(isinstance(x, str) and x for x in oa):
@@ -1069,6 +1075,21 @@ def records_changed(prod, doc, vroot):
     return out
 
 
+def _records_ready(prod, doc, vault_config=None, inspector=None):
+    """The records snapshot index and the production volume's Trash, or Refused. Checked before the Archived record
+    is written, so a refusal never leaves the vault saying Archived while the local state says otherwise."""
+    vroot, _ = vault_root(vault_config, inspector)
+    problems = []
+    records = _records_index(vroot, doc, problems)
+    if problems:
+        raise Refused("Archived refused — " + "; ".join(problems))
+    trash = V.default_trash(Path(prod) / RECORDS_DIR)
+    if trash is None or not trash.is_dir():
+        raise Refused("Archived refused — no Trash folder on the production volume for the lifecycle records "
+                      "(open the volume in Finder and move any file to the Trash once to create it)")
+    return records, trash
+
+
 def retire_records(prod, doc, vault_config=None, inspector=None):
     """After the Archived record is written: move the local lifecycle records, each identical to the latest records
     snapshot on the vault, to the production volume's Trash (recoverable). Anything that differs stays and is
@@ -1076,14 +1097,7 @@ def retire_records(prod, doc, vault_config=None, inspector=None):
     src = Path(prod) / RECORDS_DIR
     if not doc.get("records_archives") or src.is_symlink() or not src.is_dir():
         return [], []
-    vroot, _ = vault_root(vault_config, inspector)
-    problems = []
-    records = _records_index(vroot, doc, problems)
-    if problems:
-        raise Refused("Archived refused — " + "; ".join(problems))
-    trash = V.default_trash(src)
-    if trash is None or not trash.is_dir():
-        raise Refused("Archived refused — no Trash folder on the production volume for the lifecycle records")
+    records, trash = _records_ready(prod, doc, vault_config, inspector)
     bucket = Path(trash) / f"SPLICE 87 lifecycle records {Path(doc['records_archives'][-1]).name}"
     moved, differ = [], []
     for fp in list(walk(src)):
@@ -1141,9 +1155,12 @@ def authorize(prod, operation, subjects, approved_by, basis, by, scope=None, bin
     bindings = _bind(bind)
     aid = _auth_id(operation, subjects, {k: v["sha256"] for k, v in bindings.items()})
     auths = doc.setdefault("authorizations", [])
-    old = next((a for a in auths if a["id"] == aid), None)
-    if old and old["status"] == "active":
+    old = next((a for a in auths if a["id"] == aid and a["status"] == "active"), None)
+    if old:
         return doc, old
+    ids = {a["id"] for a in auths}
+    if aid in ids:                     # the same answer again after the first was used or revoked: a new record
+        aid = next(f"{aid}-{n}" for n in range(2, 10 ** 6) if f"{aid}-{n}" not in ids)
     entry = {"id": aid, "operation": operation, "subjects": subjects, "scope": scope or "", "bindings": bindings,
              "approved_by": approved_by, "basis": basis, "recorded_by": by, "at": now(), "status": "active"}
     auths.append(entry)
@@ -1366,6 +1383,7 @@ def archive_record(prod, doc, vault_config=None, inspector=None):
         changed = records_changed(prod, doc, vault_root(vault_config, inspector)[0])
         if changed:
             raise Refused("Archived refused — lifecycle records changed after their snapshot: " + ", ".join(changed[:8]))
+        _records_ready(prod, doc, vault_config, inspector)   # every refusal retire_records could raise, before writing
     V.write_json(target, doc)          # beside manifest.json, outside data/ (or in .provenance/): the archive verifies
     removed = []
     if kept:

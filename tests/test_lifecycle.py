@@ -511,6 +511,20 @@ class LifecycleRecords(Base):
         side = json.loads((self.volume / "Productions/Synthetic Trip/lifecycle.json").read_text())
         self.assertEqual(side["records_archives"], doc["records_archives"])
 
+    def test_no_trash_on_the_volume_refuses_before_anything_is_recorded(self):
+        self.to_approved()
+        self.archive()
+        self.closeout_records()
+        self.set("local-cleanup", archive="Productions/Synthetic Trip")
+        self.clear_local(keep_state=True)
+        self.closeout_records()
+        with mock.patch.object(V, "default_trash", return_value=None):   # a fresh drive with no .Trashes yet
+            with self.assertRaisesRegex(L.Refused, "no Trash folder"):
+                self.set("archived")
+        self.assertEqual(L.load(self.prod)["state"], "local-cleanup")
+        side = self.volume / "Productions/Synthetic Trip/lifecycle.json"
+        self.assertFalse(side.exists() and json.loads(side.read_text())["state"] == "archived")
+
     def test_records_changed_after_their_snapshot_are_reported(self):
         self.to_approved()
         self.archive()

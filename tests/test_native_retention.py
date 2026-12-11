@@ -378,7 +378,15 @@ class DirectorAuthorization(Fake):
         self.assertIn("nested in a kept sequence", kept["Film v02"])
         self.assertIn("insufficient verified versions", kept["Film v05"])
         self.assertIn("insufficient verified versions", kept["Film v03"])
-        self.assertEqual(self.auths()[0]["status"], "active")     # not every named sequence went: not consumed
+        self.assertEqual(self.auths()[0]["status"], "consumed")   # used once: a rebuilt v05 never inherits it
+
+    def test_an_authorization_never_releases_a_verified_or_unverified_version(self):
+        self.seed([f"Film v0{n}" for n in range(1, 9)], active="s8")
+        self.versions({"*": {"validated": [6, 7, 8]}})
+        self.authorize(["Film v06", "Film v01"])                  # v06 is a verified rollback-capable version
+        rc, rep, err = self.cli("plan")
+        self.assertEqual(rc, 0, err)
+        self.assertNotIn("Film v06", [r["name"] for r in rep["remove"]])
 
 
 class Dependencies(Fake):

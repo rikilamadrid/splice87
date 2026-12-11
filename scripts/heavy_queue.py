@@ -116,18 +116,35 @@ def slot(slots, home=None, poll=5.0, sleep=time.sleep, pool="heavy"):
         sleep(poll)
 
 
+DEFAULT_JOB_TIMEOUT_S = 6 * 3600     # a hung job must not hold a machine-wide slot forever (CONTRIBUTING)
+
+
 def run_job(job):
+    """Run one job with a timeout (job "timeout_s", default 6 h). Output streams to the job's "log" file (or a
+    temporary file), never into memory; the report keeps its last 2,000 characters."""
+    import tempfile
     cmd = list(job["cmd"])
     timed = Path("/usr/bin/time").exists() and sys.platform == "darwin"
     env = dict(os.environ, **{k: str(v) for k, v in (job.get("env") or {}).items()})
+    timeout = float(job.get("timeout_s") or DEFAULT_JOB_TIMEOUT_S)
+    log_path = Path(job["log"]) if job.get("log") else None
     t0 = time.time()
-    p = subprocess.run((["/usr/bin/time", "-l"] if timed else []) + io_prefix(job.get("class")) + cmd,
-                       cwd=job.get("cwd"), env=env,
-                       capture_output=True, text=True)
-    m = re.search(r"(\d+)\s+maximum resident set size", p.stderr or "")
-    return {"exit": p.returncode, "seconds": round(time.time() - t0, 1),
+    with (open(log_path, "w+") if log_path else tempfile.TemporaryFile("w+")) as out:
+        try:
+            code = subprocess.run((["/usr/bin/time", "-l"] if timed else []) + io_prefix(job.get("class")) + cmd,
+                                  cwd=job.get("cwd"), env=env, stdout=out, stderr=subprocess.STDOUT,
+                                  text=True, timeout=timeout).returncode
+        except subprocess.TimeoutExpired:
+            code = 124
+            out.write(f"\nheavy_queue: timed out after {timeout:.0f} s\n")
+        out.flush()
+        size = out.seek(0, os.SEEK_END)
+        out.seek(max(0, size - 64 * 1024))
+        tail = out.read()
+    m = re.search(r"(\d+)\s+maximum resident set size", tail)
+    return {"exit": code, "seconds": round(time.time() - t0, 1),
             "peak_rss_mb": round(int(m.group(1)) / 1048576) if m else None,
-            "tail": ((p.stdout or "") + (p.stderr or ""))[-2000:]}
+            "tail": tail[-2000:], **({"log": str(log_path)} if log_path else {})}
 
 
 def run(queue, state_path, slots=1, min_free=35, min_swap_mb=512, poll=30.0, home=None,
