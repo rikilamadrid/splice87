@@ -105,7 +105,9 @@ These are restrained starting values, not aesthetic prohibitions. Anticipation, 
 | 9:16, 1080×1920 | x 90–990, y 270–1250; titles inside the central 1080×1350 | title 90–140 px on stacked lines, minimum 40 |
 | 1:1, 1080×1080 | 72 px margins | as 16:9, checked at phone size |
 
-The 9:16 figures are a cautious reading of third-party guides, because Instagram publishes no official safe zones. Check the Reel in the app preview.
+The 9:16 figures are a cautious reading of third-party guides, because Instagram publishes no official safe zones. Check the Reel in the app preview. Every component of one film (titles, state or chapter cards, stamps, maps) uses this **one** mask: a component keeping its own constants is how a card ends up at 80–98 % of the height, in the caption zone.
+
+**Nothing before the entrance.** No part of a layer, including its shadow, glow or ink pool, is drawn before its entrance or after its exit; a blurred shadow of unrevealed text reads as a ghost. Check exported frames just before each entrance, and check every overlay on the export over its whole on-screen time, across cuts, against faces and signs.
 
 Recompose for each format; never scale a 16:9 graphic into 9:16. `--size` renders the same spec at another shape, which is right for centred single lines only. The sandbox chapter card at 104 px nearly touches the edges at 1080 wide: for portrait, give it its own spec with stacked lines or a smaller size. Legibility comes from a darker shot, a better placement, or a soft local scrim shaped to the letters with a fine contour (see "Text on footage" below), not from offset drop shadows, boxes, bands or heavy strokes.
 

@@ -18,6 +18,10 @@ Walter Murch's order of priority, most important first: **emotion, story, rhythm
 - **Line of the film.** Write each sequence as "X, but Y, therefore Z". If two sequences connect only by "and then", reorder, merge or drop one.
 - **Energy curve first.** Label sections fast, medium or still. Shape contrasts around the story; consecutive quiet sections and gentle changes are valid when intentional.
 - **Cold open.** Start on a striking image, an action, or sound over black. No logo sting, no best-of trailer. Title after 5–15 s (1–3 s for a Reel), on a phrase boundary.
+  - *Exception the director may choose for a long travel film:* a teaser of close-ups, reactions and changes of scale (no arrival graphics, nothing that spends a later payoff), reaching the title and the journey's map within about 25–30 s. Propose it as an option; never assume it.
+- **Screen time follows meaning.** A meaningful place earns its time by trimming redundant material elsewhere, not by rushing it; a graphic is held as long as what it carries (a route, dates, distance) takes to read.
+- **Humour from real action.** Jokes are cut from the same take: an insert or punch-in on the reaction, a beat to land, no faked action and no cartoon effect.
+- **Do not change what was approved.** Before revising a sequence, compare against the approved version; a note on one passage is not permission to rework another. Never end on two versions of the same idea.
 - **Setup and payoff.** Choose a place, object, gesture or sound; show it early in a clean 2–3 s beat; return to it changed near the end and hold it longer.
 - **Motifs.** Find three to five recurring images while logging (hands, windows, a colour, water). Let recurrence develop meaning; do not force a minimum number of appearances. Tag them in the catalogue.
 - **Scene arcs.** Start each sequence on its most intriguing shot, not its widest. End it on an image or sound that hands over to the next.

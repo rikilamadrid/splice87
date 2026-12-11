@@ -74,6 +74,7 @@ Inspect both sides first: loudness difference, noise floor, frequency balance, p
 | Peak → reveal, or a time jump | deliberate silence (room tone), then a designed entry | 0.3–1.5 s of quiet; the entry is not a hard hit unless designed |
 | Incoming material much brighter (presence or air +3 dB) | selective EQ automation: a 2–5 kHz or shelf cut that relaxes over the first seconds | −2 to −4 dB, 1–3 s release |
 | Clip ends abruptly (gate: "abrupt cut-off") | a short fade-out, or extend into a handle and crossfade | 10–40 ms minimum |
+| A music cue enters after natural sound or silence | never cold on its accent: bring in the cue's own preceding bars from far below (about −25 dB), rising to a few dB under the accent | 2–6 s, eased; an entry flagged over the +4 LU limit is a defect to fix, not a note for the director |
 
 Never use the same duration and curve everywhere. If two adjacent transitions in a passage end up identical, check that the material calls for it.
 

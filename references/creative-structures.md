@@ -65,6 +65,8 @@ A vertical film is its own film with its own organising idea, not a cut-down of 
 
 **Not when.** The director asked for a straight adaptation (a trailer for the long film); then say so in the treatment.
 
+**Chronology-bound journeys.** When the film's story *is* its route (a road trip in order), the vertical version may keep the horizontal order. It still needs its own hook (fast, 1–3 s shots), its own music edit, its own composition and map scale (closer regional maps, bigger stamps) and its own loop ending; up to about 3 minutes is acceptable when the director asks for it. Say in the treatment that the order is shared and why.
+
 ## 5. Multi-panel subject-aware framing
 
 A panel is a crop; it can lose its subject like any crop.

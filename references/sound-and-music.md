@@ -45,6 +45,9 @@ Music is one voice among several, not wallpaper. Read the sound designer's foreg
 - **No mechanical ducking:** recessions are gentle curves with reasons (`sound-mixing.md` §3). Prefer music as editable segments with keyframes. Final-level stems are an allowed delivery route when the NLE cannot host the automation (see `sound-mixing.md` §9): deliver the stem together with the envelope as a keyframe list, and mute the originals.
 - **Make a commercial track feel edited into the film:** splices on matching bars (§3), crossfades on bar lines, its own ending at the film's end.
 - The music editor writes `music-vNN.json`: segments (src_in, rec_in, rec_out), crossfades and volume curves in dB, each with a one-line reason.
+- **Audition openers per format before the build:** cut 15–20 s auditions of two or three candidates on the real opening picture, for each format separately. A landscape teaser cue rarely works unchanged as a vertical opener, and a candidate whose recorded risk matches a known sensitivity in `~/.splice87/sonic-profile.md` (for example harsh, loud, aggressive) is not shipped. "Bold" and "energetic" are not "aggressive".
+- **Replace music by slot.** Tie each music note to one slot; keep approved cues and move them as blocks with their picture. Separate unrelated cues with a passage of location sound and J/L handles rather than crossfading cue into cue. After a replacement, re-check what depends on the cue: reprises, credits and the rights list.
+- **Room bed before effects.** Give soundless footage (stills, silent clips, graphics) a room or place bed first, then add only the effects that have a job; group repeated gestures instead of sounding each one.
 
 ## 5. Sound design and mix
 

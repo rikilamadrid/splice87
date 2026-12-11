@@ -22,6 +22,9 @@ python3 -I "$SKILL_DIR/scripts/photo_ingest.py" report --project "<project root>
 
 ## Verified and inferred metadata
 
+For any still used large (a cover, a print, a full-frame photo beat) use the camera original at full resolution, never a frame grabbed from an old edit; an old edit is evidence of what was filmed, not of when.
+
+
 Verified, from the file's own EXIF: capture time (`DateTimeOriginal` plus the offset when the camera wrote one), camera make and model, orientation, pixel size and GPS. South and west are negative. A GPS of 0,0 is a camera with no fix, not a place, and is dropped.
 
 Nothing else is inferred. A photo with no EXIF has `captured: null` and `gps: null`; `date_evidence` and `place_evidence` say what each value came from (`EXIF DateTimeOriginal`, `EXIF GPS`, or null). The album name is `album_label`: the director's grouping, never a verified place or date. Do not caption a photo with a place or date unless the evidence field backs it or the director gave it; say which in the credit or note.

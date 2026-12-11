@@ -8,6 +8,8 @@ Load this for stage 2 (ingestion and technical analysis), stage 3 (visual review
 - **Local only.** The scripts read the footage through ffprobe/ffmpeg and write only to `<project root>/.film-editor/`. `analyze_footage.py` refuses a cache inside the footage folder; keep every script's output dir under `.film-editor/`. It stops if free space is below `--min-free-gb` (default 2 GB).
 - **Viewing is a separate permission.** Opening a frame, contact sheet or audio file in any agent session (Claude Code or Codex) sends it to a cloud model. Do it only if `editing/state.md` records "Cloud visual review: allowed" for this project and this environment. Otherwise work from numbers plus the director's notes (see "Visual review" below).
 - **Originals stay untouched.** No proxies, transcodes, renames or copies unless the director asks.
+- **Walk the originals before trusting an index.** Search every mounted original-media root recursively, folder by folder, before relying on catalogues, Apple Photos or old edits; mark each event the brief names as found or blocked. A failed access (no library permission, an unmounted drive) is a blocker to retry, never an empty result, and what each source covered is recorded so the next session does not repeat or skip it.
+- **Anchor a remembered moment to a verified event.** Use the nearest verified event's time window and file-number range, search the raw folders around it, view candidates at full resolution, and report the match with its runners-up.
 
 ## Workspace
 
@@ -102,6 +104,7 @@ Outputs:
 - **Duplicate groups mean similar, not redundant.** Groups gather same-location takes; choosing between them is editorial. Synthetic tests grouped every clip cut from one texture, which is the intended behaviour.
 - **Candidate segments favour stillness.** They will miss the one great moment inside a messy take. Always read them alongside the director's notes.
 - Measurements on very short clips (< 1 s) are thin; say so rather than ranking them.
+- **Capture dates are not all equal.** Container dates on transferred or re-exported files are processing times. A camera whose clock was never set is rejected as date evidence, not corrected. Check each camera against another device at the same event and record the offset per trip; prefer the camera original and its QuickTime creation date.
 
 ## 3. Visual review and shot catalogue (stage 3)
 
