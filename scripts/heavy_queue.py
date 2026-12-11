@@ -11,12 +11,21 @@ unlimited simultaneous execution:
 - Measured: each job runs under /usr/bin/time -l; its wall time and peak resident memory are recorded.
 - Resumable: finished jobs are checkpointed in the state file and skipped when the queue is run again, so an
   interrupted queue resumes where it stopped instead of starting over. A failed job stays failed until rerun.
+- Disk I/O classes: a job with "class": "background" (a long verification, a bulk copy, an index build) runs under
+  macOS background I/O and CPU policy (taskpolicy -b) in its own slot pool, beside the foreground slot. The kernel
+  then gives it the whole drive when nothing else needs it and delays its I/O when a foreground job (a render, an
+  export) reads or writes. Measured on two USB drives during a 214 GB archive verification: at default priority the
+  verification halved a render-shaped reader on the same drive (41 -> 18 MB/s); in background the reader got
+  38-39 MB/s back while the verification kept about 95 % of its own rate. `background --pid PID` demotes a job
+  that is already running, without restarting it or losing its checkpoints.
 
 Usage:
   heavy_queue.py run --queue jobs.json --state state.json [--slots 1] [--min-free 35] [--min-swap-mb 512]
   heavy_queue.py status --state state.json
+  heavy_queue.py background --pid PID [--undo]
 
-jobs.json: {"jobs": [{"name": "O1", "cmd": ["python3", "exp.py", "O1"], "cwd": "/path", "env": {"K": "V"}}]}
+jobs.json: {"jobs": [{"name": "O1", "cmd": ["python3", "exp.py", "O1"], "cwd": "/path", "env": {"K": "V"},
+                       "class": "foreground" | "background"}]}
 """
 import argparse
 import contextlib
@@ -62,10 +71,29 @@ def gate_ok(min_free, min_swap_mb, free=memory_free_pct, swap=swap_free_mb):
     return True, f"memory free {f}%, swap free {s} MB"
 
 
+def io_prefix(job_class, platform=sys.platform):
+    """The command prefix that applies a job's disk I/O class: background I/O and CPU on macOS, idle I/O class and
+    low CPU priority on Linux, nothing for foreground jobs."""
+    if job_class != "background":
+        return []
+    if platform == "darwin":
+        return ["taskpolicy", "-b"]
+    if platform.startswith("linux"):
+        return ["ionice", "-c", "3", "nice", "-n", "19"]
+    return []
+
+
+def demote(pid, undo=False, platform=sys.platform):
+    """Move a running job (and the children it starts afterwards) to background I/O and CPU, or back."""
+    if platform != "darwin":
+        raise SystemExit("background --pid needs macOS taskpolicy")
+    subprocess.run(["taskpolicy", "-B" if undo else "-b", "-p", str(int(pid))], check=True)
+
+
 @contextlib.contextmanager
-def slot(slots, home=None, poll=5.0, sleep=time.sleep):
-    """Hold one of `slots` machine-wide heavy-job slots for the duration of the block."""
-    d = Path(home or data_home()) / "state" / "heavy-slots"
+def slot(slots, home=None, poll=5.0, sleep=time.sleep, pool="heavy"):
+    """Hold one of `slots` machine-wide slots of a pool (heavy = foreground, heavy-bg = background I/O)."""
+    d = Path(home or data_home()) / "state" / f"{pool}-slots"
     d.mkdir(parents=True, exist_ok=True)
     while True:
         for i in range(max(1, slots)):
@@ -93,7 +121,8 @@ def run_job(job):
     timed = Path("/usr/bin/time").exists() and sys.platform == "darwin"
     env = dict(os.environ, **{k: str(v) for k, v in (job.get("env") or {}).items()})
     t0 = time.time()
-    p = subprocess.run((["/usr/bin/time", "-l"] if timed else []) + cmd, cwd=job.get("cwd"), env=env,
+    p = subprocess.run((["/usr/bin/time", "-l"] if timed else []) + io_prefix(job.get("class")) + cmd,
+                       cwd=job.get("cwd"), env=env,
                        capture_output=True, text=True)
     m = re.search(r"(\d+)\s+maximum resident set size", p.stderr or "")
     return {"exit": p.returncode, "seconds": round(time.time() - t0, 1),
@@ -102,7 +131,7 @@ def run_job(job):
 
 
 def run(queue, state_path, slots=1, min_free=35, min_swap_mb=512, poll=30.0, home=None,
-        runner=run_job, gate=gate_ok, sleep=time.sleep, log=print):
+        runner=run_job, gate=gate_ok, sleep=time.sleep, log=print, bg_slots=1):
     jobs = queue["jobs"]
     names = [j["name"] for j in jobs]
     if len(set(names)) != len(names):
@@ -120,7 +149,8 @@ def run(queue, state_path, slots=1, min_free=35, min_swap_mb=512, poll=30.0, hom
         if n in st["done"]:
             log(f"skip {n}: done")
             continue
-        with slot(slots, home, sleep=sleep):
+        bg = job.get("class") == "background"
+        with slot(bg_slots if bg else slots, home, sleep=sleep, pool="heavy-bg" if bg else "heavy"):
             waited = 0.0
             while True:
                 ok, why = gate(min_free, min_swap_mb)
@@ -154,7 +184,15 @@ def main(argv=None):
     r.add_argument("--poll", type=float, default=30.0)
     s = sub.add_parser("status")
     s.add_argument("--state", required=True)
+    b = sub.add_parser("background")
+    b.add_argument("--pid", required=True, type=int)
+    b.add_argument("--undo", action="store_true")
+    r.add_argument("--bg-slots", type=int, default=1)
     a = ap.parse_args(argv)
+    if a.cmd == "background":
+        demote(a.pid, a.undo)
+        print(f"{a.pid}: {'default' if a.undo else 'background'} I/O and CPU policy")
+        return 0
     if a.cmd == "status":
         st = json.loads(Path(a.state).read_text())
         for n, rec in st["done"].items():
@@ -163,7 +201,7 @@ def main(argv=None):
             print(f"FAILED {n}: exit {rec['exit']}")
         return 0
     st = run(json.loads(Path(a.queue).read_text()), a.state, a.slots, a.min_free, a.min_swap_mb, a.poll,
-             log=lambda m: print(m, flush=True))
+             log=lambda m: print(m, flush=True), bg_slots=a.bg_slots)
     return 0 if not st["failed"] else 1
 
 

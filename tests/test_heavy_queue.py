@@ -63,6 +63,17 @@ class HeavyQueue(unittest.TestCase):
                     fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 fh.close()
 
+    def test_background_jobs_run_under_background_io_in_their_own_slot_pool(self):
+        self.assertEqual(Q.io_prefix("background", "darwin"), ["taskpolicy", "-b"])
+        self.assertEqual(Q.io_prefix("background", "linux"), ["ionice", "-c", "3", "nice", "-n", "19"])
+        self.assertEqual(Q.io_prefix("foreground", "darwin"), [])
+        self.assertEqual(Q.io_prefix(None, "darwin"), [])
+        with tempfile.TemporaryDirectory() as d:
+            with Q.slot(1, home=d):                                # a render holds the foreground slot ...
+                with Q.slot(1, home=d, pool="heavy-bg") as i:      # ... a verification still gets a background slot
+                    self.assertEqual(i, 0)
+            self.assertTrue((Path(d) / "state" / "heavy-bg-slots" / "slot-0.lock").exists())
+
     def test_duplicate_job_names_are_refused(self):
         with tempfile.TemporaryDirectory() as d, self.assertRaises(ValueError):
             Q.run({"jobs": [job("a"), job("a")]}, Path(d) / "s.json", home=d, runner=None, gate=None, log=lambda m: None)

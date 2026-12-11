@@ -47,6 +47,11 @@ once, beside the director's own applications, with swap nearly full.
   job's wall time and peak memory, and checkpoints finished jobs so an interrupted queue resumes instead of
   restarting. Never start parallel render queues to save time; an exFAT drive is saturated by more than one
   renderer anyway.
+- **Disk I/O is a resource too:** long verifications, bulk copies and index builds run as `"class": "background"`
+  jobs (macOS `taskpolicy -b`), in their own slot beside the foreground render slot; `heavy_queue.py background --pid`
+  demotes one already running without losing its checkpoints. Measured: a default-priority archive verification
+  halved a render-shaped reader on the same USB drive (41 → 18 MB/s); in background the reader recovered to 38–39
+  MB/s while the verification kept about 95 % of its rate.
 - **Load a local model only for a batch,** run the batch through the queue, then stop the server.
 - **Long verifications are resumable:** `lifecycle.py set … --hash-journal FILE` journals each digest. After an
   interruption only files unchanged since they were hashed (device, inode, size, modification and status-change
