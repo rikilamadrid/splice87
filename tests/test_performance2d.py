@@ -387,6 +387,48 @@ def _inv(m):
     return inverse(m)
 
 
+class EncodeCalls(unittest.TestCase):
+    """Every ffmpeg call in encode.py gets -nostdin and a timeout; no ffmpeg runs here (subprocess is faked)."""
+
+    def test_every_call_has_nostdin_and_a_timeout(self):
+        import subprocess
+        from unittest import mock
+        from performance2d import encode as E
+        calls = []
+
+        def run(cmd, **kw):
+            calls.append((cmd, kw))
+            if cmd[0] == "ffprobe":
+                out = "2.0" if "format=duration" in cmd else ("24/1" if "csv=p=0" in cmd else "{}")
+                return subprocess.CompletedProcess(cmd, 0, out, "")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        class Buf:
+            shape = (4, 4, 4)
+
+            def tobytes(self):
+                return b"\0" * 64
+
+        with mock.patch.object(E.subprocess, "run", side_effect=run):
+            E.save_png(Buf(), "x.png")
+            E.contact_sheet("v.mp4", "sheet.png")
+            E.verify("v.mp4")
+        self.assertTrue(calls)
+        for cmd, kw in calls:
+            self.assertIn("timeout", kw, cmd)
+            self.assertGreater(kw["timeout"], 0)
+            if cmd[0] == "ffmpeg":
+                self.assertEqual(cmd[1], "-nostdin", cmd)
+
+    def test_the_streaming_encoder_has_nostdin_and_a_bounded_wait(self):
+        import inspect
+        from performance2d import encode as E
+        source = inspect.getsource(E.encode)
+        self.assertIn('cmd = ["ffmpeg", "-nostdin"', source)
+        self.assertIn("proc.wait(timeout=LONG_TIMEOUT)", source)
+        self.assertIn("proc.kill()", source)
+
+
 class Cli(unittest.TestCase):
     def test_svg_still_from_a_json_rig(self):
         import json

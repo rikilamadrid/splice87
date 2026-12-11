@@ -12,13 +12,13 @@ RATE = 16000
 
 
 def decode(path, rate=RATE, start=None, duration=None):
-    cmd = ["ffmpeg", "-v", "error"]
+    cmd = ["ffmpeg", "-nostdin", "-v", "error"]
     if start is not None:
         cmd += ["-ss", "%.3f" % start]
     if duration is not None:
         cmd += ["-t", "%.3f" % duration]
     cmd += ["-i", path, "-ac", "1", "-ar", str(rate), "-f", "s16le", "-"]
-    raw = subprocess.run(cmd, capture_output=True, check=True).stdout
+    raw = subprocess.run(cmd, capture_output=True, check=True, timeout=600).stdout
     a = array.array("h")
     a.frombytes(raw[: len(raw) // 2 * 2])
     return [v / 32768.0 for v in a]
