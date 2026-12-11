@@ -46,15 +46,15 @@
       "date": "2026-12-11"
      }
     ],
-    "known_bad": [
+    "known_bad": [],
+    "caveats": [
      {
       "versions": [
        "7.43.0"
       ],
-      "scope": "Kdenlive GUI playback with an enabled audio track balance (panner)",
-      "problem": "Kdenlive 26.08.3 crashes (SIGSEGV in mlt_frame_get_audio via the panner filter) within seconds of loading a project whose audio track panner is enabled, as when the track balance is moved in the mixer",
-      "advice": "Projects from the current generator keep the track panners disabled and open, play, save and reopen; leave track balance at centre in the Kdenlive mixer until a fixed MLT ships. Headless melt renders are unaffected",
-      "evidence": "issue #115; crash reports and runs in the PR"
+      "scope": "Kdenlive GUI",
+      "note": "keep audio track balance centred; an enabled track panner crashes MLT 7.43.0 (SIGSEGV in mlt_frame_get_audio). Generated projects and headless renders are unaffected",
+      "evidence": "issue #115; crash reports and runs in PR #135"
      }
     ]
    }
@@ -364,7 +364,8 @@
  ],
  "validation": {
   "overall": "render-validated",
-  "gui_editing": "implemented"
+  "gui_editing": "partial",
+  "gui_editing_note": "experimental: a generated project opens, plays, saves and reopens in Kdenlive 26.08.3, but a GUI save drops camera sound and rewrites the dissolve; rebuild rather than save from the GUI"
  },
  "safety": {
   "lease": {

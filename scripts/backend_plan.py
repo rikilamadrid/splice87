@@ -261,8 +261,9 @@ def version_tuple(text):
 
 
 def version_findings(dep, version):
-    """Warnings for a detected version against the dependency's `versions` record (minimum, known_bad). Nothing is
-    said when the version is unknown (doctor without --deep runs no program)."""
+    """Warnings for a detected version against the dependency's `versions` record: older than `minimum`, or listed in
+    `known_bad` (a version that breaks the generated project or its render). Nothing is said when the version is
+    unknown (doctor without --deep runs no program)."""
     spec, found = dep.get("versions"), version_tuple(version)
     if not spec or found is None:
         return []
@@ -277,6 +278,17 @@ def version_findings(dep, version):
             out.append(f"{dep['name']}: {label} {shown} is a known-bad version ({bad['scope']}): {bad['problem']}. "
                        f"{bad['advice']}")
     return out
+
+
+def version_notes(dep, version):
+    """Notes for a detected version: `caveats` are scoped limits of a working version (for example a GUI action to
+    avoid), shown as a NOTE, never a warning."""
+    spec, found = dep.get("versions"), version_tuple(version)
+    if not spec or found is None:
+        return []
+    label = spec.get("of", dep["name"])
+    return [f"{dep['name']}: {label} {'.'.join(map(str, found))}, {c['scope']}: {c['note']}"
+            for c in spec.get("caveats", []) if any(version_tuple(v) == found for v in c["versions"])]
 
 
 def _versions_problems(d):
@@ -295,6 +307,10 @@ def _versions_problems(d):
         if not (isinstance(bad, dict) and bad.get("versions") and all(version_tuple(v) for v in bad["versions"])
                 and all(bad.get(k) for k in ("scope", "problem", "advice", "evidence"))):
             probs.append(f"{where}.known_bad entries need versions, scope, problem, advice and evidence")
+    for cav in spec.get("caveats", []):
+        if not (isinstance(cav, dict) and cav.get("versions") and all(version_tuple(v) for v in cav["versions"])
+                and all(cav.get(k) for k in ("scope", "note", "evidence"))):
+            probs.append(f"{where}.caveats entries need versions, scope, note and evidence")
     return probs
 
 
@@ -304,13 +320,15 @@ def discover(env=None, manifests=None, versions=False):
     env = dict(os.environ if env is None else env)
     out = {}
     for bid, m in (manifests or load_manifests()).items():
-        deps, missing, warnings = [], [], []
+        deps, missing, warnings, notes = [], [], [], []
         for d in m["dependencies"]:
             r = detect(d["detect"], env, versions)
             found = version_findings(d, r["version"]) if r["found"] else []
+            noted = version_notes(d, r["version"]) if r["found"] else []
             deps.append({"name": d["name"], "required": d["required"], **r, "note": d.get("note", ""),
-                         "warnings": found})
+                         "warnings": found, "notes": noted})
             warnings += found
+            notes += noted
             if d["required"] and not r["found"]:
                 missing.append(d["name"])
         required = [d for d in deps if d["required"]]
@@ -319,7 +337,7 @@ def discover(env=None, manifests=None, versions=False):
         else:
             status = "available" if any(d["found"] for d in deps) else "missing"
         out[bid] = {"id": bid, "name": m["name"], "kind": m["kind"], "status": status, "missing": missing,
-                    "dependencies": deps, "warnings": warnings, "overall_validation": _overall(m), "evidence_status": _overall(m)}
+                    "dependencies": deps, "warnings": warnings, "notes": notes, "overall_validation": _overall(m), "evidence_status": _overall(m)}
     return out
 
 
@@ -348,7 +366,8 @@ def strategy(disc):
     else:
         rec = "Nothing to build with yet: install ffmpeg first (it also verifies exports)."
     warnings = [w for b, r in disc.items() if r["status"] == "available" for w in r.get("warnings", [])]
-    return {"ready": ready, "missing": miss, "recommended": rec, "warnings": warnings}
+    notes = [n for b, r in disc.items() if r["status"] == "available" for n in r.get("notes", [])]
+    return {"ready": ready, "missing": miss, "recommended": rec, "warnings": warnings, "notes": notes}
 
 
 # ---------------------------------------------------------------- the production's own choice
@@ -778,6 +797,8 @@ def main(argv=None):
                     print(f"    {x['name']}: {x['path']}" + (f"  [{x['version']}]" if x["version"] else ""))
                     for w in x.get("warnings", []):
                         print(f"    WARNING: {w}")
+                    for n in x.get("notes", []):
+                        print(f"    NOTE: {n}")
             print("recommended: " + strategy(disc)["recommended"])
             return 0
         if a.verb == "show":

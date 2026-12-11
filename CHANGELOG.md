@@ -14,7 +14,7 @@ All notable changes to SPLICE87 (formerly Film Editor), by Lamadrid Labs. The fo
 
 ### Added
 
-- `references/backends/kdenlive-mlt.json` records the tested Kdenlive/MLT versions, the minimum supported MLT (7.43.0, from Kdenlive 26.08.3) and MLT 7.43.0 as known bad for GUI playback with an enabled track balance. A dependency's `versions` record makes `backend_plan.py discover --versions` and `splice.py doctor --deep` warn about a known-bad or too-old version. `tests/test_kdenlive_compat.py` covers both.
+- `references/backends/kdenlive-mlt.json` records the tested Kdenlive/MLT versions, the minimum supported MLT (7.43.0, from Kdenlive 26.08.3) and a GUI caveat on MLT 7.43.0: keep audio track balance centred, because an enabled track panner crashes it. GUI editing is marked partial: rebuild rather than save from the GUI. A dependency's `versions` record makes `backend_plan.py discover --versions` and `splice.py doctor --deep` warn about a too-old or known-bad version (one that breaks the generated project or its render) and show a caveat as a NOTE. `independent_build.py check --project` warns that a Kdenlive project written before 1.32 (an enabled track panner or a non-zero track level) needs a rebuild. `tests/test_kdenlive_compat.py` covers these.
 
 ### Known limits
 

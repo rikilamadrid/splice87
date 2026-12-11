@@ -208,3 +208,44 @@ def build(production, *, sources, project, artifacts, kdenlive_version, mlt_vers
     result = verify(production, {"sources": sources, "variant": variant, "saved": observed})
     return {"ok": result["ok"], "artifacts": [str(native_path)], "readback": result, "mode": "render",
             **build_status(result["ok"])}
+
+
+def legacy_track_filters(path):
+    """Problems of a .kdenlive written before 1.32: an enabled track mixer `panner` (Kdenlive 26.08.3 / MLT 7.43.0
+    crash, issue #115) or a track `volume` at a non-zero `level` (MLT reads dB: the old 1 was +1 dB per track)."""
+    import xml.etree.ElementTree as ET
+    try:
+        root = ET.parse(path).getroot()
+    except (OSError, ET.ParseError):
+        return []
+    found = []
+    for tractor in root.iter("tractor"):
+        for f in tractor.findall("filter"):
+            props = {**f.attrib, **{p.get("name"): (p.text or "") for p in f.findall("property")}}
+            if str(props.get("internal_added")) != "237" or props.get("disable") == "1":
+                continue
+            if props.get("mlt_service") == "panner":
+                found.append("an enabled audio track panner")
+            elif props.get("mlt_service") == "volume" and props.get("level", "0") not in ("0", "0=0", ""):
+                found.append(f"a track volume at level {props['level']} dB")
+    return sorted(set(found))
+
+
+def rebuild_warnings(project):
+    """One warning per Kdenlive project this production built earlier that still has the pre-1.32 track filters."""
+    out = []
+    for pointer in sorted((Path(project) / ".film-editor" / "independent").glob("*.json")):
+        try:
+            ref = json.loads(pointer.read_text())
+            if ref.get("backend") != BACKEND_ID:
+                continue
+            record = json.loads(Path(ref["result"]).read_text())
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        for native in (record.get("stage") or {}).get("artifacts") or []:
+            if str(native).endswith(".kdenlive") and Path(native).is_file():
+                problems = legacy_track_filters(native)
+                if problems:
+                    out.append(f"{native} was written before 1.32 ({', '.join(problems)}): rebuild it; Kdenlive "
+                               "26.08.3 crashes on opening it (issue #115) and the old level adds 1 dB per audio track")
+    return out

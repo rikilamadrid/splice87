@@ -89,7 +89,8 @@ What the evidence supports today (details in each manifest):
   crashing (one synthetic fixture, #115), but a GUI save hides camera sound on video tracks and rewrites the dissolve,
   so treat the project as a render recipe and rebuild instead of saving from the GUI. Projects written before the
   track mixer filters were disabled, or any project whose audio track balance is moved, crash Kdenlive 26.08.3 in
-  `mlt_frame_get_audio`; MLT 7.43.0 is recorded as known bad for that, and `doctor --deep` warns about it.
+  `mlt_frame_get_audio`. That is recorded as a GUI caveat on MLT 7.43.0 (keep track balance centred), shown as a NOTE
+  by `doctor --deep`; `independent_build.py check --project` asks for a rebuild of a project written before 1.32.
   Kdenlive 25.12.2 (MLT 7.37.0) could not open the project on macOS. The duck was never confirmed audible.
 - **web-render**, **kit-swift**, **ffmpeg-composite**: engines. They produce rendered overlays or baked joins and
   stems, editable only through retained sources. A whole-film ffmpeg composite is not built.
@@ -224,8 +225,9 @@ Plain doctor reports the installed skill version and cached release, and a UUID-
 until `doctor --deep` checks the volume. `splice.py update` checks release currency.
 Versions are opt-in (`discover --versions`, `doctor --deep`): a bounded `--version` on command line tools, cached per
 resolved path, never a `/usr/bin` Command Line Tools shim (running one can open the installer) and never a GUI app's own
-executable (Kdenlive's bundled `melt` is). A dependency's `versions` record (`minimum`, `tested`, `known_bad`) turns
-the detected version into a warning in `discover --versions` and `doctor --deep`. `doctor --deep` also asks which Adobe apps run (`pgrep`), walks the process
+executable (Kdenlive's bundled `melt` is). A dependency's `versions` record turns the detected version into a warning in
+`discover --versions` and `doctor --deep` when it is below `minimum` or listed in `known_bad` (a version that breaks the
+generated project or its render), and into a NOTE when it has a scoped `caveats` entry (a limit of a working version). `doctor --deep` also asks which Adobe apps run (`pgrep`), walks the process
 tree (`ps`) and starts the browser probe. It cannot tell whether the Premiere connector is up: `session.py
 preflight` does that, and launches Premiere.
 
