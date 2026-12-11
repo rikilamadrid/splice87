@@ -38,8 +38,10 @@ names; use a locally available font and check actual rendered type.
 - `cover.png.splice87.json`: C2 relative dependency sidecar, written after verification.
 
 The app creates a fresh document, saves a layered PSD and PNG, reopens the PSD and checks layer
-count/dimensions. It restores ruler and dialog preferences and closes only its own successful
-document. On failure it leaves its own document open for diagnosis. Existing output files are
+count/dimensions. It restores ruler and dialog preferences and closes only its own document. On
+failure it closes that document without saving, so a failed build leaves no state in Photoshop;
+the stage and line are in the local error file. The same holds for the collage, editorial cover,
+subject and smart layout builders. Existing output files are
 refused. Inputs and open user documents are never edited.
 
 Offline verification checks the app report and PSD/PNG signatures and dimensions. This is a

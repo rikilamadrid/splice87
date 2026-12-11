@@ -101,10 +101,12 @@ try {
       failure.close();
     }
   } catch (diagnosticError) {}
+  // Close the document this failed build created, without saving: a failure leaves no state in Photoshop.
+  if (doc !== null) { try { doc.close(SaveOptions.DONOTSAVECHANGES); } catch (closeError) {} doc = null; }
   throw error;
 } finally {
   app.preferences.rulerUnits = previousUnits; app.displayDialogs = previousDialogs;
-  // Leave a failed document open for diagnosis; never close another user's document.
+  // Only this build's own document is ever closed (in the catch); never another user's document.
 }
 })();
 '''.replace("__DATA__", json.dumps(data, ensure_ascii=True))

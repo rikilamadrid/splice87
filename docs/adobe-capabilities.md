@@ -49,7 +49,7 @@ Use a rendered interchange asset for the initial Premiere path: a transparent mo
 | Camera movement, depth, parallax and 2.5D | **Native-verified** | `parallax_depth`: foreground moved 25 px vs 3 px for the sun in measured frames |
 | Photo/footage compositing in AE (collage, registered photo/cutout pair, mask reveal, track matte, footage window) | Experimental | `adobe_ae_composite.py` (generator 5): media bound by hash under the production root, recipe facts in native readback, frame QA in `adobe_qa.py`; unit-tested only, native runbook in `adobe-validation.md` pending |
 | Automatic subject isolation (Photoshop Select Subject; external Vision mask into a layer mask) | Experimental | `adobe_ps_subject.py`: mask, feather and mask-bounds readback after PSD reopen; unit-tested only |
-| Smart Objects, Smart Filters, clipped adjustment layers in PS | Experimental | `adobe_ps_layout.py`: `placeEmbedded`, Color Halftone Smart Filter, clipped Gradient Map / Levels, three templates; unit-tested only |
+| Smart Objects, Smart Filters, clipped adjustment layers in PS | Experimental | `adobe_ps_layout.py`: embedded Smart Objects through the Place event (`Plc `), Color Halftone Smart Filter, clipped Gradient Map / Levels, three templates; unit-tested only |
 | Tracking, Roto Brush | Unsupported here | No bounded implemented/trusted automated contract demonstrated; retain manual specialist workflow |
 | AE render queue / aerender | **Native-verified** | `adobe_render.py`: QuickTime Animation with alpha, ffprobe and full decode |
 | Reusable `.aep` animation systems | Experimental | Parameterized recipe plus reopen test required |

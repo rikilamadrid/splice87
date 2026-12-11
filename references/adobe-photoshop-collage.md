@@ -37,7 +37,8 @@ reopens the PSD, checks dimensions and layer count, and reads `hasUserMask` on t
 layer. Mask creation uses Photoshop's ActionDescriptor reveal-selection channel command.
 The app report is `collage-report.json`; errors write local `collage-error.txt` with the failing
 stage and line. Temporary ruler and dialog preferences are restored. An unfinished generated
-document stays open for diagnosis; existing user documents are untouched.
+document is closed without saving, so a failure leaves no state in Photoshop; existing user
+documents are untouched.
 
 Python verification runs while the application lease is held. It checks the app report plus
 PSD/PNG signatures and dimensions, then writes `collage.png.splice87.json` with project-relative
