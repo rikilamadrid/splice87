@@ -31,6 +31,9 @@ All notable changes to SPLICE87 (formerly Film Editor), by Lamadrid Labs. The fo
   - The application is not running, or a read-only idle probe (`adobe_common.idle_probe`, which sends the application a read-only query and runs no script) finds it idle.
 
   The lease is compared and deleted under both locks. An append-only receipt goes to `leases/recoveries.jsonl` first, with the generation, cause, probe result and output listing. Every other case refuses with its reason and changes nothing. A foreign holder is never released, and nothing is released after a timeout or an unknown return. To support this, `adobe_common.application_operation` now records the failure's `cause` on the uncertain lease: the error and how each osascript call ended, with its exit code and stderr. A call counts as `returned` only when it definitely completed. An AppleEvent timeout (-1712), or a nonzero exit with no definite error number, counts as `timeout`. A call never seen to return counts as unknown. `recover --app` shows the release command for your own uncertain lease.
+### Fixed
+
+- `cache_watch.py report` says where Premiere's caches really are (#53, native acceptance step 12). On this workstation the internal `Media Cache`, `Media Cache Files` and `Peak Files` folders are symlinks to an external scratch drive. The report listed them under the internal path. Each cache is now measured once at its resolved location, shown as `resolved`. The caches under the storage policy's `paths.media_cache` are measured too, as is Premiere's internal `Common/Metadata Cache`.
 
 ## 1.31.0 — 2026-12-11
 

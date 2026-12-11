@@ -12,7 +12,7 @@ by the designated operator; this tells you when it is time and where the space w
                                               below the floor or one cache is above its stop size
 
 Defaults: internal floor 60 GiB free (the storage policy's long-standing floor), caches warn at 20 GiB, stop at 60 GiB.
-Cache locations are data (CACHES), measured with a bounded walk (at most 200000 entries; larger reports as a lower bound).
+Cache locations are data (CACHES, plus the Premiere caches under the storage policy's paths.media_cache), measured with a bounded walk (at most 200000 entries; larger reports as a lower bound).
 A production root on a disconnected drive is reported unavailable and is never replaced by the internal disk.
 """
 import argparse
@@ -33,7 +33,29 @@ CACHES = {
     "after-effects-disk-cache": HOME / "Library/Caches/Adobe/After Effects",
     "adobe-app-caches": HOME / "Library/Caches/Adobe",
     "photoshop-temp": HOME / "Library/Application Support/Adobe/Adobe Photoshop 2026/Temp",
+    "premiere-metadata-cache": HOME / "Library/Application Support/Adobe/Common/Metadata Cache",
 }
+
+
+def configured_caches(policy=None):
+    """The Premiere caches under the storage policy's `paths.media_cache`, the location the director moved them to
+    (for example an external scratch drive). Premiere keeps `Media Cache`, `Media Cache Files` and `Peak Files` side
+    by side in that folder; the policy may name the folder or its `Media Cache` child. {} when nothing is configured
+    or the policy cannot be read (the defaults above are still measured)."""
+    try:
+        if policy is None:
+            import storage
+            policy = storage.load_policy()
+        want = ((policy or {}).get("paths") or {}).get("media_cache")
+    except Exception:  # noqa: BLE001 - a report never fails on the policy; storage.py reports it
+        return {}
+    if not want:
+        return {}
+    base = Path(want).expanduser()
+    base = base.parent if base.name.casefold() == "media cache" else base
+    return {"premiere-media-cache (configured)": base / "Media Cache Files",
+            "premiere-media-cache-db (configured)": base / "Media Cache",
+            "premiere-peak-files (configured)": base / "Peak Files"}
 
 
 def tree_size(path, limit=WALK_LIMIT):
@@ -70,12 +92,19 @@ def production_roots():
 
 
 def report(caches=None, internal=None):
-    caches = CACHES if caches is None else caches
-    rows = []
+    caches = {**CACHES, **configured_caches()} if caches is None else caches
+    rows, seen = [], set()
     for name, p in caches.items():
         if Path(p).is_dir():
-            size, exact = tree_size(p)
-            rows.append(dict(name=name, path=str(p), gb=round(size / GIB, 2), exact=exact))
+            real = os.path.realpath(p)        # a cache moved elsewhere is often left behind as a symlink: measure once,
+            if real in seen:                  # and say where it really is
+                continue
+            seen.add(real)
+            size, exact = tree_size(real)
+            row = dict(name=name, path=str(p), gb=round(size / GIB, 2), exact=exact)
+            if real != str(p):
+                row["resolved"] = real
+            rows.append(row)
     return dict(internal=volume(internal or HOME), caches=rows, roots=production_roots())
 
 
