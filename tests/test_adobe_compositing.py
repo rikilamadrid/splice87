@@ -505,8 +505,16 @@ class PhotoshopSmartLayout(unittest.TestCase):
             out = self.root / template
             layout.build([self.root / 'a.png', self.root / 'b.png'], out, self.root, self.content(template))
             script = (out / 'build.jsx').read_text()
-            for needle in ("s2t('placeEmbedded')", "'GdMp'", "'Lvls'", "c2t('ClrH')", "c2t('Grup'),true", 'LayerKind.SMARTOBJECT'):
+            for needle in ("c2t('Plc ')", "'GdMp'", "'Lvls'", "c2t('ClrH')", "c2t('Grup'),true", 'LayerKind.SMARTOBJECT'):
                 self.assertIn(needle, script, template)
+            # Photoshop 28 refuses the string event "placeEmbedded" ("The command <unknown> is not currently
+            # available", native run 2026-12-11); the Place event embeds the same Smart Object.
+            self.assertNotIn("s2t('placeEmbedded')", script, template)
+            # Color Halftone must target the Smart Object's composite channel, not the frame mask maskTo() leaves
+            # targeted (native run 2026-12-11: the filter halftoned the mask and no Smart Filter was read back).
+            self.assertIn("c2t('RGB ')", script, template)
+            body = script.split('function colorHalftone(){', 1)[1]
+            self.assertLess(body.index('composite();'), body.index("c2t('ClrH')"), template)
             self.assertEqual(layout.load(out, self.root)['content']['template'], template)
 
     def test_refusals(self):

@@ -6,6 +6,12 @@ All notable changes to SPLICE87 (formerly Film Editor), by Lamadrid Labs. The fo
 - **MINOR**: new backward-compatible capabilities and integrations.
 - **MAJOR**: breaking changes, with migration instructions.
 
+## Unreleased
+
+### Fixed
+
+- Photoshop smart-object layouts (`adobe_ps_layout.py`, #50): the first native run, on Photoshop 28.0, found two faults, and both are fixed. First, the recipe placed photographs with the string event `placeEmbedded`, which Photoshop 28 refuses ("The command <unknown> is not currently available"), so no layout could be built. It now uses the Place event (`Plc `), which embeds the same Smart Object. Second, Color Halftone ran while the new frame mask was the target channel. It halftoned the mask destructively, giving dots along the frame edge, and left no Smart Filter. The recipe now targets the Smart Object's composite channel first, so the halftone is a re-editable Smart Filter. With both fixes, a thumbnail with two CC0 photographs was built, saved, reopened and read back as `native-verified` (two masked Smart Objects, two clipped adjustments, Smart Filters `[1, 0]`, three text layers). A headline edit then survived save, close and reopen. The recipe stays experimental: the portrait and story templates have not been run natively.
+
 ## 1.31.0 — 2026-12-11
 
 Release notes: [docs/releases/1.31.0.md](docs/releases/1.31.0.md).
