@@ -1,4 +1,5 @@
 import json
+import re
 import struct
 import sys
 import tempfile
@@ -8,6 +9,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 import adobe_ps_editorial as ed
+
+
+def failure_handler(script):
+    """The JSX catch block (between the catch and its finally) of a generated Photoshop builder."""
+    match = re.search(r'\}\s*catch\s*\(error\)\s*\{(.*?)\}\s*finally\s*\{', script, re.S)
+    assert match, 'generated JSX has no catch(error) ... finally block'
+    return match.group(1)
 
 
 def png(path, w=64, h=48):
@@ -28,6 +36,12 @@ class EditorialCoverTests(unittest.TestCase):
             script = (root / 'cover_v01' / 'build.jsx').read_text()
             for needle in ('hasUserMask', 'BlendMode.SOFTLIGHT', 'grouped=true', 'Credit line', 'reopen PSD'):
                 self.assertIn(needle, script)
+            # A failed build closes the document it created, without saving, before rethrowing:
+            # a failure leaves no state in Photoshop.
+            handler = failure_handler(script)
+            self.assertIn('doc.close(SaveOptions.DONOTSAVECHANGES)', handler.replace(' ', ''))
+            self.assertLess(handler.index('DONOTSAVECHANGES'), handler.index('throw error'))
+            self.assertIn('doc!==null', handler.replace(' ', ''))
             self.assertEqual(ed.load(root / 'cover_v01', root)['script_sha256'], package['script_sha256'])
             (root / 'cover_v01' / 'build.jsx').write_text(script + '// edited')
             with self.assertRaises(ValueError):
