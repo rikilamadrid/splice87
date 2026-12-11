@@ -20,6 +20,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import shutil
 import subprocess
 import uuid
@@ -187,10 +188,32 @@ def atomic_json(path, value):
     os.replace(tmp, path)
 
 
+APPLE_EVENT_TIMEOUT = -1712      # errAETimeout: osascript gave up waiting; the application may still be running it
+_ERROR_NUMBER = re.compile(r'\((-?\d+)\)\s*$')
+
+
+def call_outcome(returncode, stderr):
+    """How one osascript call ended: 'returned' only when it definitely completed.
+
+    Exit 0 is returned. A nonzero exit is returned only when stderr ends with a definite error number other than an
+    AppleEvent timeout, for example the application's own script error (8800) or an Automation refusal (-1743).
+    An AppleEvent timeout (-1712, "AppleEvent timed out"; osascript's default wait is about 120 s) leaves the
+    application possibly still executing the script, and a nonzero exit with no error number shows no definite
+    completion: both are 'timeout' and never releasable."""
+    if returncode == 0:
+        return 'returned'
+    text = (stderr or '').strip()
+    found = _ERROR_NUMBER.search(text)
+    if 'timed out' in text.lower() or not found or int(found.group(1)) == APPLE_EVENT_TIMEOUT:
+        return 'timeout'
+    return 'returned'
+
+
 def osascript(lease, stage, argv, timeout):
     """Run one osascript call and record its outcome on the operation lease. The record is kept in memory and
-    written only if the operation fails. Each call is dispatched, then either returned (with its exit code) or
-    timeout. Only a call recorded as returned proves the application is no longer executing it."""
+    written only if the operation fails. Each call is dispatched, then either returned (it definitely completed,
+    see call_outcome) or timeout, with its exit code and the end of its stderr. Only a call recorded as returned
+    proves the application is no longer executing it."""
     call = {'stage': stage, 'state': 'dispatched'}
     if lease is not None:
         lease.setdefault('osascript', []).append(call)
@@ -199,7 +222,8 @@ def osascript(lease, stage, argv, timeout):
     except subprocess.TimeoutExpired:
         call['state'] = 'timeout'
         raise
-    call.update(state='returned', returncode=result.returncode)
+    call.update(state=call_outcome(result.returncode, result.stderr), returncode=result.returncode,
+                stderr=(result.stderr or '').strip()[-300:])
     return result
 
 
@@ -218,9 +242,14 @@ def idle_probe(app):
     """Read-only check that the application is executing no script. It sends no script and changes nothing.
 
     Returns {'running': False, 'idle': True} when the application is not running, and {'running': True, 'idle':
-    True} when it answers a property read (`frontmost`) within 5 s, which it cannot do while a script holds its
-    event loop. idle is False when that read times out (-1712), and None (cannot tell) on any other answer. A cold
-    application is never launched."""
+    True} when it answers a read-only query within 5 s, which it cannot do while a script holds its event loop.
+    idle is False when that query times out (-1712), and None (cannot tell) on any other answer. A cold application
+    is never launched.
+
+    Photoshop is asked `count documents`, an event only Photoshop's own handler answers. After Effects exposes no
+    read-only property in its AppleScript dictionary, so it is asked for the standard `frontmost` property, which
+    is also sent to the application (not System Events) and answered by its event loop. Neither query has been
+    observed against a busy application yet (unverified)."""
     if app not in ('after-effects', 'photoshop'):
         raise AdobeError('No idle probe for this application')
     try:
@@ -232,13 +261,14 @@ def idle_probe(app):
         return {'running': None, 'idle': None, 'detail': 'the running-state check failed: ' + running.stderr.strip()[:200]}
     if running.stdout.strip().lower() != 'true':
         return {'running': False, 'idle': True, 'detail': 'the application is not running'}
-    source = 'with timeout of 5 seconds\nget frontmost of application id "' + APPS[app] + '"\nend timeout'
+    query = 'count documents' if app == 'photoshop' else 'get frontmost'
+    source = ('with timeout of 5 seconds\ntell application id "' + APPS[app] + '" to ' + query + '\nend timeout')
     try:
         answer = subprocess.run(['osascript', '-e', source], capture_output=True, text=True, timeout=15)
     except subprocess.TimeoutExpired:
         return {'running': True, 'idle': False, 'detail': 'the application did not answer within 15 s'}
     if answer.returncode == 0:
-        return {'running': True, 'idle': True, 'detail': 'the application answered a property read at once'}
+        return {'running': True, 'idle': True, 'detail': 'the application answered a read-only query at once'}
     if '-1712' in answer.stderr:
         return {'running': True, 'idle': False, 'detail': 'the application is busy (AppleEvent timed out, -1712)'}
     return {'running': True, 'idle': None, 'detail': 'the idle probe failed: ' + answer.stderr.strip()[:200]}
