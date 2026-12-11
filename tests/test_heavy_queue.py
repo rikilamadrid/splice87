@@ -89,6 +89,14 @@ class RunJob(unittest.TestCase):
         left = subprocess.run(["/usr/bin/pgrep", "-f", "sleep 31.731"], capture_output=True, text=True).stdout
         self.assertEqual(left.split(), [])
 
+    def test_a_job_that_ignores_sigterm_is_killed(self):
+        r = Q.run_job({"cmd": ["/bin/sh", "-c", "trap '' TERM; /bin/sleep 41.917; true"], "timeout_s": 1})
+        self.assertEqual(r["exit"], 124)
+        import time
+        time.sleep(0.3)
+        left = subprocess.run(["/usr/bin/pgrep", "-f", "sleep 41.917"], capture_output=True, text=True).stdout
+        self.assertEqual(left.split(), [])
+
     def test_a_tail_cut_inside_a_multibyte_character_is_read(self):
         for extra in range(6):
             r = Q.run_job({"cmd": [sys.executable, "-c", f"print('\\u2014' * 40000 + 'x' * {extra})"]})

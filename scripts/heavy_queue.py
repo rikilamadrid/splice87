@@ -120,18 +120,27 @@ DEFAULT_JOB_TIMEOUT_S = 6 * 3600     # a hung job must not hold a machine-wide s
 
 
 def _stop_group(proc, grace=10.0):
-    """Stop the job's whole process group (the real job runs under /usr/bin/time or taskpolicy, as a grandchild)."""
+    """Stop the job's whole process group (the real job runs under /usr/bin/time or taskpolicy, as a grandchild, and
+    may ignore SIGTERM): SIGTERM, wait until the group is gone or the grace ends, then SIGKILL the group."""
     import signal
-    for sig, wait in ((signal.SIGTERM, grace), (signal.SIGKILL, 5.0)):
+    pgid = proc.pid                                 # start_new_session: the child leads its own group
+    try:
+        os.killpg(pgid, signal.SIGTERM)
+    except ProcessLookupError:
+        proc.wait()
+        return
+    deadline = time.monotonic() + grace
+    while True:
+        proc.poll()                                 # reap the direct child, so a zombie does not keep the group alive
         try:
-            os.killpg(proc.pid, sig)
+            os.killpg(pgid, 0)
         except ProcessLookupError:
             break
-        try:
-            proc.wait(timeout=wait)
+        if time.monotonic() >= deadline:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(pgid, signal.SIGKILL)
             break
-        except subprocess.TimeoutExpired:
-            continue
+        time.sleep(0.1)
     proc.wait()
 
 
