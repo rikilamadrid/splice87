@@ -6,6 +6,12 @@ All notable changes to SPLICE87 (formerly Film Editor), by Lamadrid Labs. The fo
 - **MINOR**: new backward-compatible capabilities and integrations.
 - **MAJOR**: breaking changes, with migration instructions.
 
+## Unreleased
+
+### Fixed
+
+- `portability.py` no longer counts Premiere's own cache files as media (#53, native acceptance step 13). A saved Premiere 26.5.3 project names its peak and conformed-audio files (`PeakFilePath`, `ConformedAudioPath`, `… 48000.pek` under `~/Library/…/Peak Files`). The audit therefore reported a relinked, fully self-contained production as not portable, and a missing cache file could enter a relink plan and distort the inferred prefix. They are now counted apart as `cache_references` and kept out of the audit, the manifest and the relink plan.
+
 ## 1.31.0 — 2026-12-11
 
 Release notes: [docs/releases/1.31.0.md](docs/releases/1.31.0.md).

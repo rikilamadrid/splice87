@@ -50,6 +50,32 @@ class Audit(Base):
         self.assertEqual(P.audit(self.root)["missing"], 1)
 
 
+class PremiereCaches(Base):
+    """Native acceptance 2026-12-11 (#53 step 13): a saved Premiere project also names its peak and conformed-audio
+    cache files under ~/Library/.../Peak Files; they are not media and made every production non-portable."""
+
+    def peaks(self):
+        return [self.tmp / "Library" / "Peak Files" / "2026-12-11" / "a.mov 48000.pek",
+                self.tmp / "Library" / "Media Cache Files" / "a.mov 48000.cfa"]
+
+    def test_cache_references_are_counted_apart_and_do_not_make_a_production_non_portable(self):
+        (self.root / "Film.prproj").write_text("<Project>" + "".join(
+            f"<FilePath>{r}</FilePath>" for r in [self.root / "media" / "a.mov", *self.peaks()]) + "</Project>")
+        rep = P.audit(self.root)
+        self.assertEqual((rep["inside"], rep["outside"], rep["missing"], rep["portable"]), (1, 0, 0, True))
+        self.assertEqual(rep["projects"][0]["cache_references"], 2)
+
+    def test_a_missing_cache_file_never_enters_a_relink_plan(self):
+        self.write_project(extra=self.peaks())
+        P.manifest(self.root)
+        new = self.tmp / "new" / "Film"
+        shutil.copytree(self.root, new)
+        shutil.rmtree(self.root / "media")
+        plan = P.relink_plan(self.root, new)                 # no --old-root: the prefix is inferred from what is missing
+        self.assertEqual((plan["missing"], len(plan["matched"]), plan["unresolved"]), (2, 2, []))
+        self.assertNotIn(".pek", json.dumps(plan))
+
+
 class Manifest(Base):
     def test_only_files_inside_the_production_are_recorded_with_hashes(self):
         doc = P.manifest(self.root)
