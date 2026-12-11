@@ -142,6 +142,23 @@ class EditionRetention(unittest.TestCase):
                 self.assertEqual(src.read_bytes(), b"other")
 
 
+    def test_exfat_refuses_link_and_exclusive_rename_publishes_by_verified_exclusive_copy(self):
+        # exFAT: os.link and renamex_np(RENAME_EXCL) both fail with ENOTSUP (Errno 45 on macOS)
+        refuse = OSError(errno.ENOTSUP, "Operation not supported")
+        with tempfile.TemporaryDirectory() as temp:
+            src, dst = (Path(temp) / name for name in ("complete", "export"))
+            src.write_bytes(b"finished" * 1000)
+            with mock.patch.object(SP.os, "link", side_effect=refuse), \
+                    mock.patch.object(SP, "rename_exclusive", side_effect=refuse):
+                SP.publish_output(src, dst)
+                self.assertEqual(dst.read_bytes(), b"finished" * 1000)
+                self.assertFalse(src.exists())
+                src.write_bytes(b"other")
+                with self.assertRaises(FileExistsError):          # still never replaces a destination
+                    SP.publish_output(src, dst)
+                self.assertEqual(dst.read_bytes(), b"finished" * 1000)
+                self.assertEqual(src.read_bytes(), b"other")
+
 def media(path, kind="video", payload=None, variant=0):
     """A small real video or JPEG when ffmpeg is available (deliverables are decoded by verify), else bytes. A
     different `variant` gives different bytes."""

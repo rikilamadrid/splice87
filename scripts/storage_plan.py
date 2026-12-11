@@ -1023,11 +1023,43 @@ def publish_output(src, out):
                     os.fsync(target.fileno())
                 publish_output(staged, out)
         elif e.errno in (errno.EXDEV, errno.ENOTSUP, errno.EPERM, errno.ENOSYS):
-            rename_exclusive(src, out)
+            try:
+                rename_exclusive(src, out)
+            except OSError as r:
+                if r.errno not in (errno.ENOTSUP, errno.EINVAL, errno.ENOSYS, errno.EPERM):
+                    raise
+                _copy_exclusive(src, out)    # exFAT refuses the no-replace rename too: copy, verify, then remove
             return
         else:
             raise
     os.unlink(src)
+
+
+def _copy_exclusive(src, out):
+    """Exclusive-create copy (never replaces OUT), checked by size and SHA-256 before the source is removed."""
+    try:
+        with open(src, 'rb') as source, open(out, 'xb') as target:
+            shutil.copyfileobj(source, target, MiB)
+            target.flush()
+            os.fsync(target.fileno())
+        if os.stat(out).st_size != os.stat(src).st_size or _sha_stream(out) != _sha_stream(src):
+            raise OSError(errno.EIO, 'copy does not match its source', os.fspath(out))
+    except FileExistsError:
+        raise
+    except BaseException:
+        with contextlib.suppress(OSError):
+            if Path(out).exists() and os.stat(out).st_ino != os.stat(src).st_ino:
+                os.unlink(out)
+        raise
+    os.unlink(src)
+
+
+def _sha_stream(f):
+    h = hashlib.sha256()
+    with open(f, 'rb') as fh:
+        for b in iter(lambda: fh.read(MiB), b''):
+            h.update(b)
+    return h.hexdigest()
 
 
 def rename_exclusive(src, out):
