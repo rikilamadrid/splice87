@@ -6,6 +6,12 @@ All notable changes to SPLICE87 (formerly Film Editor), by Lamadrid Labs. The fo
 - **MINOR**: new backward-compatible capabilities and integrations.
 - **MAJOR**: breaking changes, with migration instructions.
 
+## Unreleased
+
+### Fixed
+
+- `cache_watch.py report` says where Premiere's caches really are (#53, native acceptance step 12). On this workstation the internal `Media Cache`, `Media Cache Files` and `Peak Files` folders are symlinks to an external scratch drive. The report listed them under the internal path. Each cache is now measured once at its resolved location, shown as `resolved`. The caches under the storage policy's `paths.media_cache` are measured too, as is Premiere's internal `Common/Metadata Cache`.
+
 ## 1.31.0 — 2026-12-11
 
 Release notes: [docs/releases/1.31.0.md](docs/releases/1.31.0.md).
