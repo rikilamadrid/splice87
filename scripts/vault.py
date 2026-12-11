@@ -938,19 +938,22 @@ class Vault:
     def keys(self):
         return self.config_path.parent / 'reclaim-keys'
 
-    def reclaim_plan(self, source, relative, output, only=(), include_project_media=False, project_roots=()):
+    def reclaim_plan(self, source, relative, output, only=(), include_project_media=False, project_roots=(), hasher=None):
         args = {'source': str(Path(source).expanduser()), 'archive': str(relative), 'output': str(Path(output).expanduser()),
-                'include_project_media': bool(include_project_media), 'project_roots': [str(r) for r in project_roots]}
+                'include_project_media': bool(include_project_media), 'project_roots': [str(r) for r in project_roots],
+                'hash_journal': str(hasher.path) if isinstance(hasher, HashJournal) else None}
         with self.journal.operation('reclaim-plan', args) as op:
-            op['result'] = _reclaim_plan(self, source, relative, output, only, include_project_media, project_roots)
+            op['result'] = _reclaim_plan(self, source, relative, output, only, include_project_media, project_roots,
+                                         hasher=hasher)
             return op['result']
 
-    def reclaim_apply(self, plan_path, confirm, permanent=False, trash_dir=None):
+    def reclaim_apply(self, plan_path, confirm, permanent=False, trash_dir=None, hasher=None):
         args = {'plan': str(Path(plan_path).expanduser()), 'permanent': bool(permanent),
-                'trash_dir': str(trash_dir) if trash_dir else None}
+                'trash_dir': str(trash_dir) if trash_dir else None,
+                'hash_journal': str(hasher.path) if isinstance(hasher, HashJournal) else None}
         with self.journal.operation('reclaim-apply', args,
                                     resume=f'vault.py reclaim-apply "{args["plan"]}" --confirm TOKEN') as op:
-            op['result'] = _reclaim_apply(self, plan_path, confirm, permanent, trash_dir, op)
+            op['result'] = _reclaim_apply(self, plan_path, confirm, permanent, trash_dir, op, hasher=hasher)
             return op['result']
 
     def relink(self, project, old_root, new_root, output):
@@ -958,6 +961,10 @@ class Vault:
         with self.journal.operation('relink', args) as op:
             op['result'] = relink(project, old_root, new_root, output, self.registered_root())
             return {k: v for k, v in op['result'].items()}
+
+
+def _journal_hasher(args):
+    return HashJournal(args.hash_journal, max_age_s=args.journal_max_age * 3600) if args.hash_journal else None
 
 
 def dependencies(source):
@@ -1317,7 +1324,8 @@ def default_trash(source):
 PROJECT_SIDE = re.compile(r'(^|/)(Adobe Premiere Pro Auto-Save|Auto-Save)(/|$)|\.prproj$', re.I)
 
 
-def _reclaim_plan(vault, source, relative, output, only=(), include_project_media=False, project_roots=()):
+def _reclaim_plan(vault, source, relative, output, only=(), include_project_media=False, project_roots=(), hasher=None):
+    hasher = hasher or sha256       # a HashJournal reuses only digests of files unchanged since (dev, ino, size, mtime, ctime)
     lifecycle_gate(source, 'CLEANUP_STATES', 'reclaim-plan')
     source = Path(source).expanduser()
     if source.is_symlink():
@@ -1381,7 +1389,7 @@ def _reclaim_plan(vault, source, relative, output, only=(), include_project_medi
                 if st.st_size != entry['size']:
                     excluded.append({'path': rel, 'reason': 'changed since archiving (size differs)'})
                     continue
-                checksum = sha256(p)
+                checksum = hasher(p)
                 after = p.stat()
                 if (st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns) != (after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns):
                     excluded.append({'path': rel, 'reason': 'changed while hashing'})
@@ -1391,7 +1399,7 @@ def _reclaim_plan(vault, source, relative, output, only=(), include_project_medi
                     continue
                 vault.connected()
                 copy = safe_under(data, rel)
-                if not copy.is_file() or copy.stat().st_size != entry['size'] or sha256(copy) != checksum:
+                if not copy.is_file() or copy.stat().st_size != entry['size'] or hasher(copy) != checksum:
                     excluded.append({'path': rel, 'reason': 'vault copy missing or not byte-identical'})
                     continue
                 candidates.append({'path': rel, 'size': st.st_size, 'sha256': checksum, 'mtime_ns': st.st_mtime_ns,
@@ -1462,7 +1470,8 @@ def _references_at_apply(plan, source):
     return references
 
 
-def _reclaim_apply(vault, plan_path, confirm, permanent, trash_dir, op):
+def _reclaim_apply(vault, plan_path, confirm, permanent, trash_dir, op, hasher=None):
+    hasher = hasher or sha256
     plan = read_json(Path(plan_path).expanduser())
     if plan.get('kind') != 'film-vault-reclaim-plan' or plan.get('schema_version') != SCHEMA or not plan.get('plan_id'):
         raise VaultError('not a current Film Vault reclaim plan; generate a new plan')
@@ -1550,11 +1559,11 @@ def _reclaim_apply(vault, plan_path, confirm, permanent, trash_dir, op):
             # The slow vault hash comes first; the local hash and stat come last, right before removal.
             vault.connected()
             copy = safe_under(data, c['path'])
-            if not copy.is_file() or copy.stat().st_size != c['size'] or sha256(copy) != c['sha256']:
+            if not copy.is_file() or copy.stat().st_size != c['size'] or hasher(copy) != c['sha256']:
                 skip('vault copy failed re-verification')
                 continue
             before = p.lstat()
-            if _signature(before) != planned or sha256(p) != c['sha256'] or _signature(p.lstat()) != _signature(before):
+            if _signature(before) != planned or hasher(p) != c['sha256'] or _signature(p.lstat()) != _signature(before):
                 skip('local file changed during verification')
                 continue
             vault.connected()
@@ -1625,6 +1634,10 @@ def main(argv=None):
                            help='also list .prproj files, auto-saves and media referenced by scanned projects')
             c.add_argument('--project-root', action='append', default=[],
                            help='extra folder whose .prproj files are scanned for references (repeatable)')
+        if cmd in ('reclaim-plan', 'reclaim-apply'):
+            c.add_argument('--hash-journal', type=Path, help='reuse digests from this journal (lifecycle.py set '
+                           '--hash-journal) only for files unchanged since (device, inode, size, mtime, ctime)')
+            c.add_argument('--journal-max-age', type=float, default=24.0, help='hours a journalled digest stays usable')
         if cmd == 'reclaim-apply':
             c.add_argument('--confirm', required=True, help='token printed by reclaim-plan')
             c.add_argument('--permanent', action='store_true', help='delete instead of moving to the Trash')
@@ -1666,9 +1679,10 @@ def main(argv=None):
                 write_json(args.report.expanduser(), result, exclusive=True)
         elif args.command == 'reclaim-plan':
             result = vault.reclaim_plan(args.source, args.archive, args.output, args.only,
-                                        args.include_project_media, args.project_root)
+                                        args.include_project_media, args.project_root, hasher=_journal_hasher(args))
         elif args.command == 'reclaim-apply':
-            result = vault.reclaim_apply(args.source, args.confirm, args.permanent, args.trash_dir)
+            result = vault.reclaim_apply(args.source, args.confirm, args.permanent, args.trash_dir,
+                                         hasher=_journal_hasher(args))
         elif args.command == 'relink-mount':
             scan, extra = args.scan, list(args.json_files)
             policy = Path(os.environ.get('FILM_EDITOR_STORAGE_POLICY') or home_dir() / 'storage-policy.json').expanduser()

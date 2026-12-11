@@ -37,6 +37,9 @@ All notable changes to SPLICE87 (formerly Film Editor), by Lamadrid Labs. The fo
 - Lifecycle records no longer invalidate their own archive: `.film-editor/` is snapshotted to a versioned, verified
   `<archive> — Lifecycle Records/<time>` envelope before Local cleanup and Archived; the guard matches records against
   it, and Archived moves the local records to the Trash after a final snapshot (`lifecycle.py`, tests).
+- `vault.py reclaim-plan|reclaim-apply --hash-journal FILE`: reuse the verification's digests for files unchanged since
+  (device, inode, size, mtime, ctime) instead of re-hashing a whole production twice more; apply still re-checks each
+  file's signature against the plan before it moves.
 - Director authorizations in the lifecycle record: `lifecycle.py authorize|authorizations` — scoped to an operation and
   exact subjects, optionally bound to files by SHA-256 (invalidated when they change), consumed when done, read by every
   harness. `native_retention.py` removes sequences named in an active `remove-sequences` authorization when they are

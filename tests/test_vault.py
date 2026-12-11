@@ -556,6 +556,23 @@ class VaultTests(unittest.TestCase):
         again = self.vault.reclaim_apply(plan_path, confirm_code, trash_dir=trash)
         self.assertEqual(again['already_done'], 2)
 
+    def test_reclaim_reuses_journalled_digests_only_for_unchanged_files(self):
+        clip, trash = self.reclaim_fixture()
+        journal = V.HashJournal(self.root / 'digests.jsonl')
+        plan_path, confirm_code = self.plan('j.json', include_project_media=True, hasher=journal)
+        first = journal.hashed
+        self.assertGreater(first, 0)
+        again = V.HashJournal(self.root / 'digests.jsonl')
+        self.plan('j2.json', include_project_media=True, hasher=again)
+        self.assertEqual(again.hashed, 0)                       # nothing changed: every digest reused
+        self.assertGreater(again.reused, 0)
+        clip.write_bytes(b'camera originaX')                    # same size, new bytes, new ctime: hashed again
+        apply_journal = V.HashJournal(self.root / 'digests.jsonl')
+        result = self.vault.reclaim_apply(plan_path, confirm_code, trash_dir=trash, hasher=apply_journal)
+        self.assertTrue(clip.exists())                          # changed since the plan: never moved (caught by its
+                                                                # signature before any digest is consulted)
+        self.assertGreaterEqual(result['skipped'], 1)
+
     def test_reclaim_apply_rescans_project_references(self):
         # issue #12: references are read again at apply time, not taken from the plan
         _, trash = self.reclaim_fixture()
