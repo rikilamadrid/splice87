@@ -8,6 +8,8 @@ All notable changes to SPLICE87 (formerly Film Editor), by Lamadrid Labs. The fo
 
 ## Unreleased
 
+## 1.33.0 — 2026-12-11
+
 - Heavy jobs (renders, encodes, model inference, long verifications) go through `scripts/heavy_queue.py`: one
   machine-wide slot by default, a memory-pressure and swap gate, measured peak memory per job and resume after an
   interruption. Orchestration reference: collaboration is not unlimited simultaneous execution.

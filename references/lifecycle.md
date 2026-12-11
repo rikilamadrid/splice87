@@ -227,7 +227,10 @@ python3 scripts/lifecycle.py authorizations --project "<root>"      # each with 
 
 An authorization covers one operation and its exact subjects. `--bind` ties it to files by SHA-256: if one changes,
 the operation changed materially and the authorization no longer applies (`invalidated`). Repeating the same
-authorization changes nothing. Operations consume it when done. Before asking the director, read
+authorization changes nothing while it is active; the same answer after it was used is a new record with its own id.
+Operations consume it when done (`lifecycle.py consume --id` for one that does not); Archived consumes the closeout
+operations (`archive-records`, `local-reclaim`, `mark-archived`). Once the local folder is gone, `authorize` and
+`consume` write the record beside the vault archive. Before asking the director, read
 `authorizations`; an active one is the answer. `native_retention.py` honours `remove-sequences` (references/premiere.md).
 
 ## At startup and preflight

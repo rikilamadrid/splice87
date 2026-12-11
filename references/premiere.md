@@ -494,7 +494,10 @@ Incomplete builds that never produced a verified master cannot be a rollback, so
 director has said they may go, record it once (`lifecycle.py authorize --operation remove-sequences --subject NAME ...`,
 references/lifecycle.md): retention then removes exactly those names when each is unverified and older than the newest
 verified version of its edition (the interrupted-build hold is waived for them too), with the usual backup, journal and
-readback, and marks the authorization consumed. Nested, active, pinned, approved, delivered and newer sequences stay.
+readback. Only superseded versions and failed builds (never recorded in `versions.json`) are released; current,
+approved, in-flight, rollback and unverified versions, and nested, active, pinned, delivered and newer sequences stay.
+The first completed apply that acts on the authorization consumes it, even when some names stayed protected, so a
+later rebuild under the same name never inherits it; a paused or failed apply keeps it for the resume.
 
 **Status: fake-connector-tested only.** Nothing here has run against a real Premiere; the labels `verified` and `native-tested` do not apply until the disposable-project acceptance (`native-acceptance-plan.md`, step 15) passes.
 
