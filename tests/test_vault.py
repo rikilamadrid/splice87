@@ -663,6 +663,21 @@ class VaultTests(unittest.TestCase):
         self.assertNotIn(dest.parent, seen)
         self.assertFalse((dest / V.STAGING).exists())
 
+class ExclusiveJsonWithoutHardLinks(unittest.TestCase):
+    """exFAT has no hard links (Errno 45): an exclusive JSON write falls back to an exclusive create."""
+    def test_exclusive_write_falls_back_and_still_never_overwrites(self):
+        import errno as _errno
+        with tempfile.TemporaryDirectory() as d:
+            target = Path(d) / 'plan.json'
+            with patch.object(V.os, 'link', side_effect=OSError(_errno.ENOTSUP, 'Operation not supported')):
+                V.write_json(target, {'a': 1}, exclusive=True)
+                self.assertEqual(json.loads(target.read_text()), {'a': 1})
+                with self.assertRaises(FileExistsError):
+                    V.write_json(target, {'a': 2}, exclusive=True)
+            self.assertEqual(json.loads(target.read_text()), {'a': 1})
+            self.assertEqual([x.name for x in Path(d).iterdir()], ['plan.json'])   # no temp file left
+
+
 class RenamedVolume(unittest.TestCase):
     """The vault volume is renamed (same UUID, new mount point): found by UUID, then relinked on request."""
 

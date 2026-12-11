@@ -175,7 +175,19 @@ def write_json(path, doc, exclusive=False):
             out.flush()
             os.fsync(out.fileno())
         if exclusive:
-            os.link(tmp, path)
+            try:
+                os.link(tmp, path)
+            except OSError as e:
+                if e.errno not in (errno.ENOTSUP, errno.EPERM, getattr(errno, 'EOPNOTSUPP', errno.ENOTSUP)):
+                    raise
+                # exFAT and some network volumes have no hard links: exclusive create, still never overwrites
+                data = Path(tmp).read_bytes()
+                fd2 = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+                try:
+                    os.write(fd2, data)
+                    os.fsync(fd2)
+                finally:
+                    os.close(fd2)
         else:
             os.replace(tmp, path)
     finally:
