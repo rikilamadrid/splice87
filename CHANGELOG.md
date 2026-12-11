@@ -24,6 +24,13 @@ All notable changes to SPLICE87 (formerly Film Editor), by Lamadrid Labs. The fo
 ### Fixed
 
 - The picture presence check now sees media that Premiere reports offline (#53). Native acceptance on Premiere 26.5.3 showed that an offline picture's timeline record and `get_clip_info` carry no offline field at all. Only `get_project_items` and `get_project_item_info` report `offline: true`. `media_presence.check_timeline` therefore passed a picture whose media had gone offline after import. The builder now passes the offline project-item IDs from one recursive `get_project_items` to the check, at checkpoints and at the final readback. `media_presence.py timeline` takes `--items ITEMS.json` for the same purpose. The fake connector gains `FAKE_ITEM_OFFLINE`, which reproduces the native shape. `offline_item_ids` walks the whole listing, flat or nested, so it also finds an offline item inside a bin's `children` or `items` at any depth (fail closed).
+- A session can now release its own Adobe operation lease after an uncertain failure: `session.py recover --app after-effects|photoshop --release-own --generation TOKEN`. Until now, an `uncertain` lease held by the session itself had no safe way out, and a manual `rm` was forbidden. The command releases only when all of these hold:
+  - The holder matches exactly (pid, pid_started, account, config_dir, workstation, plus harness and thread) and the lease's generation token matches.
+  - A non-blocking grab of `<app>.operation.lock` succeeds.
+  - The lease is `uncertain` and its recorded cause shows osascript returned.
+  - The application is not running, or a read-only idle probe (`adobe_common.idle_probe`, which sends the application a read-only query and runs no script) finds it idle.
+
+  The lease is compared and deleted under both locks. An append-only receipt goes to `leases/recoveries.jsonl` first, with the generation, cause, probe result and output listing. Every other case refuses with its reason and changes nothing. A foreign holder is never released, and nothing is released after a timeout or an unknown return. To support this, `adobe_common.application_operation` now records the failure's `cause` on the uncertain lease: the error and how each osascript call ended, with its exit code and stderr. A call counts as `returned` only when it definitely completed. An AppleEvent timeout (-1712), or a nonzero exit with no definite error number, counts as `timeout`. A call never seen to return counts as unknown. `recover --app` shows the release command for your own uncertain lease.
 
 ## 1.31.0 — 2026-12-11
 

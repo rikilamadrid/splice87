@@ -11,6 +11,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -624,6 +625,202 @@ class IdleHolder(GateFixture):
         blockers, notes, _ = splice.lease_advice([row], self.proj)
         self.assertEqual(len(blockers), 1)
         self.assertTrue(any("idle holder" in n and "--claim" in n for n in notes), notes)
+
+
+class OwnRelease(GateFixture):
+    """`recover --app APP --release-own`: this session gives up its own uncertain Adobe operation lease only on an
+    exact holder and generation match, a free operation lock, a recorded cause showing osascript returned and an
+    application that is not running or idle by an injected read-only probe. No Adobe application is touched."""
+
+    IDLE = {"running": True, "idle": True, "detail": "fake: answered at once"}
+
+    def setUp(self):
+        super().setUp()
+        self.me["workstation"] = "ws-1"
+        self.out = self.tmp / "out"
+        self.out.mkdir()
+        (self.out / "layout-error.txt").write_text("stage=place smart object 1")
+        self.probes = []
+
+    def own(self, app="photoshop", state="uncertain", osascript="returned", holder=None, cause=True, generation="tok"):
+        path = S.application_lease_path(app)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        body = dict(holder=dict(holder or self.me), project=str(self.out), generation=generation,
+                    claimed_at="2026-12-11T10:00:00+01:00", state=state, app=app)
+        if cause:
+            body["cause"] = {"error": "AdobeError: Adobe refused/failed", "osascript": osascript,
+                             "calls": [{"stage": "script", "state": osascript, "returncode": 1}]}
+        path.write_text(json.dumps(body))
+        return path
+
+    def probe(self, result=None):
+        def fake(app):
+            self.probes.append(app)
+            return dict(result or self.IDLE)
+        return fake
+
+    def release(self, app="photoshop", generation="tok", probe=None):
+        import contextlib, io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = S.release_own_app_lease(app, self.me, generation, probe=probe or self.probe(), note="test")
+        return rc, buf.getvalue()
+
+    def receipts(self):
+        f = self.tmp / "leases" / "recoveries.jsonl"
+        return [json.loads(l) for l in f.read_text().splitlines()] if f.exists() else []
+
+    def assert_refused(self, path, before, rc, out, words):
+        self.assertEqual(rc, 2, out)
+        self.assertIn("REFUSED", out)
+        self.assertIn(words, out)
+        self.assertEqual(path.read_text(), before, "a refusal changes nothing")
+        self.assertEqual(self.receipts(), [], "a refusal writes no receipt")
+
+    def test_success_releases_under_the_lock_and_appends_a_receipt(self):
+        path = self.own()
+        rc, out = self.release()
+        self.assertEqual(rc, 0, out)
+        self.assertFalse(path.exists())
+        self.assertEqual(self.probes, ["photoshop"])
+        [r] = self.receipts()
+        self.assertEqual((r["event"], r["generation"], r["cause"]["osascript"]), ("release-own-app-lease", "tok", "returned"))
+        self.assertEqual(r["probe"]["idle"], True)
+        self.assertEqual(r["outputs"]["files"], [{"name": "layout-error.txt", "bytes": 26}])
+        self.assertEqual(r["holder"]["pid"], self.me["pid"])
+        # the ledger is append-only: a second release adds a line and keeps the first
+        self.own(generation="tok2")
+        self.assertEqual(self.release(generation="tok2")[0], 0)
+        self.assertEqual([x["generation"] for x in self.receipts()], ["tok", "tok2"])
+
+    def test_a_stopped_application_needs_no_idle_answer(self):
+        path = self.own(app="after-effects")
+        rc, out = self.release("after-effects", probe=self.probe({"running": False, "idle": True, "detail": "not running"}))
+        self.assertEqual(rc, 0, out)
+        self.assertFalse(path.exists())
+
+    def test_condition_1_each_holder_field_must_match_exactly(self):
+        for key, value in (("pid", self.me["pid"] + 1), ("pid_started", "Mon Jan  1 00:00:00 2001"), ("account", "z"),
+                           ("config_dir", "~/.other"), ("workstation", "ws-2")):
+            with self.subTest(key=key):
+                path = self.own(holder=dict(self.me, **{key: value}))
+                before = path.read_text()
+                rc, out = self.release()
+                self.assert_refused(path, before, rc, out, key)
+                self.assertEqual(self.probes, [], "the application is not probed for a mismatched holder")
+
+    def test_condition_1_a_missing_holder_field_is_refused(self):
+        holder = dict(self.me)
+        del holder["workstation"]
+        path = self.own(holder=holder)
+        rc, out = self.release()
+        self.assert_refused(path, path.read_text(), rc, out, "workstation")
+
+    def test_condition_1_the_generation_token_must_match(self):
+        path = self.own()
+        before = path.read_text()
+        for token in ("other", None, ""):
+            rc, out = self.release(generation=token)
+            self.assert_refused(path, before, rc, out, "generation")
+
+    def test_a_foreign_live_holder_is_never_released(self):
+        other = subprocess.Popen(["sleep", "60"])
+        try:
+            time.sleep(0.2)
+            foreign = {"pid": other.pid, "pid_started": started(other.pid), "harness": "codex", "config_dir": "~/.codex",
+                       "account": "b", "thread_id": None, "workstation": "ws-1"}
+            path = self.own(holder=foreign)
+            rc, out = self.release()
+            self.assert_refused(path, path.read_text(), rc, out, "never released")
+            self.assertIsNone(other.poll(), "the foreign holder was not signalled")
+        finally:
+            other.kill()
+            other.wait()
+
+    def test_condition_2_a_held_operation_lock_refuses(self):
+        import fcntl
+        path = self.own()
+        before = path.read_text()
+        with (self.tmp / "leases" / "photoshop.operation.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            rc, out = self.release()
+        self.assert_refused(path, before, rc, out, "operation is running")
+        self.assertEqual(self.probes, [])
+
+    def test_condition_3_a_timeout_cause_is_refused(self):
+        path = self.own(osascript="timeout")
+        rc, out = self.release()
+        self.assert_refused(path, path.read_text(), rc, out, "timed out")
+        self.assertEqual(self.probes, [])
+
+    def test_condition_3_an_unknown_return_is_refused(self):
+        path = self.own(osascript="unknown")
+        rc, out = self.release()
+        self.assert_refused(path, path.read_text(), rc, out, "does not show osascript returned")
+
+    def test_condition_3_a_lease_without_a_recorded_cause_is_refused(self):
+        path = self.own(cause=False)
+        rc, out = self.release()
+        self.assert_refused(path, path.read_text(), rc, out, "no cause")
+
+    def test_only_an_uncertain_lease_is_released(self):
+        path = self.own(state="running")
+        rc, out = self.release()
+        self.assert_refused(path, path.read_text(), rc, out, "not 'uncertain'")
+
+    def test_condition_4_a_busy_or_unreadable_application_refuses(self):
+        path = self.own()
+        before = path.read_text()
+        for result in ({"running": True, "idle": False, "detail": "busy (-1712)"},
+                       {"running": True, "idle": None, "detail": "probe failed"},
+                       {"running": None, "idle": None, "detail": "running-state check timed out"}):
+            with self.subTest(result=result):
+                rc, out = self.release(probe=self.probe(result))
+                self.assert_refused(path, before, rc, out, "did not find it idle")
+
+        def broken(app):
+            raise RuntimeError("osascript missing")
+        rc, out = self.release(probe=broken)
+        self.assert_refused(path, before, rc, out, "idle probe failed")
+
+    def test_condition_5_a_lease_changed_during_the_probe_is_not_deleted(self):
+        path = self.own()
+
+        def rewrite(app):
+            path.write_text(json.dumps(dict(json.loads(path.read_text()), generation="newer")))
+            return dict(self.IDLE)
+        rc, out = self.release(probe=rewrite)
+        self.assertEqual(rc, 2, out)
+        self.assertIn("changed", out)
+        self.assertEqual(json.loads(path.read_text())["generation"], "newer", "the newer lease is kept")
+        self.assertEqual(self.receipts(), [])
+
+    def test_the_command_line_uses_the_probe_and_refuses_claim_together(self):
+        import adobe_common, contextlib, io
+        path = self.own()
+        with unittest.mock.patch.object(adobe_common, "idle_probe", self.probe()), \
+                contextlib.redirect_stdout(io.StringIO()) as buf:
+            rc = S.main(["recover", "--app", "photoshop", "--release-own", "--generation", "tok"])
+        self.assertEqual(rc, 0, buf.getvalue())
+        self.assertFalse(path.exists())
+        self.assertEqual(self.probes, ["photoshop"])
+        with self.assertRaises(SystemExit):
+            S.main(["recover", "--app", "photoshop", "--release-own", "--claim", "--generation", "tok"])
+
+    def test_recover_points_my_uncertain_lease_to_the_release_command(self):
+        import argparse, contextlib, io
+        self.own()
+        ns = argparse.Namespace(harness=None, project=None, premiere=False, claim=False, acknowledge_inflight=False,
+                                note="", json=False, app="photoshop", release_own=False)
+        with contextlib.redirect_stdout(io.StringIO()) as buf:
+            S.cmd_recover(ns)
+        self.assertIn("mine", buf.getvalue())
+        self.assertIn("--release-own --generation tok", buf.getvalue())
+
+    def test_blender_is_not_an_operation_lease(self):
+        rc, out = self.release("blender")
+        self.assertEqual(rc, 2)
+        self.assertIn("only to Adobe operation leases", out)
 
 
 if __name__ == "__main__":
