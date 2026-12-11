@@ -197,7 +197,7 @@ class Orbit(unittest.TestCase):
             heights[bb] = max(rows) - min(rows)
         self.assertLess(heights[True], 0.6 * heights[False])                 # rolled type is tall; upright type is not
         img = WORK["tmp"] / "relief.png"
-        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=0x808080:s=360x180", "-frames:v", "1",
+        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=0x808080:s=360x180", "-frames:v", "1",
                         str(img)], check=True)
         geo = {"type": "geo", "view": [0, 0, 3.0], "raster": {"image": str(img), "bounds": [-180, -90, 180, 90]}}
         spec = {"size": [640, 360], "fps": 30, "frames": 2, "background": None, "camera": cam, "layers": [geo]}
@@ -326,7 +326,7 @@ class Envelopes(unittest.TestCase):
         plan = sp.plan_from_gestures({"fps": 30, "gestures": [{"id": "fly", "t0": 1.0, "t1": 2.2, "travel": 1.0}]})
         rep, _ = sp.render(plan, 4.0, str(out))
         self.assertEqual(rep["problems"], [])
-        r = subprocess.run(["ffmpeg", "-v", "error", "-i", str(out), "-ac", "1", "-ar", "8000", "-f", "s16le", "-"],
+        r = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", str(out), "-ac", "1", "-ar", "8000", "-f", "s16le", "-"],
                            capture_output=True, check=True)
         import array
         a = array.array("h", r.stdout)

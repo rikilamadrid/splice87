@@ -238,7 +238,7 @@ def crt_graph(p, W, H, still):
     body = ",".join(parts)
     bl = max(1.0, H / 110)
     chain = (f"{body + ',' if body else ''}format=gbrp,split[c0][c1];[c1]gblur=sigma={bl:.2f}[c2];"
-             f"[c0][c2]blend=all_mode=screen:all_opacity={bloom:.3f},format=gbrp,")
+             f"[c0][c2]blend=all_mode=screen:all_opacity={bloom:.3f}:shortest=1,format=gbrp,")
     rows = f"(1-{sc:.3f}*eq(mod(Y,{per}),{per - 1}))"
     chain += ("geq=" + ":".join(f"{c}='{c}(X,Y)*{rows}*(1-{mk:.3f}*(1-eq(mod(X,3),{i})))'" for i, c in enumerate("rgb")))
     if curve > 0:
