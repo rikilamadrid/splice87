@@ -332,11 +332,13 @@ class VaultGuard(Base):
         self.archive()
         doc, _ = self.set("local-cleanup", archive="Productions/Synthetic Trip")
         self.assertEqual(doc["state"], "local-cleanup")
-        self.assertTrue(L.is_project_name("a.prproj"))
-        self.assertFalse(L.is_project_name("._a.prproj"))
+        self.assertFalse(L.is_project_file(self.prod / "._Synthetic Trip.prproj"))
+        odd = self.tmp / "._odd.prproj"
+        odd.write_bytes(b"not AppleDouble")            # a ._ name without the AppleDouble magic is still a project
+        self.assertTrue(L.is_project_file(odd))
         lone = self.tmp / "loose" / "sub"
         lone.mkdir(parents=True)
-        (lone.parent / "._stray.prproj").write_bytes(b"\x00\x05\x16\x07")
+        (lone.parent / "._stray.prproj").write_bytes(b"\x00\x05\x16\x07\x00\x02\x00\x00")
         self.assertFalse(L._has_project(lone.parent))
 
     def test_relinked_vault_project_and_relocated_links(self):

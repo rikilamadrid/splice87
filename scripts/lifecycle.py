@@ -378,7 +378,7 @@ def production_of(path, pol):
         if c == Path.home() or c == Path(c.anchor):
             break
         if (c / ".film-editor").is_dir() or (c / "CLAUDE.md").is_file() or \
-                (c.is_dir() and any(is_project_name(x.name) for x in c.iterdir() if x.is_file())):
+                (c.is_dir() and any(is_project_file(x) for x in c.iterdir() if x.is_file())):
             return c
     # no marker at or above the path: a project kept in a sub-folder (Prod/Premiere/a.prproj) still makes the
     # nearest ancestor holding one, within SHALLOW levels, the production. The path's own subtree is left to
@@ -410,10 +410,12 @@ def _temp_roots():
     return roots
 
 
-def is_project_name(name):
-    """A Premiere project by name: a .prproj that is not an AppleDouble companion (._name.prproj, macOS metadata
-    written on exFAT and other non-Apple volumes, not XML)."""
-    return name.endswith(".prproj") and not name.startswith("._")
+def is_project_file(path):
+    """A Premiere project: a .prproj that is not an AppleDouble companion (`._name.prproj`, macOS metadata written on
+    exFAT and other non-Apple volumes; storage.is_appledouble checks the name and the magic, so a real project that
+    merely starts with `._` still counts)."""
+    path = Path(path)
+    return path.name.endswith(".prproj") and not S.is_appledouble(path)
 
 
 def _marker_below(c, depth):
@@ -428,7 +430,7 @@ def _marker_below(c, depth):
 
 def _has_project(c):
     try:
-        return any(is_project_name(x.name) and x.is_file() for x in c.iterdir())
+        return any(is_project_file(x) and x.is_file() for x in c.iterdir())
     except PermissionError:      # a sibling folder this user cannot read is not this path's production
         return False
 
@@ -436,7 +438,7 @@ def _has_project(c):
 def _is_production_dir(c):
     try:
         return (c / ".film-editor").is_dir() or (c / "CLAUDE.md").is_file() or \
-            any(is_project_name(x.name) and x.is_file() for x in c.iterdir())
+            any(is_project_file(x) and x.is_file() for x in c.iterdir())
     except OSError:
         return False
 
@@ -695,7 +697,7 @@ def verify_vault_copy(prod, doc, vroot, archive=None, hasher=None, vault=None, o
     external_sizes = {s for s, _ in external}
 
     # 1. a project copy on the vault, and every deliverable sequence's media on the vault
-    projects = [p for p in entries if is_project_name(PurePosixPath(p).name) and not S.is_backup_project("/" + p, "/")]
+    projects = [p for p in entries if is_project_file(data / p) and not S.is_backup_project("/" + p, "/")]
     rep["vault_projects"] = projects
     if not projects:
         problems.append(f"vault archive {archive} holds no Premiere project (.prproj)")
