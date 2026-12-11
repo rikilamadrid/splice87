@@ -20,6 +20,8 @@ Behaviour from the environment:
   FAKE_NO_PROJECT 'yes': get_status reports the panel connected but no active project
   FAKE_SHIFT      an item name whose placements land 0.5 s late (to test readback)
   FAKE_SHORT      an item name whose placements end one sequence frame early
+  FAKE_STILL_TIMEBASE an item name placed as Premiere 26.5.3 places a still (native acceptance 2026-12-11): conformed
+                  to a 29.97 fps item timebase, so it ends one sequence frame early, and reported from source 3600 s
   FAKE_LONG       an item name whose placements ignore source out and run ten seconds longer
   FAKE_SLIP       an item name whose source range starts one frame later without moving its timeline bounds
   FAKE_WRONG_ITEM an item name whose placements report a different project item ID under the same clip name
@@ -78,7 +80,8 @@ DENIED_SERVER_SIDE_HIDDEN = {"execute_extendscript", "elevenlabs_list_voices", "
                              "elevenlabs_voice_lines"}
 TOOLS = ["get_status", "get_project_info", "get_active_sequence", "get_timeline_clips", "get_clip_info", "get_sequences",
          "create_sequence", "find_project_items", "import_media", "move_project_item", "add_tracks", "rename_track",
-         "get_project_item_info", "get_project_items", "overwrite_clip", "unlink_clip", "remove_clip", "set_clip_transform",
+         "get_project_item_info", "get_project_items", "overwrite_clip", "unlink_clip", "remove_clip", "trim_clip",
+         "set_clip_transform",
          "set_keyframe_interpolation", "apply_effect", "set_effect_property", "set_clip_volume", "get_clip_volume",
          "fade_clip_volume", "get_track_info",
          "add_markers", "set_track_locked", "remove_empty_tracks", "save_project", "set_active_sequence",
@@ -236,7 +239,8 @@ def clips():
 def overwrite(item, kind, track, start, source_in, source_out):
     fps = seq().get("fps", 30)
     shift = 0.5 if item == os.environ.get("FAKE_SHIFT") else 0.0
-    short = 1 if item == os.environ.get("FAKE_SHORT") else 0
+    still_timebase = item == os.environ.get("FAKE_STILL_TIMEBASE")
+    short = 1 if item == os.environ.get("FAKE_SHORT") or still_timebase else 0
     head = round((start + shift) * fps) / fps
     tail = (round((start + shift + source_out - source_in) * fps) - short) / fps
     if item == os.environ.get("FAKE_LONG"):
@@ -246,6 +250,8 @@ def overwrite(item, kind, track, start, source_in, source_out):
         nid = next(v["nodeId"] for v in state["items"].values() if v["type"] == "clip" and v["nodeId"] != nid)
     if item == os.environ.get("FAKE_SLIP"):
         source_in += 1 / fps
+    if still_timebase:
+        source_in += 3600 - 1 / fps            # native readback: sourceIn 3599.9667 for a still placed from 0
     clip = {"clipId": new_id(), "trackType": kind, "trackIndex": track, "start": head,
             "end": tail, "name": item, "sourceIn": source_in, "projectItemId": nid}
     for existing in list(clips()):
@@ -474,6 +480,13 @@ def tool(name, args):
         state["bins"].add(path)
         state["items"]["bin:" + path] = {"nodeId": f"b{len(state['bins'])}", "name": args["name"], "type": "bin"}
         return text({"created": path}, {"changes": ["bin"]})
+    if name == "trim_clip":                  # index-addressed, as the connector's trimClip (tail only here)
+        details = timeline_details()
+        row = next(c for c in details if all(c[k] == args[k] for k in ("trackType", "trackIndex", "clipIndex")))
+        target = next(c for c in clips() if c["clipId"] == row["clipId"])
+        if args.get("newEnd", -1) >= 0:
+            target["end"] = args["newEnd"]
+        return text(next(c for c in timeline_details() if c["clipId"] == target["clipId"]), {"changes": [target["clipId"]]})
     if name in ("unlink_clip", "remove_clip"):
         target = next(c for c in clips() if c["clipId"] == args["clipId"])
         linked_ids = {target["clipId"], *target.get("linkedIds", [])}

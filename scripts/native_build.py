@@ -610,21 +610,38 @@ def source_range(item, kind, fps):
     return start, start + duration
 
 
+def is_still(item, kind):
+    return kind == "video" and (item.get("kind") in ("img", "photo") or bool(item.get("still")))
+
+
 def expected_clip(item, kind, track, fps, node_id=None):
     sin, sout = source_range(item, kind, fps)
-    return dict(name=item["src"], trackType=kind, trackIndex=track, start=snap(item["t0"], fps),
+    want = dict(name=item["src"], trackType=kind, trackIndex=track, start=snap(item["t0"], fps),
                 end=snap(item["t1"], fps), sourceIn=sin, sourceOut=sout, projectItemId=node_id)
+    if is_still(item, kind):
+        want.update(still=True, frame=1 / fps)
+    return want
 
 
 def clip_differences(expected, actual):
     fields = ("trackType", "trackIndex", "projectItemId")
     differences = [f"{k} expected {expected[k]!r}, got {actual.get(k)!r}"
                    for k in fields if expected.get(k) is not None and str(expected[k]) != str(actual.get(k))]
+    still = bool(expected.get("still"))
     for key in ("start", "end", "sourceIn", "sourceOut"):
-        if key not in expected:
-            continue
+        if key not in expected or (still and key in ("sourceIn", "sourceOut")):
+            continue          # a still has no source timing of its own (Premiere reports it from 3600 s; see STILL_*)
         value = actual.get(key)
-        if not isinstance(value, (int, float)) or not math.isfinite(value) or abs(value - expected[key]) > READBACK_SECONDS:
+        if not isinstance(value, (int, float)) or not math.isfinite(value):
+            differences.append(f"{key} expected {expected[key]:.6f}s, got {value!r}")
+        elif still and key == "end":
+            # STILL_SHORT_FRAME: Premiere conforms a still to its own 29.97 fps item timebase, so N sequence frames
+            # at 30 fps arrive as N-1. A still may end at most one sequence frame early, never late.
+            short = expected[key] - value
+            if short < -READBACK_SECONDS or short > float(expected.get("frame") or 0) + READBACK_SECONDS:
+                differences.append(f"{key} expected {expected[key]:.6f}s (a still may end one frame early), "
+                                   f"got {value!r}")
+        elif abs(value - expected[key]) > READBACK_SECONDS:
             differences.append(f"{key} expected {expected[key]:.6f}s, got {value!r}")
     if actual.get("enabled") is False or actual.get("disabled"):
         differences.append("clip is disabled")
@@ -982,10 +999,10 @@ MUTATING = {"create_bin", "import_media", "create_sequence", "move_project_item"
             "rename_track", "overwrite_clip", "unlink_clip", "remove_clip", "set_clip_transform",
             "set_keyframe_interpolation", "apply_effect", "set_effect_property", "set_clip_volume", "fade_clip_volume",
             "add_markers", "set_track_locked", "remove_empty_tracks", "save_project", "clone_sequence",
-            "create_checkpoint"}
+            "create_checkpoint", "trim_clip"}
 # calls that move, add or remove timeline clips (the others change effects, levels, markers or the project file)
 GEOMETRY = {"overwrite_clip", "unlink_clip", "remove_clip", "remove_empty_tracks", "clone_sequence",
-            "set_active_sequence", "create_sequence"}
+            "set_active_sequence", "create_sequence", "trim_clip"}
 ID_TARGETED = {"unlink_clip", "remove_clip", "set_clip_transform", "set_keyframe_interpolation", "apply_effect",
                "set_effect_property", "set_clip_volume", "fade_clip_volume"}
 PROJECT_MUTATIONS = {"create_bin", "import_media", "create_sequence", "move_project_item", "set_active_sequence",
@@ -2108,10 +2125,49 @@ class Builder:
         res = self.place(key, "video", v, track)
         cid = res["clipId"]
         self.claimed.add(cid)
+        if is_still(v, "video"):
+            self.extend_short_still(key, v, track, cid)
         self.step(f"{key}:xf:{cid}", {"clipId": cid}, lambda: self.geometry(v, cid), safe=True)
         if self.lumetri_values(v):
             self.step(f"{key}:fx:{cid}", {"clipId": cid}, lambda: self.lumetri(v, cid))
         return res
+
+    def extend_short_still(self, key, v, track, cid):
+        """STILL_SHORT_FRAME (Premiere 26.5.3, connector 1.2.0, 2026-12-11): a still is conformed to its own 29.97 fps
+        item timebase, so some spans arrive one sequence frame short (1 s at 30 fps placed as 0.9667 s), which left a
+        black frame in the export. Padding the source mark is not reliable (it overshoots by a frame for other spans),
+        so the still is extended to its planned end with trim_clip, which keeps the clip ID, and read back exactly.
+        Refused when anything else on the lane starts inside the missing frame."""
+        want = expected_clip(v, "video", track, self.fps, self.nodes.get(v["src"]))
+        clip = next((c for c in self.actual() if c["clipId"] == cid), None)
+        if clip is None:
+            raise self.placement_error(want, "the placed still is missing")
+        exact = dict(want)
+        exact.pop("frame", None)                  # after the extension a still must end exactly on its planned frame
+        if abs(clip["end"] - want["end"]) > READBACK_SECONDS:
+            if problems := clip_differences(want, clip):
+                raise self.placement_error(want, "; ".join(problems))
+            lane = [c for c in self.actual() if c["clipId"] != cid and c["trackType"] == "video"
+                    and c["trackIndex"] == clip["trackIndex"]
+                    and c["start"] < want["end"] - READBACK_SECONDS and c["end"] > clip["end"] + READBACK_SECONDS]
+            if lane or type(clip.get("clipIndex")) is not int:
+                raise self.placement_error(want, "the still ended one frame early and cannot be extended safely "
+                                           "(another clip occupies that frame, or the clip index is unknown)")
+
+            def extended():
+                now = next((c for c in self.actual() if c["clipId"] == cid), None)
+                return dict(end=now["end"]) if now and not clip_differences(exact, now) else None
+
+            self.step(f"{key}:still-end:{cid}", {"clipId": cid, "from": clip["end"], "to": want["end"]},
+                      lambda: self.call("trim_clip", trackType="video", trackIndex=clip["trackIndex"],
+                                        clipIndex=clip["clipIndex"], newEnd=want["end"], includeLinked=False),
+                      verify=extended, safe=True)
+            self._clips = None
+            now = next((c for c in self.actual() if c["clipId"] == cid), None)
+            if now is None or clip_differences(exact, now):
+                raise self.placement_error(want, "the still could not be extended to its planned end: "
+                                           + "; ".join(clip_differences(exact, now) if now else ["it is missing"]))
+        self.placement_evidence[cid] = exact
 
     def guard_frames(self, key, journal=None):
         """See guard_of: the explicit --key-guard-frames, else the journal's automatic guard for KEY."""

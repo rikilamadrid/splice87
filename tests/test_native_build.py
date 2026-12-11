@@ -718,6 +718,42 @@ class Build(unittest.TestCase):
                 self.assertFalse(any(c["name"] in ("unlink_clip", "remove_clip", "trim_clip")
                                      for c in calls[placed_at + 1:]))
 
+    def test_a_still_is_judged_on_its_timeline_span_not_on_premieres_still_source_timing(self):
+        # Native acceptance 2026-12-11 (#53 step 11): Premiere 26.5.3 placed a 1 s still at 2.0 s ending at 2.9667 s
+        # with sourceIn 3599.9667 (a still is conformed to a 29.97 fps item timebase), and the build stopped (exit 6)
+        state = self.tmp / "still.json"
+        rc, out, err = self.build("--save", FAKE_STATE=str(state), FAKE_STILL_TIMEBASE="portrait.jpg")
+        self.assertEqual(rc, 0, out + err)
+        clips = [c for q in json.loads(state.read_text())["sequences"] for c in q["clips"] if c["name"] == "portrait.jpg"]
+        self.assertGreater(clips[0]["sourceIn"], 3599)
+        self.assertAlmostEqual(clips[0]["end"], 3)          # extended over the frame Premiere left black
+        trims = self.calls("trim_clip")
+        self.assertEqual(len(trims), 1)
+        self.assertEqual((trims[0]["arguments"]["newEnd"], trims[0]["arguments"]["includeLinked"]), (3, False))
+        self.log.unlink(missing_ok=True)
+        rc, out, err = self.build("--save", "--resume", FAKE_STATE=str(state), FAKE_STILL_TIMEBASE="portrait.jpg")
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(self.calls("trim_clip"), [])        # a resume reads the extended still and leaves it
+        # the same native behaviour on a clip is still a readback failure: clip checks are not loosened
+        self.log.unlink(missing_ok=True)
+        rc, out, err = self.build("--save", "--name", "Clip v01", FAKE_STILL_TIMEBASE="A001.mov")
+        self.assertEqual(rc, 6, out + err)
+        self.assertIn("A001.mov", out + err)
+
+    def test_a_still_may_end_one_frame_early_but_never_late_or_two_frames_early(self):
+        want = nb.expected_clip({"kind": "photo", "src": "p.jpg", "t0": 2, "t1": 3}, "video", 1, 30)
+        self.assertTrue(want["still"])
+        ok = dict(trackType="video", trackIndex=1, start=2.0, end=2.9667, sourceIn=3599.9667, sourceOut=3600.9333)
+        self.assertEqual(nb.clip_differences(want, ok), [])
+        self.assertEqual(nb.clip_differences(want, dict(ok, end=3.0)), [])
+        for end in (3.0334, 2.9334):
+            self.assertTrue(nb.clip_differences(want, dict(ok, end=end)), end)
+        self.assertTrue(nb.clip_differences(want, dict(ok, start=2.0334)))
+        clip = nb.expected_clip({"kind": "clip", "src": "a.mov", "t0": 2, "t1": 3, "sourceIn": 0, "sourceOut": 1},
+                                "video", 0, 30)
+        self.assertNotIn("still", clip)
+        self.assertTrue(nb.clip_differences(clip, dict(ok, trackIndex=0, sourceIn=0, sourceOut=0.9667)))
+
     def test_lean_and_full_reads_refuse_save_with_an_unreported_one_frame_residual(self):
         for mode, flags, diagnostic in (
             ("lean", (), "unexpected clip"),
