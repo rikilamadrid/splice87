@@ -205,6 +205,31 @@ ever removed by local cleanup; the originals stay where they are.
 AppleDouble companions (`._name.prproj`, macOS metadata on exFAT) are never read as Premiere projects, locally or in
 the vault copy.
 
+**Immutable archive, mutable records.** The editable-project envelope is immutable. Closeout itself writes records
+afterwards (cleanup plans and journals, hand-offs, versions), so before every `set local-cleanup` and `set archived`
+the production's `.film-editor/` (without the state file) is copied to a new, verified envelope
+`<archive> — Lifecycle Records/<UTC time>`, recorded in `records_archives`. The guard matches local records against
+the latest snapshot, never against the project envelope. `set archived` takes a final snapshot, refuses if a record
+changes after it, writes the Archived record beside the envelope, and moves the matched local records to the
+production volume's Trash (recoverable). Unchanged files are not re-hashed: pass `--hash-journal` (above).
+
+## Director authorizations
+
+The director answers once; every harness reads the answer from the production's lifecycle record (kept beside the
+vault archive too), never from a harness's memory:
+
+```sh
+python3 scripts/lifecycle.py authorize --project "<root>" --operation remove-sequences \
+    --subject "Film 16x9 v01" --subject "Film 16x9 v02" --approved-by "<director>" --basis "<their words>" --by "<agent>" \
+    [--scope "incomplete builds"] [--bind master=/path/to/file]
+python3 scripts/lifecycle.py authorizations --project "<root>"      # each with active | consumed | invalidated: why
+```
+
+An authorization covers one operation and its exact subjects. `--bind` ties it to files by SHA-256: if one changes,
+the operation changed materially and the authorization no longer applies (`invalidated`). Repeating the same
+authorization changes nothing. Operations consume it when done. Before asking the director, read
+`authorizations`; an active one is the answer. `native_retention.py` honours `remove-sequences` (references/premiere.md).
+
 ## At startup and preflight
 
 `storage.py preflight` (step 4 of `session.py startup`) adds a `lifecycle:` note, never a blocker, for every

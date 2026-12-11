@@ -346,9 +346,16 @@ def verified_edition(root, project_file, sequence, record, only_format):
 
 
 def decide(root, sequences, *, active=(), project_file=None, keep=2, film=None, protect=(), evidence=None,
-           temporaries=None):
+           temporaries=None, authorized=None):
     """{'remove': [...], 'keep': [...], 'blockers': [...]} for the sequences the connector lists. Every sequence gets a
-    decision with its reason; `remove` holds only what passed every guard. Reads versions.json and the saved project."""
+    decision with its reason; `remove` holds only what passed every guard. Reads versions.json and the saved project.
+
+    `authorized` ({folded name: authorization id}, from the director's `remove-sequences` authorizations in the
+    lifecycle record) waives exactly two recoverability guards for exactly those sequences, when the sequence is
+    unverified and older than its edition's newest verified version: the rollback-sufficiency rule (failed builds
+    are never a rollback) and the interrupted-build hold (the director has seen it; the lease is this run's). Every
+    other protection still applies."""
+    authorized = authorized or {}
     root = Path(root).resolve()
     blockers, notes = [], []
     decisions = {s["id"]: dict(id=s["id"], name=s["name"], action="keep", reason=None, ident=parse_identity(s["name"]))
@@ -462,15 +469,26 @@ def decide(root, sequences, *, active=(), project_file=None, keep=2, film=None, 
                 top.add(n)
             if len(top) >= keep:
                 break
+        newest = max(top) if top else None
+        waived = {d["id"] for d in members if fold(d["name"]) in authorized and newest is not None
+                  and d["ident"]["version"] < newest and d["ident"]["version"] not in top}
+        for d in members:
+            if d["id"] in waived:
+                d["authorization"] = authorized[fold(d["name"])]
         if len(top) < keep:
             for d in members:
-                keep_(d, "edition has insufficient verified versions for rollback")
+                if d["id"] not in waived:
+                    keep_(d, "edition has insufficient verified versions for rollback")
             continue
         owned_by_film_key = fkey != "*"
         for d in members:
             n = d["ident"]["version"]
             ev = evidence.get(d["id"]) or {}
             d["role"] = auth["roles"].get(n)
+            if d.get("authorization"):
+                if d["role"] in ("current", "approved", "in-flight"):
+                    keep_(d, "kept by the version authority (%s) despite the authorization" % d["role"])
+                continue
             if n not in auth["superseded"]:
                 keep_(d, "kept by the version authority (%s)" % (d["role"] or "version not recorded in versions.json"))
             elif n in top:
@@ -487,7 +505,7 @@ def decide(root, sequences, *, active=(), project_file=None, keep=2, film=None, 
         f = fold(d["name"])
         if f in pins or fold(d["id"]) in pins:
             keep_(d, "the active or explicitly protected sequence")
-        elif ev.get("journal") == "in-flight":
+        elif ev.get("journal") == "in-flight" and not d.get("authorization"):
             keep_(d, "interrupted build, kept until recovered: " + (ev.get("why") or ""))
         elif APPROVAL_MARK.search(d["name"]):
             keep_(d, "named APPROVED or FINAL")
@@ -582,11 +600,14 @@ def _result(decisions, blockers, notes):
         i = d["ident"]
         action = "keep" if d["reason"] else "remove"
         rows.append(dict(id=d["id"], name=d["name"], action=action, reason=d["reason"] or
-                         ("superseded: older than the kept versions of its edition" if i["kind"] == "version"
+                         ("authorized by the director (authorization %s): an unverified build older than the newest "
+                          "verified version of its edition" % d["authorization"] if d.get("authorization") else
+                          "superseded: older than the kept versions of its edition" if i["kind"] == "version"
                           else "temporary build sequence recorded by the build journal of a removed sequence"
                           if i["kind"] == "temporary" else "checkpoint copy of a removed sequence"),
                          film=i["film"], format=i["format"], version=i["version"], kind=i["kind"],
-                         ambiguous=bool(d.get("ambiguous"))))
+                         ambiguous=bool(d.get("ambiguous")), **({"authorization": d["authorization"]}
+                                                                 if d.get("authorization") and not d["reason"] else {})))
         if d.get("temporary"):
             rows[-1]["temporary_of"] = dict(id=d["temporary"]["owner"], name=d["temporary"]["owner_name"],
                                             journal=d["temporary"]["journal"])
@@ -703,6 +724,35 @@ def snapshot(call, expect_project, root):
     return seqs, (sorted(set(names + reported)) if known else None), info
 
 
+def director_authorized(root):
+    """{folded sequence name: authorization id} from the active, still-valid `remove-sequences` authorizations in the
+    production's lifecycle record (lifecycle.py authorize)."""
+    try:
+        doc = L.load(root)
+    except L.Refused:
+        return {}
+    out = {}
+    for x in doc.get("authorizations") or []:
+        if x["operation"] == "remove-sequences" and L.authorization_status(x) == "active":
+            for name in x["subjects"]:
+                out[fold(name)] = x["id"]
+    return out
+
+
+def consume_authorizations(root, rep, names_before):
+    """An authorization is consumed once none of its sequences remains in the project."""
+    removed = {fold(r["name"]) for r in rep["removed"]}
+    present = {fold(n) for n in names_before}
+    used = {r.get("authorization") for r in rep["remove"] if r.get("authorization")}
+    done = []
+    for x in (L.load(root).get("authorizations") or []):
+        if x["id"] in used and x["status"] == "active" and \
+                all(fold(n) in removed or fold(n) not in present for n in x["subjects"]):
+            L.consume_authorization(root, x["id"], "native_retention.py apply", f"run {rep.get('plan_id')}")
+            done.append(x["id"])
+    return done
+
+
 def run(conn, a):
     """One retention run. `a`: project, expect_project, apply, keep, film, protect, max_ops, lease (callable
     or None), gate (MemoryGate or None), storage_override. Returns the report; report['exit'] is the exit code."""
@@ -731,7 +781,10 @@ def run(conn, a):
             open_ = sorted(k for k, v in j.state.items() if "intent" in v and "done" not in v)
             rep["interrupted_intents"] = open_
             previous = verify_previous_run(root, project_file, seqs, j, open_) if a.apply else None
-            plan = decide(root, seqs, active=active, project_file=project_file, keep=a.keep, film=a.film, protect=a.protect)
+            authorized = director_authorized(root)
+            names_before = [x["name"] for x in seqs]
+            plan = decide(root, seqs, active=active, project_file=project_file, keep=a.keep, film=a.film, protect=a.protect,
+                          authorized=authorized)
             if a.apply and conn.deletion_denied():
                 plan["blockers"].append("project rules deny sequence deletion; native retention is report-only")
             elif a.apply and GUARDED_DELETE not in conn.client.list_tools():
@@ -750,13 +803,15 @@ def run(conn, a):
                 if previous:
                     recover_previous(conn, project_file, seqs, j, previous, rep)
                 plan = decide(root, seqs, active=active, project_file=project_file,
-                              keep=a.keep, film=a.film, protect=a.protect)
+                              keep=a.keep, film=a.film, protect=a.protect, authorized=authorized)
             rep.update(plan_id=plan["plan_id"], remove=plan["remove"], keep=plan["keep"], blockers=plan["blockers"],
                        project_file=project_file, sequences=len(seqs), active=active)
             if a.apply and plan["blockers"]:
                 raise BuildError("; ".join(plan["blockers"]), 2)
             if a.apply and (plan["remove"] or open_):
                 _apply(conn, a, root, rep, j, plan, seqs, project_file, open_)
+                if any(r.get("authorization") for r in plan["remove"]):
+                    rep["authorizations_consumed"] = consume_authorizations(root, rep, names_before)
     except production_storage.Unavailable as e:
         rep["paused"] = dict(reason="storage", detail=str(e))
         rep["error"], rep["exit"] = ("storage became unavailable: " + str(e) + ". Nothing further was sent; a deletion already "

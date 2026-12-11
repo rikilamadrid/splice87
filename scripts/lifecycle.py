@@ -111,6 +111,20 @@ def validate(doc):
             V.safe_relative(doc["products_archive"])
         except V.VaultError as e:
             errs.append(f"products_archive: {e}")
+    for key in ("records_archives",):
+        ra = doc.get(key)
+        if ra is not None and (not isinstance(ra, list) or not all(isinstance(x, str) and x for x in ra)):
+            errs.append(f"{key} must be a list of vault-relative paths")
+    au = doc.get("authorizations")
+    if au is not None:
+        if not isinstance(au, list):
+            errs.append("authorizations must be a list")
+        else:
+            for a in au:
+                if not isinstance(a, dict) or not all(isinstance(a.get(k), str) and a.get(k) for k in AUTH_REQUIRED) \
+                        or a.get("status") not in AUTH_STATUSES or not isinstance(a.get("subjects"), list) \
+                        or not isinstance(a.get("bindings", {}), dict):
+                    errs.append(f"authorization {a.get('id') if isinstance(a, dict) else a!r} is malformed")
     oa = doc.get("originals_archives")
     if oa is not None:
         if not isinstance(oa, list) or not all(isinstance(x, str) and x for x in oa):
@@ -649,6 +663,43 @@ def _originals_index(vroot, archives, problems):
     return index
 
 
+RECORDS_DIR = ".film-editor"
+RECORDS_SUFFIX = " — Lifecycle Records"
+
+
+def snapshot_records(prod, doc, vault):
+    """Copy the production's mutable lifecycle records (.film-editor/, without the state file) into a new, immutable,
+    verified vault envelope `<archive> — Lifecycle Records/<UTC time>` and record it. The editable-project envelope
+    stays immutable; records written after it (cleanup plans, journals, hand-offs) are preserved here, each snapshot
+    with its own manifest, instead of invalidating the archive."""
+    src = Path(prod) / RECORDS_DIR
+    if src.is_symlink() or not src.is_dir() or not doc.get("archive"):
+        return None
+    stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    rel = f"{doc['archive']}{RECORDS_SUFFIX}/{stamp}"
+    skip = [n for n in os.listdir(src) if n == Path(STATE_FILE).name or n.startswith(".lifecycle-")]
+    vault.archive(src, rel, exclude=skip)
+    doc["records_archives"] = [*(doc.get("records_archives") or []), rel]
+    return rel
+
+
+def _records_index(vroot, doc, problems):
+    """{path relative to .film-editor: entry} of the latest records snapshot, or {} (a problem when unreadable)."""
+    rels = doc.get("records_archives") or []
+    if not rels:
+        return {}
+    try:
+        m = V.read_json(V.safe_under(vroot, rels[-1]) / "manifest.json")
+        V.validate_manifest(m)
+    except (V.VaultError, OSError, ValueError, KeyError) as e:
+        problems.append(f"records archive {rels[-1]}: no valid manifest ({e})")
+        return {}
+    if m.get("status") != "verified":
+        problems.append(f"records archive {rels[-1]} is not verified (status {m.get('status')!r})")
+        return {}
+    return {e["path"]: e for e in m["entries"]}
+
+
 def verify_vault_copy(prod, doc, vroot, archive=None, hasher=None, vault=None, originals=None):
     """The guard for leaving Approved. Returns a report with `ok` and `problems`.
 
@@ -662,7 +713,8 @@ def verify_vault_copy(prod, doc, vroot, archive=None, hasher=None, vault=None, o
     problems = []
     rep = {"archive": archive, "deliverables": list(doc.get("deliverables") or []), "problems": problems,
            "media_checked": 0, "local_files": 0, "local_matched": 0, "local_relocated": 0, "unique_local": [],
-           "originals_archives": originals, "external_matched": 0}
+           "originals_archives": originals, "external_matched": 0, "local_records": 0,
+           "records_archive": (doc.get("records_archives") or [None])[-1]}
     if prod.is_symlink():
         problems.append(f"{prod} is a symlink: name the production folder itself")
         rep["ok"] = False
@@ -694,6 +746,7 @@ def verify_vault_copy(prod, doc, vroot, archive=None, hasher=None, vault=None, o
     by_content = {(e["size"], e["sha256"]) for e in manifest["entries"]}
     source_root = Path(manifest.get("source_root") or prod)
     external = _originals_index(vroot, originals, problems)
+    records = _records_index(vroot, doc, problems)
     external_sizes = {s for s, _ in external}
 
     # 1. a project copy on the vault, and every deliverable sequence's media on the vault
@@ -797,6 +850,11 @@ def verify_vault_copy(prod, doc, vroot, archive=None, hasher=None, vault=None, o
         if rel == STATE_FILE or fp.name in IGNORED_NAMES:
             continue
         rep["local_files"] += 1
+        if records and rel.startswith(RECORDS_DIR + "/") and not fp.is_symlink():
+            e = records.get(rel[len(RECORDS_DIR) + 1:])         # mutable records: the latest records snapshot
+            if e is not None and e["size"] == fp.stat().st_size and hasher(fp) == e["sha256"]:
+                rep["local_records"] += 1
+                continue
         if fp.is_symlink():
             if rel in relocated and on_vault(relocated[rel], rel) is None:
                 rep["local_relocated"] += 1           # moved to the vault, link left behind, target verified
@@ -979,6 +1037,7 @@ def remaining_local(prod, doc):
     keep = [k.rstrip("/") for k in ((doc.get("cleanup_exception") or {}).get("keep") or [])]
     if final_products_kind(doc):
         keep += [".film-editor"]              # the production's records (cleanup journals for recover, versions...)
+    snap = not final_products_kind(doc) and bool(doc.get("records_archives"))
     left, kept = [], []
     if not Path(prod).is_dir():
         return left, kept
@@ -986,8 +1045,144 @@ def remaining_local(prod, doc):
         rel = str(fp.relative_to(prod))
         if rel == STATE_FILE or fp.name in IGNORED_NAMES:
             continue
+        if snap and rel.startswith(RECORDS_DIR + "/"):
+            continue                          # preserved in the records snapshot; archive_record moves them out
         (kept if any(rel == k or rel.startswith(k + "/") for k in keep) else left).append(rel)
     return left, kept
+
+
+def records_changed(prod, doc, vroot):
+    """Local lifecycle records that differ from (or are missing in) the latest records snapshot; problems included."""
+    problems = []
+    records = _records_index(vroot, doc, problems)
+    src = Path(prod) / RECORDS_DIR
+    out = list(problems)
+    if not src.is_dir() or src.is_symlink():
+        return out
+    for fp in walk(src):
+        rel = str(fp.relative_to(src))
+        if rel == Path(STATE_FILE).name or rel.startswith(".lifecycle-") or fp.is_symlink():
+            continue
+        e = records.get(rel)
+        if e is None or e["size"] != fp.stat().st_size or V.sha256(fp) != e["sha256"]:
+            out.append(f"{RECORDS_DIR}/{rel}")
+    return out
+
+
+def retire_records(prod, doc, vault_config=None, inspector=None):
+    """After the Archived record is written: move the local lifecycle records, each identical to the latest records
+    snapshot on the vault, to the production volume's Trash (recoverable). Anything that differs stays and is
+    reported; the state file is handled by archive_record."""
+    src = Path(prod) / RECORDS_DIR
+    if not doc.get("records_archives") or src.is_symlink() or not src.is_dir():
+        return [], []
+    vroot, _ = vault_root(vault_config, inspector)
+    problems = []
+    records = _records_index(vroot, doc, problems)
+    if problems:
+        raise Refused("Archived refused — " + "; ".join(problems))
+    trash = V.default_trash(src)
+    if trash is None or not trash.is_dir():
+        raise Refused("Archived refused — no Trash folder on the production volume for the lifecycle records")
+    bucket = Path(trash) / f"SPLICE 87 lifecycle records {Path(doc['records_archives'][-1]).name}"
+    moved, differ = [], []
+    for fp in list(walk(src)):
+        rel = str(fp.relative_to(src))
+        if Path(rel).as_posix() == Path(STATE_FILE).name or fp.is_symlink():
+            continue
+        e = records.get(rel)
+        if e is None or e["size"] != fp.stat().st_size or V.sha256(fp) != e["sha256"]:
+            differ.append(f"{RECORDS_DIR}/{rel}")
+            continue
+        dest = bucket / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        os.rename(fp, dest)
+        moved.append(str(dest))
+    return moved, differ
+
+
+# ---------------------------------------------------------------- director authorizations
+#
+# A scoped, auditable record of what the director authorized, kept in the production's lifecycle document (and with
+# it beside the vault archive), so every harness reads the same answer and nobody asks again. An authorization names
+# one operation, its exact subjects and, optionally, files it is bound to by SHA-256: when a bound file changes (the
+# operation changed materially) the authorization no longer applies. It is consumed when the operation completes.
+
+AUTH_REQUIRED = ("id", "operation", "approved_by", "basis", "recorded_by", "at", "status")
+AUTH_STATUSES = ("active", "consumed", "revoked")
+
+
+def _auth_id(operation, subjects, bindings):
+    import hashlib
+    key = json.dumps([operation, sorted(subjects), sorted(bindings.items())], ensure_ascii=False)
+    return hashlib.sha256(key.encode()).hexdigest()[:12]
+
+
+def _bind(files):
+    out = {}
+    for f in files:
+        label, _, path = f.partition("=") if "=" in f else (Path(f).name, "=", f)
+        path = Path(path).expanduser()
+        if path.is_symlink() or not path.is_file():
+            raise Refused(f"cannot bind the authorization to {path}: not a regular file")
+        out[label] = {"path": str(path), "sha256": V.sha256(path)}
+    return out
+
+
+def authorize(prod, operation, subjects, approved_by, basis, by, scope=None, bind=(), vault_config=None):
+    """Record the director's authorization for OPERATION on SUBJECTS (idempotent: the same operation, subjects and
+    bindings is the same authorization)."""
+    if not (operation and approved_by and basis and by):
+        raise Refused("an authorization needs --operation, --approved-by, --basis (the director's words) and --by")
+    prod = Path(prod).expanduser()
+    doc = load_any(prod, vault_config)
+    subjects = list(dict.fromkeys(subjects))
+    bindings = _bind(bind)
+    aid = _auth_id(operation, subjects, {k: v["sha256"] for k, v in bindings.items()})
+    auths = doc.setdefault("authorizations", [])
+    old = next((a for a in auths if a["id"] == aid), None)
+    if old and old["status"] == "active":
+        return doc, old
+    entry = {"id": aid, "operation": operation, "subjects": subjects, "scope": scope or "", "bindings": bindings,
+             "approved_by": approved_by, "basis": basis, "recorded_by": by, "at": now(), "status": "active"}
+    auths.append(entry)
+    doc.pop("unrecorded", None)
+    doc = save(prod, doc)
+    update_index(prod, doc, local_present=True)
+    return doc, entry
+
+
+def authorization_status(entry):
+    """active | consumed | revoked | invalidated: <why>."""
+    if entry["status"] != "active":
+        return entry["status"]
+    for label, b in (entry.get("bindings") or {}).items():
+        path = Path(b["path"])
+        try:
+            if path.is_symlink() or not path.is_file() or V.sha256(path) != b["sha256"]:
+                return f"invalidated: {label} changed since it was authorized"
+        except OSError as e:
+            return f"invalidated: {label} unreadable ({e})"
+    return "active"
+
+
+def find_authorization(doc, operation, subjects=()):
+    """The active, still-valid authorization of OPERATION that covers every one of SUBJECTS, else None."""
+    want = set(subjects)
+    for a in reversed(doc.get("authorizations") or []):
+        if a["operation"] == operation and want <= set(a["subjects"]) and authorization_status(a) == "active":
+            return a
+    return None
+
+
+def consume_authorization(prod, aid, by, note=None):
+    doc = load(prod)
+    for a in doc.get("authorizations") or []:
+        if a["id"] == aid and a["status"] == "active":
+            a.update(status="consumed", consumed_at=now(), consumed_by=by, **({"consumed_note": note} if note else {}))
+            doc.pop("unrecorded", None)
+            return save(prod, doc)
+    return doc
 
 
 # ---------------------------------------------------------------- transitions
@@ -1077,11 +1272,16 @@ def transition(prod, to, by, pol, note=None, approved_by=None, deliverables=(), 
         entry["evidence"]["verified_at"] = now()
     elif to in ("local-cleanup", "archived"):
         vroot, vault = vault_root(vault_config, inspector)
+        if Path(prod).is_dir():
+            snapshot_records(prod, doc, vault)       # records written since the archive: their own envelope
         rep = verify_vault_copy(prod, doc, vroot, hasher=hasher, vault=vault)
         if not rep["ok"]:
             raise Refused(f"{LABELS[to]} refused — the vault copy is not verified:\n  " + "\n  ".join(rep["problems"]))
         entry["evidence"] = {k: rep[k] for k in ("archive", "media_checked", "local_files", "local_matched",
                                                  "local_relocated")}
+        if rep.get("records_archive"):
+            entry["evidence"]["records_archive"] = rep["records_archive"]
+            entry["evidence"]["local_records"] = rep["local_records"]
         if rep.get("originals_archives"):
             entry["evidence"]["originals_archives"] = rep["originals_archives"]
             entry["evidence"]["external_matched"] = rep["external_matched"]
@@ -1137,6 +1337,10 @@ def archive_record(prod, doc, vault_config=None, inspector=None):
     left, kept = remaining_local(prod, doc)
     if left:                                   # files appeared after the transition's check: nothing is recorded
         raise Refused(f"Archived refused — {len(left)} local files appeared during archiving: {', '.join(left[:8])}")
+    if doc.get("records_archives") and not final_products_kind(doc) and Path(prod).is_dir():
+        changed = records_changed(prod, doc, vault_root(vault_config, inspector)[0])
+        if changed:
+            raise Refused("Archived refused — lifecycle records changed after their snapshot: " + ", ".join(changed[:8]))
     V.write_json(target, doc)          # beside manifest.json, outside data/ (or in .provenance/): the archive verifies
     removed = []
     if kept:
@@ -1147,6 +1351,12 @@ def archive_record(prod, doc, vault_config=None, inspector=None):
         update_index(prod, doc, local_present=False)
         return doc, removed
     release_leases_first(prod)                 # before any of the project's metadata goes
+    moved, differ = retire_records(prod, doc, vault_config, inspector)
+    removed.extend(moved)
+    if differ:                                 # written between the check and now: keep the folder, say so
+        save(prod, doc)
+        update_index(prod, doc, local_present=True)
+        return doc, removed
     sp = state_path(prod)
     if sp.is_file() and not sp.is_symlink():
         sp.unlink()
@@ -1315,6 +1525,20 @@ def main(argv=None):
     s.add_argument("--reason", required=True)
     s.add_argument("--approved-by", required=True)
     s.add_argument("--keep", action="append", default=[], required=True)
+    s = sub.add_parser("authorize", help="record a director's scoped authorization (no need to ask again)")
+    s.add_argument("--project", required=True)
+    s.add_argument("--operation", required=True, help="e.g. local-reclaim, remove-sequences, archive-records")
+    s.add_argument("--subject", action="append", default=[], help="exact subject (repeatable), e.g. a sequence name")
+    s.add_argument("--bind", action="append", default=[], help="LABEL=FILE: invalid once FILE's SHA-256 changes")
+    s.add_argument("--scope", help="what it covers, in plain words")
+    s.add_argument("--approved-by", required=True)
+    s.add_argument("--basis", required=True, help="the director's words")
+    s.add_argument("--by", required=True, help="who records it")
+    s.add_argument("--vault-config")
+    s = sub.add_parser("authorizations", help="list recorded authorizations and whether each still applies")
+    s.add_argument("--project", required=True)
+    s.add_argument("--vault-config")
+    s.add_argument("--json", action="store_true")
     s = sub.add_parser("validate")
     s.add_argument("file")
     a = p.parse_args(argv)
@@ -1365,6 +1589,22 @@ def main(argv=None):
                     print(f"PROBLEM: {pr}")
                 print("vault copy  : " + ("VERIFIED" if rep["ok"] else "NOT VERIFIED"))
             return 0 if rep["ok"] else 2
+        if a.cmd == "authorize":
+            doc, e = authorize(prod, a.operation, a.subject, a.approved_by, a.basis, a.by, a.scope, a.bind,
+                               a.vault_config)
+            print(f"authorization {e['id']}: {e['operation']} ({len(e['subjects'])} subjects) — {authorization_status(e)}")
+            return 0
+        if a.cmd == "authorizations":
+            doc = load_any(prod, a.vault_config)
+            rows = [dict(x, effective=authorization_status(x)) for x in doc.get("authorizations") or []]
+            if a.json:
+                print(json.dumps(rows, indent=1, ensure_ascii=False))
+            for r in ([] if a.json else rows):
+                print(f"{r['id']}  {r['operation']:<18} {r['effective']:<10} by {r['approved_by']} {r['at']}"
+                      + (f" — {r['scope']}" if r.get("scope") else ""))
+                for subj in r["subjects"]:
+                    print(f"    · {subj}")
+            return 0
         if a.cmd == "exception":
             doc = record_exception(prod, pol, a.reason, a.approved_by, a.keep)
             print(f"exception recorded: keep {', '.join(doc['cleanup_exception']['keep'])}")

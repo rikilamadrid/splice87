@@ -329,6 +329,58 @@ class Policy(Fake):
         self.assertFalse(rep["readback"]["ok"])
 
 
+class DirectorAuthorization(Fake):
+    """Incomplete builds that never produced a verified master can never be a rollback; the rollback rule keeps them
+    forever. A director's `remove-sequences` authorization (lifecycle.py authorize) releases exactly those names."""
+
+    def authorize(self, names):
+        cmd = [sys.executable, str(SKILL / "scripts" / "lifecycle.py"), "authorize", "--project", str(self.project),
+               "--operation", "remove-sequences", "--approved-by", "director", "--basis", "I authorize removal.",
+               "--by", "test"] + [x for n in names for x in ("--subject", n)]
+        p = subprocess.run(cmd, capture_output=True, text=True, env=self.env, timeout=60)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
+    def auths(self):
+        return json.loads((self.project / ".film-editor" / "lifecycle.json").read_text())["authorizations"]
+
+    def test_without_an_authorization_failed_builds_are_kept(self):
+        self.seed([f"Film v0{n}" for n in range(1, 9)])
+        self.versions({"*": {"validated": [8]}})
+        rc, rep, err = self.cli("apply")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.deleted(), [])
+        self.assertIn("insufficient verified versions", self.kept(rep)["Film v03"])
+
+    def test_authorized_failed_builds_are_removed_and_the_authorization_consumed(self):
+        self.seed([f"Film v0{n}" for n in range(1, 9)], active="s7")
+        self.versions({"*": {"validated": [8]}})
+        names = [f"Film v0{n}" for n in range(1, 8)]
+        self.authorize(names)
+        rc, rep, err = self.cli("plan")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(sorted(r["name"] for r in rep["remove"]), names)
+        self.assertTrue(all(r["authorization"] == self.auths()[0]["id"] for r in rep["remove"]))
+        rc, rep, err = self.cli("apply")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(sorted(self.deleted()), names)
+        self.assertEqual(self.remaining(), ["Film v08"])
+        self.assertEqual(self.auths()[0]["status"], "consumed")
+        self.assertEqual(rep["authorizations_consumed"], [self.auths()[0]["id"]])
+
+    def test_an_authorization_never_releases_other_protections(self):
+        self.seed(["Film v01", "Film v02", "Film v03", ("Film v04", None, ["Film v02"]), "Film v05"], active="s3")
+        self.versions({"*": {"validated": [4]}})
+        self.authorize(["Film v01", "Film v02", "Film v05"])      # v02 is nested in v04; v05 is newer than v04
+        rc, rep, err = self.cli("apply")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.deleted(), ["Film v01"])            # v03 was not named: the rollback rule keeps it
+        kept = self.kept(rep)
+        self.assertIn("nested in a kept sequence", kept["Film v02"])
+        self.assertIn("insufficient verified versions", kept["Film v05"])
+        self.assertIn("insufficient verified versions", kept["Film v03"])
+        self.assertEqual(self.auths()[0]["status"], "active")     # not every named sequence went: not consumed
+
+
 class Dependencies(Fake):
     def test_shared_and_nested_sequences_used_by_kept_ones_are_kept(self):
         gone = self.media / "missing.mov"                           # never created: offline

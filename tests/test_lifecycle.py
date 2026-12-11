@@ -452,6 +452,104 @@ class Cleanup(Base):
         self.assertEqual(doc["state"], "active")
 
 
+class LifecycleRecords(Base):
+    """Records the closeout itself writes (.film-editor/: cleanup plans, journals, hand-offs) after the editable
+    envelope was made go to their own immutable snapshot envelope instead of invalidating the archive."""
+    def setUp(self):
+        super().setUp()
+        self.trash = self.tmp / "Trash"
+        self.trash.mkdir()
+        p = mock.patch.object(V, "default_trash", return_value=self.trash)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def closeout_records(self):
+        rec = self.prod / ".film-editor" / "cleanup" / "plan-1"
+        rec.mkdir(parents=True, exist_ok=True)
+        (rec / "journal.jsonl").write_text('{"event": "moved"}\n')
+        (self.prod / ".film-editor" / "handoffs.jsonl").write_text('{"to": "next"}\n')
+
+    def test_records_written_after_the_archive_are_snapshotted_not_refused(self):
+        self.to_approved()
+        self.archive()
+        self.closeout_records()
+        doc, _ = self.set("local-cleanup", archive="Productions/Synthetic Trip")
+        ev = doc["history"][-1]["evidence"]
+        self.assertEqual(ev["local_records"], 2)
+        snap = doc["records_archives"][-1]
+        self.assertTrue(snap.startswith("Productions/Synthetic Trip — Lifecycle Records/"))
+        self.assertEqual(self.vault.verify(snap)["status"], "verified")
+        self.assertEqual(self.vault.verify("Productions/Synthetic Trip")["status"], "verified")   # envelope untouched
+        names = {e["path"] for e in json.loads((self.volume / snap / "manifest.json").read_text())["entries"]}
+        self.assertEqual(names, {"cleanup/plan-1/journal.jsonl", "handoffs.jsonl"})               # no state file
+
+    def test_archived_takes_a_final_snapshot_and_moves_records_to_the_trash(self):
+        self.to_approved()
+        self.archive()
+        self.closeout_records()
+        self.set("local-cleanup", archive="Productions/Synthetic Trip")
+        self.clear_local(keep_state=True)
+        self.closeout_records()                               # the reclaim wrote its own journal afterwards
+        (self.prod / ".film-editor" / "cleanup" / "plan-1" / "journal.jsonl").write_text('{"event": "done"}\n')
+        doc, removed = self.set("archived")
+        self.assertEqual(doc["state"], "archived")
+        self.assertFalse(self.prod.exists())
+        self.assertEqual(len(doc["records_archives"]), 2)     # local-cleanup snapshot, then the final one
+        final = self.volume / doc["records_archives"][-1] / "data" / "cleanup/plan-1/journal.jsonl"
+        self.assertEqual(final.read_text(), '{"event": "done"}\n')
+        bucket = next(self.trash.iterdir())
+        self.assertTrue((bucket / "handoffs.jsonl").is_file())  # recoverable, never deleted
+        side = json.loads((self.volume / "Productions/Synthetic Trip/lifecycle.json").read_text())
+        self.assertEqual(side["records_archives"], doc["records_archives"])
+
+    def test_records_changed_after_their_snapshot_are_reported(self):
+        self.to_approved()
+        self.archive()
+        self.closeout_records()
+        doc, _ = self.set("local-cleanup", archive="Productions/Synthetic Trip")
+        self.assertEqual(L.records_changed(self.prod, doc, self.volume), [])
+        (self.prod / ".film-editor" / "handoffs.jsonl").write_text("changed")
+        (self.prod / ".film-editor" / "new.json").write_text("{}")
+        self.assertEqual(sorted(L.records_changed(self.prod, doc, self.volume)),
+                         [".film-editor/handoffs.jsonl", ".film-editor/new.json"])
+
+
+class Authorizations(Base):
+    def test_record_find_invalidate_and_consume(self):
+        bound = self.prod / "exports" / "film.mp4"
+        doc, a = L.authorize(self.prod, "remove-sequences", ["Film v01", "Film v02"], "director",
+                             "I explicitly authorize removal of v01-v02.", "test agent", scope="incomplete builds",
+                             bind=[f"master={bound}"])
+        self.assertEqual(a["status"], "active")
+        self.assertEqual(L.validate(L.load(self.prod)), [])
+        doc2, again = L.authorize(self.prod, "remove-sequences", ["Film v01", "Film v02"], "director", "again",
+                                  "another harness", bind=[f"master={bound}"])
+        self.assertEqual(again["id"], a["id"])                # idempotent: nobody asks twice
+        self.assertEqual(len(L.load(self.prod)["authorizations"]), 1)
+        self.assertIsNotNone(L.find_authorization(L.load(self.prod), "remove-sequences", ["Film v01"]))
+        self.assertIsNone(L.find_authorization(L.load(self.prod), "remove-sequences", ["Film v03"]))
+        self.assertIsNone(L.find_authorization(L.load(self.prod), "local-reclaim"))
+        bound.write_bytes(b"re-exported")                     # material change: the authorization no longer applies
+        self.assertTrue(L.authorization_status(L.load(self.prod)["authorizations"][0]).startswith("invalidated"))
+        self.assertIsNone(L.find_authorization(L.load(self.prod), "remove-sequences", ["Film v01"]))
+        L.consume_authorization(self.prod, a["id"], "test agent", "done")
+        self.assertEqual(L.load(self.prod)["authorizations"][0]["status"], "consumed")
+
+    def test_cli_authorize_and_list(self):
+        out = subprocess.run([sys.executable, str(SKILL / "scripts" / "lifecycle.py"), "authorize", "--project",
+                              str(self.prod), "--operation", "local-reclaim", "--approved-by", "director",
+                              "--basis", "Yes.", "--by", "cli test"], capture_output=True, text=True,
+                             env=dict(os.environ))
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        rows = subprocess.run([sys.executable, str(SKILL / "scripts" / "lifecycle.py"), "authorizations",
+                               "--project", str(self.prod), "--json"], capture_output=True, text=True,
+                              env=dict(os.environ))
+        self.assertEqual(json.loads(rows.stdout)[0]["effective"], "active")
+        bad = dict(L.load(self.prod))
+        bad["authorizations"] = [{"id": "x"}]
+        self.assertTrue(L.validate(bad))
+
+
 class ProtectedAndReport(Base):
     def test_protected_production_is_never_touched(self):
         self.pol["protected_productions"] = ["Synthetic Trip"]

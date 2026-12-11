@@ -31,6 +31,13 @@ All notable changes to SPLICE87 (formerly Film Editor), by Lamadrid Labs. The fo
   against its manifest; the envelopes are recorded for the Archived step. Before, such media always refused.
 - The vault guard and production discovery no longer read AppleDouble `._*.prproj` companions as Premiere projects
   (a vault envelope copied from exFAT holds them as regular files).
+- Lifecycle records no longer invalidate their own archive: `.film-editor/` is snapshotted to a versioned, verified
+  `<archive> — Lifecycle Records/<time>` envelope before Local cleanup and Archived; the guard matches records against
+  it, and Archived moves the local records to the Trash after a final snapshot (`lifecycle.py`, tests).
+- Director authorizations in the lifecycle record: `lifecycle.py authorize|authorizations` — scoped to an operation and
+  exact subjects, optionally bound to files by SHA-256 (invalidated when they change), consumed when done, read by every
+  harness. `native_retention.py` removes sequences named in an active `remove-sequences` authorization when they are
+  unverified builds older than the newest verified version; every other protection still applies.
 
 ## 1.32.0 — 2026-12-11
 
