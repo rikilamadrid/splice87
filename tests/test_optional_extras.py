@@ -130,6 +130,14 @@ class Report(unittest.TestCase):
         self.assertEqual(set(ox["packages"]), {"skia-python", "numpy"})
         self.assertNotIn("optional_extras", [m["what"] for m in json.loads(r.stdout)["missing"]])
 
+    def test_an_installed_extra_that_cannot_load_says_so(self):
+        from unittest import mock
+        with mock.patch.object(X.importlib, "import_module", side_effect=ImportError("libEGL.so.1: missing")):
+            with self.assertRaises(X.MissingExtra) as cm:
+                X.require("json", "a feature")             # present on every Python, made unloadable here
+        self.assertIn("cannot load", str(cm.exception))
+        self.assertIn("libEGL.so.1", str(cm.exception))
+
     def test_every_extra_has_a_licence_entry(self):
         with open(os.path.join(SKILL, "LICENSES", "registry.json")) as fh:
             reg = json.load(fh)

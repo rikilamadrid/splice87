@@ -147,6 +147,7 @@ jobs:
           python3 splice87/tests/test_episode_rituals.py
       - name: "Expressive 2D performance and episode rituals with the optional extras (isolated venv, versions as licence-checked)"
         run: |
+          sudo apt-get install -y -qq libegl1 libgl1   # skia-python's Linux wheel loads libEGL at import
           python3 -m venv "$RUNNER_TEMP/extras"
           "$RUNNER_TEMP/extras/bin/python" -m pip install -q skia-python==144.1 numpy==2.5.5
           "$RUNNER_TEMP/extras/bin/python" splice87/scripts/optional_extras.py

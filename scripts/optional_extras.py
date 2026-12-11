@@ -36,6 +36,10 @@ def require(module, feature):
         return importlib.import_module(module)
     except ImportError as e:
         dist = next((d for d, m in EXTRAS.items() if m == module), module)
+        if importlib.util.find_spec(module) is not None:     # present, but a native library it needs is not
+            raise MissingExtra(f"{feature} needs {dist}, which is installed in this Python ({sys.executable}) but "
+                               f"cannot load: {e}. Install the system library it names (on Linux, libegl1 and "
+                               f"libgl1 for skia-python)") from e
         raise MissingExtra(refusal(feature, [dist])) from e
 
 
