@@ -84,9 +84,14 @@ What the evidence supports today (details in each manifest):
   matte, audio). Opening the project in the editor and the UI save round trip are synthetic-tested only, as are
   markers, the route polyline, the counter and SFX sync. Hand editing in the UI and bit-reproducibility are not
   demonstrated.
-- **kdenlive-mlt**: the headless `melt` render is render-validated. Opening the project for hand editing is not
-  reliable (the GUI crashed in the audio path in 3 of 5 opens); treat it as a render recipe. The duck was never
-  confirmed audible.
+- **kdenlive-mlt**: the headless `melt` render is render-validated. Tested on Kdenlive 26.08.3 with its bundled
+  MLT 7.43.0 (the minimum recorded in `kdenlive-mlt.json`): a generated project opens, plays, saves and reopens without
+  crashing (one synthetic fixture, #115), but a GUI save hides camera sound on video tracks and rewrites the dissolve,
+  so treat the project as a render recipe and rebuild instead of saving from the GUI. Projects written before the
+  track mixer filters were disabled, or any project whose audio track balance is moved, crash Kdenlive 26.08.3 in
+  `mlt_frame_get_audio`. That is recorded as a GUI caveat on MLT 7.43.0 (keep track balance centred), shown as a NOTE
+  by `doctor --deep`; `independent_build.py check --project` asks for a rebuild of a project written before 1.32.
+  Kdenlive 25.12.2 (MLT 7.37.0) could not open the project on macOS. The duck was never confirmed audible.
 - **web-render**, **kit-swift**, **ffmpeg-composite**: engines. They produce rendered overlays or baked joins and
   stems, editable only through retained sources. A whole-film ffmpeg composite is not built.
 - **resolve-import**: researched only. Free-edition scripting has been unavailable since Resolve 21.1, so it is a
@@ -220,7 +225,9 @@ Plain doctor reports the installed skill version and cached release, and a UUID-
 until `doctor --deep` checks the volume. `splice.py update` checks release currency.
 Versions are opt-in (`discover --versions`, `doctor --deep`): a bounded `--version` on command line tools, cached per
 resolved path, never a `/usr/bin` Command Line Tools shim (running one can open the installer) and never a GUI app's own
-executable (Kdenlive's bundled `melt` is). `doctor --deep` also asks which Adobe apps run (`pgrep`), walks the process
+executable (Kdenlive's bundled `melt` is). A dependency's `versions` record turns the detected version into a warning in
+`discover --versions` and `doctor --deep` when it is below `minimum` or listed in `known_bad` (a version that breaks the
+generated project or its render), and into a NOTE when it has a scoped `caveats` entry (a limit of a working version). `doctor --deep` also asks which Adobe apps run (`pgrep`), walks the process
 tree (`ps`) and starts the browser probe. It cannot tell whether the Premiere connector is up: `session.py
 preflight` does that, and launches Premiere.
 
@@ -309,8 +316,8 @@ Known limits of the independent route (as of 1.19):
   speech, abrupt jumps or one hot event are reported as advice and fixed in the production (music and SFX `gain_db`,
   fades, ducks), then rebuilt. MLT has no per-clip gain for camera sound yet, and voice masking is measured only with
   stems (`audio_qa.py --stems`).
-- Kdenlive is a render route: opening the generated `.kdenlive` in the Kdenlive GUI for hand editing is not verified,
-  and MLT skips markers (recorded as skipped).
+- Kdenlive is a render route: the generated `.kdenlive` opens and plays in Kdenlive 26.08.3, but hand editing is not
+  verified and a GUI save drops camera sound on video tracks (#115). MLT skips markers (recorded as skipped).
 - FableCut exports from original camera media are slow (3.5 fps measured); use `--proxies` for drafts and MLT for the
   master. A missing font is substituted (`check` warns).
 

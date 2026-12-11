@@ -22,6 +22,11 @@ account. It never switches accounts or credentials and never kills a process.
                        IDLE HOLDER with the command to run once the director confirms that session has stopped; an
                        idle holder is never taken over. --app clears an application lease only when its holder is
                        provably gone; an operation it left running or uncertain needs --acknowledge-inflight.
+  session.py recover   --app after-effects|photoshop --release-own --generation TOKEN [--note TEXT] [--json]
+                       release this session's own uncertain Adobe operation lease. Allowed only on an exact holder
+                       and generation match, a free operation lock, a recorded cause showing osascript returned
+                       (never after a timeout or an unknown return), and an application that is not running or
+                       idle by a read-only probe. Refuses with the reason otherwise; a foreign lease is never released.
   session.py checkpoint save|show|recover [--id SLUG | --project ROOT]  private harness continuity
   session.py connector [--node PATH --server PATH] [--check]   where this machine's premiere-connector lives
   session.py preflight --project ROOT [--wait S] [--timeout S]  live get_status probe and denied-tool refusal check
@@ -1587,6 +1592,14 @@ def recover_app_lease(app, env, project=None, claim=False, acknowledge_inflight=
             print(f"  in flight: {o['key']} ({o['journal']}, {o['at']})")
         if row.get("idle"):
             print(f"IDLE HOLDER: {row['idle']['advice']}: {row['idle']['command']}")
+        if row["verdict"] == "mine" and app in OPERATION_APPS:
+            mine = load_lease(path) or {}
+            if mine.get("state") == "uncertain":
+                cause = mine.get("cause") if isinstance(mine.get("cause"), dict) else {}
+                print(f"  your operation ended uncertain (osascript: {cause.get('osascript', 'not recorded')}). "
+                      "If osascript returned, release it with: " + shlex.join(
+                          ["python3", str(SKILL / "scripts" / "session.py"), "recover", "--app", app, "--release-own",
+                           "--generation", str(mine.get("generation"))]))
     if row["verdict"] == "blocked":
         return 2
     if not claim or row["verdict"] != "recoverable":
@@ -1615,6 +1628,119 @@ def recover_app_lease(app, env, project=None, claim=False, acknowledge_inflight=
         print(f"BLOCKED: {exc}; its lease is in use. Nothing was cleared.")
         return 2
     print(f"recovered: the stale {path.name} was cleared (holder gone: {row['why']}). Nothing was stopped.")
+    return 0
+
+
+OWN_HOLDER_KEYS = ("pid", "pid_started", "account", "config_dir", "workstation")
+
+
+def own_release_refusal(lease, env, generation):
+    """Why this session may not release this Adobe operation lease, or None. Checks the exact holder match and the
+    generation token, the uncertain state, and that the recorded cause shows osascript returned."""
+    if not lease:
+        return "no lease is held"
+    h = lease.get("holder") or {}
+    for key in OWN_HOLDER_KEYS:
+        if h.get(key) in (None, "") or env.get(key) in (None, ""):
+            return f"the holder's {key} is not recorded or not known for this session; an exact match is impossible"
+        if h[key] != env[key]:
+            return f"the lease belongs to another holder ({key} differs: {describe(h)}); a foreign lease is never released"
+    if (h.get("harness"), h.get("thread_id")) != (env.get("harness"), env.get("thread_id")):
+        return f"the lease belongs to another holder (harness or thread differs: {describe(h)})"
+    if not generation or lease.get("generation") != generation:
+        return "the generation token does not match the lease (pass --generation with the exact token it records)"
+    if lease.get("state") != "uncertain":
+        return (f"the lease is {lease.get('state')!r}, not 'uncertain'; only an operation that ended with an error "
+                "is released here")
+    cause = lease.get("cause")
+    if not isinstance(cause, dict):
+        return "the lease records no cause, so it cannot show that osascript returned"
+    if cause.get("osascript") == "timeout":
+        return "osascript timed out: the application may still be executing the script"
+    if cause.get("osascript") != "returned":
+        return f"the recorded cause does not show osascript returned ({cause.get('osascript')!r})"
+    return None
+
+
+def output_listing(folder, limit=50):
+    """Names and sizes of the failed operation's output folder, for the release receipt (never their contents)."""
+    try:
+        entries = sorted(Path(folder).iterdir())
+    except (OSError, TypeError):
+        return None
+    return [{"name": e.name, "bytes": e.stat().st_size if e.is_file() and not e.is_symlink() else None}
+            for e in entries[:limit]]
+
+
+def release_own_app_lease(app, env, generation, probe=None, note="", as_json=False):
+    """Release this session's own Adobe operation lease after an operation that failed but whose osascript returned.
+
+    Allowed only when all of these hold: an exact holder match (pid, pid_started, account, config_dir, workstation)
+    plus the lease's generation token; the operation lock is free (a non-blocking grab succeeds, so no operation is
+    live); the recorded cause shows osascript returned (never after a timeout or an unknown return); and the
+    application is not running, or the read-only `probe` (default adobe_common.idle_probe) says it is idle. The lease
+    is then compared and deleted under both locks, after an append-only receipt is written to
+    leases/recoveries.jsonl. Every other case refuses with its reason and changes nothing. Nothing is stopped."""
+    def refuse(reason):
+        if as_json:
+            print(json.dumps({"released": False, "app": app, "reason": reason}))
+        else:
+            print(f"REFUSED: {reason}. The {app} lease was not released.")
+        return 2
+    if app not in OPERATION_APPS:
+        return refuse(f"--release-own applies only to Adobe operation leases ({', '.join(OPERATION_APPS)})")
+    path = application_lease_path(app)
+    refuse_real_state(path)
+    try:
+        seen = load_lease(path)
+    except ValueError as exc:
+        return refuse(f"the lease is unreadable ({exc})")
+    why = own_release_refusal(seen, env, generation)
+    if why:
+        return refuse(why)
+    if probe is None:
+        import adobe_common
+        probe = adobe_common.idle_probe
+    try:
+        with operation_lock(app), locked(path):
+            try:
+                lease = load_lease(path)
+            except ValueError as exc:
+                return refuse(f"the lease became unreadable ({exc})")
+            if lease != seen:
+                return refuse("the lease changed while it was inspected")
+            why = own_release_refusal(lease, env, generation)
+            if why:
+                return refuse(why)
+            try:
+                result = probe(app)
+            except Exception as exc:
+                return refuse(f"the idle probe failed ({type(exc).__name__}: {exc})")
+            if not isinstance(result, dict) or not (result.get("running") is False or result.get("idle") is True):
+                detail = result.get("detail") if isinstance(result, dict) else result
+                return refuse(f"the application is running and the idle probe did not find it idle ({detail})")
+            if load_lease(path) != seen:              # compare again just before the delete
+                return refuse("the lease changed while the application was probed")
+            receipt = {"event": "release-own-app-lease", "at": now(), "app": app, "lease": path.name,
+                       "generation": lease.get("generation"), "holder": lease.get("holder"), "by": owner_of(env),
+                       "claimed_at": lease.get("claimed_at"), "cause": lease.get("cause"), "probe": result,
+                       "outputs": {"folder": lease.get("project"), "files": output_listing(lease.get("project"))},
+                       "note": note}
+            ledger = DATA / "leases" / "recoveries.jsonl"
+            refuse_real_state(ledger)
+            with ledger.open("a") as f:
+                f.write(json.dumps(receipt) + "\n")
+                f.flush()
+                os.fsync(f.fileno())
+            path.unlink()
+    except LockBusy as exc:
+        return refuse(f"{exc}; an operation may be live")
+    if as_json:
+        print(json.dumps({"released": True, "app": app, "generation": seen.get("generation"), "probe": result}))
+    else:
+        print(f"released: this session's uncertain {path.name} (generation {seen.get('generation')}); "
+              f"osascript had returned, the operation lock was free, probe: {result.get('detail', result)}. "
+              "Receipt in leases/recoveries.jsonl. Nothing was stopped.")
     return 0
 
 
@@ -1754,6 +1880,10 @@ def retire_codex_thread(a, env, project):
 def cmd_recover(a):
     """Diagnose the project (and Premiere) lease and, with --claim, take over a stale one safely."""
     env = environment(a.harness)
+    if getattr(a, "release_own", False):
+        if not getattr(a, "app", None) or a.claim:
+            sys.exit("--release-own needs --app after-effects|photoshop and --generation TOKEN, without --claim")
+        return release_own_app_lease(a.app, env, getattr(a, "generation", None), note=a.note, as_json=a.json)
     if getattr(a, "app", None):
         return recover_app_lease(a.app, env, project_dir(a.project) if a.project else None, a.claim,
                                  a.acknowledge_inflight, a.note, a.json)
@@ -2604,6 +2734,10 @@ def main(argv=None):
                            help="diagnose (and with --claim clear, if its holder is provably gone) an application lease")
             s.add_argument("--premiere", action="store_true", help="also diagnose the machine-wide Premiere lease")
             s.add_argument("--claim", action="store_true", help="take over a stale lease (nothing is stopped or killed)")
+            s.add_argument("--release-own", action="store_true",
+                           help="release this session's own uncertain Adobe operation lease, when osascript returned, "
+                                "the operation lock is free and the application is not running or idle")
+            s.add_argument("--generation", help="with --release-own: the exact generation token the lease records")
             s.add_argument("--acknowledge-inflight", action="store_true",
                            help="proceed although the vanished holder left native operations unconfirmed (resume reads Premiere first)")
             s.add_argument("--transfer-thread", help="retire an ended Codex thread before claiming its production")

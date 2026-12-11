@@ -32,7 +32,7 @@ RGBA PNG. The bounding-box fraction is recorded, not judged: hair, glass and mot
 
 ## `smart_object_layout`: `scripts/adobe_ps_layout.py`
 
-One to three photographs placed as **embedded Smart Objects** (`placeEmbedded`) in a fixed template, scaled to
+One to three photographs placed as **embedded Smart Objects** (Photoshop's Place event, `Plc `) in a fixed template, scaled to
 cover their frame and cropped by a layer mask, with editable type. Replace Contents swaps a photograph without
 rebuilding the layout.
 

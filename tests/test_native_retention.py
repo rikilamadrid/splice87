@@ -446,6 +446,27 @@ class Interrupted(Fake):
         rc, rep, err = self.cli("apply")
         self.assertEqual((rc, sorted(self.deleted())), (0, ["Alpha v01", "Alpha v02", "Alpha v03"]))
 
+    def test_appledouble_companions_of_build_journals_are_not_journals(self):
+        # exFAT, FAT and network volumes: macOS writes `._<name>.jsonl` beside each journal (native acceptance,
+        # 2026-12-11: every sequence was kept as an interrupted build because the companion is not UTF-8)
+        self.seed([f"Alpha v0{n}" for n in range(1, 6)])
+        self.versions({"Alpha": {"validated": [1, 2, 3, 4, 5]}})
+        self.build_journal("Alpha v01", [{"ev": "start"}, {"ev": "state", "name": "Alpha v01"}])
+        builds = self.project / ".film-editor" / "builds"
+        (builds / "._Alpha v01.jsonl").write_bytes(b"\x00\x05\x16\x07\x00\x02\x00\x00Mac OS X        " + b"\xb0" * 64)
+        rc, rep, err = self.cli("apply")
+        self.assertEqual((rc, sorted(self.deleted())), (0, ["Alpha v01", "Alpha v02", "Alpha v03"]), err)
+
+    def test_an_unreadable_dot_underscore_journal_that_is_not_appledouble_still_keeps_everything(self):
+        self.seed([f"Alpha v0{n}" for n in range(1, 6)])
+        self.versions({"Alpha": {"validated": [1, 2, 3, 4, 5]}})
+        builds = self.project / ".film-editor" / "builds"
+        builds.mkdir(parents=True, exist_ok=True)
+        (builds / "._Alpha v01.jsonl").write_bytes(b"\xff\xfe not a journal")
+        rc, rep, err = self.cli("apply")
+        self.assertEqual((rc, self.deleted()), (0, []), err)
+        self.assertIn("cannot be read", self.kept(rep)["Alpha v01"])
+
     def test_a_deletion_that_timed_out_is_reconciled_not_repeated(self):
         self.seed([f"Alpha v0{n}" for n in range(1, 6)])
         self.versions({"Alpha": {"validated": [1, 2, 3, 4, 5]}})

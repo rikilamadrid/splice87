@@ -2,6 +2,7 @@
 """Synthetic offline Photoshop package and verification tests; no Adobe app is launched."""
 import hashlib
 import json
+import re
 from pathlib import Path
 import struct
 import sys
@@ -11,6 +12,13 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import adobe_ps as ps
+
+
+def failure_handler(script):
+    """The JSX catch block (between the catch and its finally) of a generated Photoshop builder."""
+    match = re.search(r'\}\s*catch\s*\(error\)\s*\{(.*?)\}\s*finally\s*\{', script, re.S)
+    assert match, 'generated JSX has no catch(error) ... finally block'
+    return match.group(1)
 
 
 class PhotoshopTests(unittest.TestCase):
@@ -58,6 +66,12 @@ class PhotoshopTests(unittest.TestCase):
         self.assertIn(json.dumps(title, ensure_ascii=True), source)
         self.assertIn("doc = app.open(psd)", source)
         self.assertIn("previousUnits", source)
+        # A failed build closes the document it created, without saving, before rethrowing:
+        # a failure leaves no state in Photoshop.
+        handler = failure_handler(source)
+        self.assertIn('doc.close(SaveOptions.DONOTSAVECHANGES)', handler.replace(' ', ''))
+        self.assertLess(handler.index('DONOTSAVECHANGES'), handler.index('throw error'))
+        self.assertIn('doc!==null', handler.replace(' ', ''))
 
     def test_malformed_packages_never_reach_app(self):
         ps.build({}, self.out, self.project)

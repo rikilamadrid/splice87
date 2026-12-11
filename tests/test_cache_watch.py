@@ -3,6 +3,7 @@
 
     python3 tests/test_cache_watch.py
 """
+import os
 import shutil
 import sys
 import tempfile
@@ -59,3 +60,37 @@ class Watch(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ConfiguredMediaCache(unittest.TestCase):
+    """Native acceptance 2026-12-11: Premiere wrote its media cache and peak files to the policy's external
+    paths.media_cache, which the report did not list."""
+
+    def test_the_policy_location_is_measured_whether_it_names_the_folder_or_its_media_cache_child(self):
+        base = Path(tempfile.mkdtemp(prefix="fe-cw-")) / "Adobe Shared Cache"
+        self.addCleanup(shutil.rmtree, base.parent, ignore_errors=True)
+        for sub in ("Media Cache", "Media Cache Files", "Peak Files"):
+            (base / sub).mkdir(parents=True)
+        (base / "Media Cache Files" / "a.cfa").write_bytes(b"x" * 2048)
+        for named in (base, base / "Media Cache"):
+            found = cw.configured_caches({"paths": {"media_cache": str(named)}})
+            self.assertEqual(sorted(found.values()), sorted(base / s for s in ("Media Cache", "Media Cache Files", "Peak Files")))
+            rows = {r["name"]: r for r in cw.report(caches=found, internal=base)["caches"]}
+            self.assertEqual(rows["premiere-media-cache (configured)"]["path"], str(base / "Media Cache Files"))
+
+    def test_no_policy_location_adds_nothing(self):
+        self.assertEqual(cw.configured_caches({"paths": {"media_cache": None}}), {})
+        self.assertEqual(cw.configured_caches({}), {})
+
+    def test_a_cache_left_as_a_symlink_to_its_new_location_is_measured_once_where_it_is(self):
+        tmp = Path(tempfile.mkdtemp(prefix="fe-cw-"))
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        (tmp / "ext" / "Media Cache Files").mkdir(parents=True)
+        (tmp / "ext" / "Media Cache Files" / "a.cfa").write_bytes(b"x" * 4096)
+        (tmp / "home").mkdir()
+        (tmp / "home" / "Media Cache Files").symlink_to(tmp / "ext" / "Media Cache Files")
+        rows = cw.report(caches={"premiere-media-cache": tmp / "home" / "Media Cache Files",
+                                 "premiere-media-cache (configured)": tmp / "ext" / "Media Cache Files"},
+                         internal=tmp)["caches"]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["resolved"], os.path.realpath(tmp / "ext" / "Media Cache Files"))

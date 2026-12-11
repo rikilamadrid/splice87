@@ -140,6 +140,20 @@ jobs:
           python3 splice87/tests/test_performance_compare.py
           python3 splice87/tests/test_animation_gates.py
           python3 splice87/tests/test_commission.py
+      - name: "Expressive 2D performance and optional extras, core only (no skia-python or NumPy installed)"
+        run: |
+          python3 splice87/tests/test_performance2d.py
+          python3 splice87/tests/test_optional_extras.py
+          python3 splice87/tests/test_episode_rituals.py
+      - name: "Expressive 2D performance and episode rituals with the optional extras (isolated venv, versions as licence-checked)"
+        run: |
+          sudo apt-get install -y -qq libegl1 libgl1   # skia-python's Linux wheel loads libEGL at import
+          python3 -m venv "$RUNNER_TEMP/extras"
+          "$RUNNER_TEMP/extras/bin/python" -m pip install -q skia-python==144.1 numpy==2.5.5
+          "$RUNNER_TEMP/extras/bin/python" splice87/scripts/optional_extras.py
+          "$RUNNER_TEMP/extras/bin/python" splice87/tests/test_performance2d.py
+          "$RUNNER_TEMP/extras/bin/python" splice87/tests/test_optional_extras.py
+          "$RUNNER_TEMP/extras/bin/python" splice87/tests/test_episode_rituals.py
       - name: Premiere client and connector preflight (fake MCP server, no Premiere)
         run: |
           python3 splice87/tests/test_premiere_client.py

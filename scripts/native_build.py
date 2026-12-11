@@ -201,7 +201,9 @@ class BoundaryRejected(BuildError):
     """The connector refused a Volume key at a clip boundary: place_audio recovers once by itself."""
 
 
-BOUNDARY_WORDS = re.compile(r"boundar|at the (?:start|end) of the clip|clip edge|exactly at", re.I)
+# The connector's native wording (Premiere 26.5.3, connector 1.2.0, 2026-12-11): a key exactly at the clip end is
+# accepted, a negative time is clamped to the start, and a key past the end is refused "Time 2.5s is outside the clip".
+BOUNDARY_WORDS = re.compile(r"boundar|at the (?:start|end) of the clip|clip edge|exactly at|outside the clip", re.I)
 
 
 def audio_volume_keys(gain, fin, fout, envelope, start, end, fps, guard_frames=0):
@@ -758,6 +760,11 @@ def journal_path(project, name):
     return Path(project) / ".film-editor" / "builds" / f"{safe}.jsonl"
 
 
+# Journal events a run writes before its first mutation intent. A journal holding only these was refused by a
+# preflight (media, facts) or stopped before sending anything: a plain re-run of the same name is safe.
+NOTHING_SENT_EVENTS = frozenset({"start", "halt", "facts", "working-copy"})
+
+
 class Journal:
     """Append-only JSONL of every mutation step, written BEFORE (intent) and AFTER (done, with returned ids) it
     runs, and fsynced: a crash or a timeout leaves the last intent without a done. path=None keeps it in memory."""
@@ -1118,7 +1125,7 @@ class Builder:
         mine = [p for p in readback(placed, clips, 0, 0, self.fps, self.placement_evidence)
                 if not p.startswith(("video items", "audio items"))]
         pics = [item for item, _, track in placed if item in self.vids and picture_tier(item) != "gfx"]
-        found = media_presence.check_timeline(pics, clips, project_ids=self.nodes)
+        found = media_presence.check_timeline(pics, clips, project_ids=self.nodes, offline_items=self.offline_items())
         return mine + [f"{f['id']}: {f['where']}: {f['problem']}" for f in found]
 
     def checkpoint(self, placed, why, *, removal_inventory=None, removed_ids=()):
@@ -2323,11 +2330,16 @@ class Builder:
             report["observed_sources"] = sources
         return report
 
+    def offline_items(self):
+        """Project item IDs Premiere reports offline, from one recursive get_project_items. The clip records of a
+        timeline read carry no offline state natively; only the project items do."""
+        return media_presence.offline_item_ids(self.call("get_project_items", recursive=True))
+
     def picture_problems(self, clips):
         """Every planned picture is on the timeline, online, enabled, and covers its whole span: a matching clip
         count is not evidence of that. Audio that survived without its picture is named as such."""
         pics = [v for v in self.vids if picture_tier(v) != "gfx"]
-        found = media_presence.check_timeline(pics, clips, project_ids=self.nodes)
+        found = media_presence.check_timeline(pics, clips, project_ids=self.nodes, offline_items=self.offline_items())
         return [f"{f['id']}: {f['where']}: {f['problem']}" for f in found]
 
     def guarded(self, fn, *args):
@@ -2365,6 +2377,8 @@ class Builder:
                                  "(or --resume to continue an interrupted build of it)", 1)
             if self.j.records and self.j.last("state"):
                 self.j.rotate()                  # a finished build whose sequence is gone: start clean
+            elif self.j.records and all(r.get("ev") in NOTHING_SENT_EVENTS for r in self.j.records):
+                self.j.rotate()                  # a run refused before its first mutation (preflight): nothing to resume
             if self.j.records:
                 raise BuildError(f"a build journal for {a.name!r} exists: an earlier run was interrupted. Run again "
                                  "with --resume (it reads Premiere's real state and continues) or bump the version; "

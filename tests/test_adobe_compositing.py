@@ -6,6 +6,7 @@ personal media. Native behaviour is the root operator's runbook (docs/adobe-vali
 """
 import hashlib
 import json
+import re
 import shutil
 import struct
 import subprocess
@@ -26,6 +27,13 @@ import adobe_handoff as handoff
 import adobe_ps_layout as layout
 import adobe_ps_subject as subject
 import adobe_qa as qa
+
+
+def failure_handler(script):
+    """The JSX catch block (between the catch and its finally) of a generated Photoshop builder."""
+    match = re.search(r'\}\s*catch\s*\(error\)\s*\{(.*?)\}\s*finally\s*\{', script, re.S)
+    assert match, 'generated JSX has no catch(error) ... finally block'
+    return match.group(1)
 
 
 def png(path, w=64, h=48, alpha=False, colour=(0x80, 0x40, 0x20), cutout=False):
@@ -433,6 +441,12 @@ class PhotoshopSubject(unittest.TestCase):
         script = (out / 'build.jsx').read_text()
         for needle in ("s2t('autoCutout')", 'RvlS', 'userMaskFeather', 'hasUserMask', 'contract(', 'reopen PSD'):
             self.assertIn(needle, script)
+        # A failed build closes the document it created, without saving, before rethrowing:
+        # a failure leaves no state in Photoshop.
+        handler = failure_handler(script)
+        self.assertIn('doc.close(SaveOptions.DONOTSAVECHANGES)', handler.replace(' ', ''))
+        self.assertLess(handler.index('DONOTSAVECHANGES'), handler.index('throw error'))
+        self.assertIn('doc!==null', handler.replace(' ', ''))
         self.assertEqual(subject.load(out, self.root)['script_sha256'], package['script_sha256'])
         (out / 'build.jsx').write_text(script + '// edited')
         with self.assertRaises(ValueError):
@@ -505,9 +519,23 @@ class PhotoshopSmartLayout(unittest.TestCase):
             out = self.root / template
             layout.build([self.root / 'a.png', self.root / 'b.png'], out, self.root, self.content(template))
             script = (out / 'build.jsx').read_text()
-            for needle in ("s2t('placeEmbedded')", "'GdMp'", "'Lvls'", "c2t('ClrH')", "c2t('Grup'),true", 'LayerKind.SMARTOBJECT'):
+            for needle in ("c2t('Plc ')", "'GdMp'", "'Lvls'", "c2t('ClrH')", "c2t('Grup'),true", 'LayerKind.SMARTOBJECT'):
                 self.assertIn(needle, script, template)
+            # Photoshop 28 refuses the string event "placeEmbedded" ("The command <unknown> is not currently
+            # available", native run 2026-12-11); the Place event embeds the same Smart Object.
+            self.assertNotIn("s2t('placeEmbedded')", script, template)
+            # Color Halftone must target the Smart Object's composite channel, not the frame mask maskTo() leaves
+            # targeted (native run 2026-12-11: the filter halftoned the mask and no Smart Filter was read back).
+            self.assertIn("c2t('RGB ')", script, template)
+            body = script.split('function colorHalftone(){', 1)[1]
+            self.assertLess(body.index('composite();'), body.index("c2t('ClrH')"), template)
             self.assertEqual(layout.load(out, self.root)['content']['template'], template)
+            # A failed build closes the document it created, without saving, before rethrowing:
+            # a failure leaves no state in Photoshop.
+            handler = failure_handler(script)
+            self.assertIn('doc.close(SaveOptions.DONOTSAVECHANGES)', handler.replace(' ', ''))
+            self.assertLess(handler.index('DONOTSAVECHANGES'), handler.index('throw error'))
+            self.assertIn('doc!==null', handler.replace(' ', ''))
 
     def test_refusals(self):
         for bad in ({'template': 'banner'}, {'photos': []}, {'photos': [{'treatment': 'sepia'}]}, {'levels': [200, 100, 1]},

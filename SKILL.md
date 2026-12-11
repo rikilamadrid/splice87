@@ -4,7 +4,7 @@ description: SPLICE87 (formerly Film Editor) — an autonomous creative studio (
 license: MIT
 compatibility: Designed for Claude Code and Codex on macOS. Premiere editing needs Adobe Premiere Pro with the prmcp premiere-connector MCP server and panel; analysis, music, audio and QA scripts need Python 3.11+ and ffmpeg/ffprobe; motion graphics and OCR use Swift on macOS.
 metadata:
-  version: "1.31.0"
+  version: "1.32.0"
   author: "Lamadrid Labs"
   repository: "https://github.com/rikilamadrid/splice87"
 ---
@@ -211,6 +211,7 @@ When a director asks for a curated screening, preserve its option count. Keep re
 - `references/creative-lab/web-backend.md` and `references/creative-lab/timeline.md`: the optional procedural web backend (`scripts/web_render.py`: HTML pages rendered by the local Chrome into ProRes with alpha, readcheck, events; needs node + playwright-core, `check` says if it can run) and the shared audiovisual timeline (`scripts/av_timeline.py` merge, to-cues, verify). Use them for procedural graphics or overlays and to plan and check sound against picture events.
 - `references/blender-pilot.md`: the optional Blender Grease Pencil fixture, native readback, alpha plate and verified resume. Use only when the director asks to run or evaluate the animation pilot.
 - `references/animation-acting.md`: character blocking, comparative staging, voice casting and investigative dialogue for original animated scenes; spoken-claim badges (`scripts/spoken_citations.py`), locked plates (`scripts/plate_registration.py`), Pencil2D exposure packages (`scripts/pencil2d_exposures.py`), acting comparison controls (`scripts/performance_compare.py`), the Animation Studio gate measurements (`scripts/animation_gates.py`: mouth keys, lip-sync offsets, clean-copy revision isolation, brief-blind viewer tallies) and the local commission boundary for delegated shots (`scripts/commission.py`). Measurements can block; they never pass a creative gate. Source surveys: `references/animation-tool-research.md` and `references/voice-tool-research.md`.
+- `references/expressive-2d-animation.md`: the `performance2d` renderer for acting cut-out characters from approved SVG masters (springs, squash, eyes, listening, lip sync, twos, line boil, painterly finish). SVG output is standard library; PNG and video need the optional extras skia-python and NumPy (`scripts/optional_extras.py`).
 - `references/voice-casting-direction.md`: casting synthetic or human voices for animation, with the identity registry (`scripts/voice_identity.py`), proxy take screening (`scripts/voice_screen.py`) and dialogue assembly and cues (`scripts/dialogue_assemble.py`), consent and when to go professional. Use it before generating any character voice.
 - `references/character-acting.md`: acting driven by the voice track, from key poses per thought to the cues-to-exposure-sheet pipeline. Use it when animating dialogue.
 - `references/creative-quality-gates.md`: the casting, chemistry, acting, lip-sync and director gates for character performance (`assets/templates/performance-quality-gate.md`). Use it before presenting performance work for a decision.
