@@ -178,6 +178,13 @@ class BuildNeverFinishesWithoutPictures(tb.Base):
         self.assertEqual(rc, 2, out + err)
         self.assertIn("progressive", err)
         self.assertEqual(self.mutations(), [])
+        # native acceptance 2026-12-11: re-running the same name (the refusal's own --working-copies recipe) is
+        # judged on the media again, never refused because the refused run left a journal behind
+        rc, out, err = self.build("--working-copies")
+        self.assertEqual(rc, 2, out + err)
+        self.assertIn("cannot be imported as they are", err)   # these test bytes cannot be converted
+        self.assertNotIn("an earlier run was interrupted", err)
+        self.assertEqual(self.mutations(), [])
 
     def test_a_plan_that_contradicts_its_evidence_stops_before_any_native_call(self):
         plan = json.loads(self.plan.read_text())
