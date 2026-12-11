@@ -38,6 +38,7 @@ import uuid
 import xml.etree.ElementTree as ET
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from splice_home import data_home  # noqa: E402
+import exclusive_publish  # noqa: E402
 
 SCHEMA = 1
 MARKER = '.film-editor-vault.json'
@@ -175,7 +176,7 @@ def write_json(path, doc, exclusive=False):
             out.flush()
             os.fsync(out.fileno())
         if exclusive:
-            os.link(tmp, path)
+            exclusive_publish.publish(tmp, path)
         else:
             os.replace(tmp, path)
     finally:
@@ -407,7 +408,7 @@ def copy_verified(original, target, e, stage, check=None):
             raise VaultError(f'copied bytes failed verification: {e["path"]}')
         check()
         os.chmod(temporary, e.get('mode', 0o644) & 0o777)
-        os.link(temporary, target)  # exclusive publication, never replace an existing file
+        exclusive_publish.publish(temporary, target)  # exclusive publication, never replace an existing file
         os.utime(target, ns=(e.get('mtime_ns', 0), e.get('mtime_ns', 0)))
     finally:
         if os.path.exists(temporary):
@@ -1048,8 +1049,7 @@ def relink(project, old_root, new_root, output, vault_root=None):
             os.fsync(out.fileno())
         if sha256(project) != before:
             raise VaultError('input project changed during relink; no output was published')
-        import storage_plan    # exclusive publication, never replacing an existing project, also on exFAT
-        storage_plan.publish_output(tmp, output)
+        exclusive_publish.publish(tmp, output)  # exclusive publication, never replacing a project, also on exFAT
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)
@@ -1493,12 +1493,10 @@ def _reclaim_apply(vault, plan_path, confirm, permanent, trash_dir, op):
             try:
                 if permanent:
                     quarantine = p.with_name(f'.vault-reclaim-{plan["token"]}-{p.name}')
-                    os.link(p, quarantine)  # exclusive; fails rather than replacing anything
-                    os.unlink(p)
+                    exclusive_publish.publish(p, quarantine)  # exclusive move; fails rather than replacing anything
                     q = quarantine.lstat()
                     if (q.st_size, q.st_mtime_ns, q.st_ino) != (before.st_size, before.st_mtime_ns, before.st_ino):
-                        os.link(quarantine, p)
-                        os.unlink(quarantine)
+                        exclusive_publish.publish(quarantine, p)
                         skip('local file changed at removal; restored in place')
                         continue
                     os.unlink(quarantine)
@@ -1509,8 +1507,7 @@ def _reclaim_apply(vault, plan_path, confirm, permanent, trash_dir, op):
                     if _device(parked.parent) != st.st_dev:
                         skip('file is on a different device from the Trash (nested mount); left in place')
                         continue
-                    os.link(p, parked)  # exclusive: never replaces an item already in the Trash
-                    os.unlink(p)
+                    exclusive_publish.publish(p, parked)  # exclusive: never replaces an item already in the Trash
                     results['trashed'] += 1
                     op['action'](action='trashed', trash_path=str(parked), **record)
             except FileExistsError:

@@ -30,6 +30,9 @@ import sys
 import tempfile
 import time
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import exclusive_publish  # noqa: E402
+
 INSTALL = ('missing dependency: osxphotos. Apple Photos import needs osxphotos on macOS, which this skill never '
            'installs. If you want it: `uv tool install osxphotos` or `python3 -m pip install --user osxphotos` '
            '(https://github.com/RhetTbull/osxphotos), or set FILM_EDITOR_OSXPHOTOS to its path.')
@@ -341,22 +344,11 @@ def publish(root, dest, staged, uuid, owned, original_filename=None):
             os.link(staged, path)  # exclusive: fails rather than replace anything
         except FileExistsError:
             raise
-        except OSError:  # volumes without hard links, including exFAT
-            with staged.open('rb') as src, path.open('xb') as dst:
-                try:
-                    shutil.copyfileobj(src, dst, 1024 * 1024)
-                    dst.flush()
-                    os.fsync(dst.fileno())
-                    if digest(path) != sha:
-                        raise ValueError(f'copy of {staged.name} does not match the exported file')
-                except (OSError, ValueError):
-                    # Preserve a replacement pathname if it appeared after this process opened the file.
-                    try:
-                        if os.path.samestat(os.fstat(dst.fileno()), path.lstat()):
-                            path.unlink()
-                    except FileNotFoundError:
-                        pass
-                    raise
+        except OSError:  # volumes without hard links, including exFAT: never a partial file under the final name
+            exclusive_publish.publish_copy(staged, path)
+            if digest(path) != sha:
+                path.unlink()
+                raise ValueError(f'copy of {staged.name} does not match the exported file')
     path.chmod(0o444)
     owned.add(str(path.relative_to(root)))
     return {'local_path': str(path.relative_to(root)), 'bytes': size, 'sha256': sha}

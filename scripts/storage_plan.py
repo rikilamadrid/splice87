@@ -30,6 +30,9 @@ import time
 import uuid
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import exclusive_publish  # noqa: E402
+
 GiB = 1024 ** 3
 MiB = 1024 ** 2
 HEADROOM = 20 * GiB          # macOS needs room for swap, purgeable space and Adobe's own working files
@@ -1010,61 +1013,11 @@ def retention_plan(production, keep=2):
 
 
 def publish_output(src, out):
-    """Move a finished file without replacing an existing destination, including on exFAT."""
-    try:
-        os.link(src, out)
-    except OSError as e:
-        if e.errno == errno.EXDEV and os.stat(src).st_dev != Path(out).parent.stat().st_dev:
-            with tempfile.TemporaryDirectory(prefix='.publish-', dir=Path(out).parent) as scratch:
-                staged = Path(scratch) / 'complete'
-                with open(src, 'rb') as source, staged.open('xb') as target:
-                    shutil.copyfileobj(source, target, MiB)
-                    target.flush()
-                    os.fsync(target.fileno())
-                publish_output(staged, out)
-        elif e.errno in (errno.EXDEV, errno.ENOTSUP, errno.EPERM, errno.ENOSYS):
-            try:
-                rename_exclusive(src, out)
-            except OSError as r:
-                # macOS exFAT has neither hard links nor RENAME_EXCL (both ENOTSUP): claim the name with an
-                # exclusive create and copy into it. An existing destination is never replaced.
-                if r.errno not in (errno.ENOTSUP, errno.EINVAL, errno.ENOSYS):
-                    raise
-                copy_exclusive(src, out)
-                os.unlink(src)
-            return
-        else:
-            raise
-    os.unlink(src)
+    """Move a finished file without replacing an existing destination, including on exFAT (exclusive_publish)."""
+    exclusive_publish.publish(src, out)
 
 
-def copy_exclusive(src, out):
-    """Copy SRC to a new OUT created with O_EXCL (FileExistsError if anything is there); a failed copy removes the
-    partial OUT it created, never a file it did not create."""
-    with open(src, 'rb') as source, open(out, 'xb') as target:
-        try:
-            shutil.copyfileobj(source, target, MiB)
-            target.flush()
-            os.fsync(target.fileno())
-        except BaseException:
-            target.close()
-            os.unlink(out)
-            raise
-    shutil.copystat(src, out)
-
-
-def rename_exclusive(src, out):
-    """Use the OS's no-replace rename when a filesystem has no hard links."""
-    libc = ctypes.CDLL(None, use_errno=True)
-    if sys.platform == 'darwin' and hasattr(libc, 'renamex_np'):
-        result = libc.renamex_np(os.fsencode(src), os.fsencode(out), 4)  # RENAME_EXCL
-    elif sys.platform.startswith('linux') and hasattr(libc, 'renameat2'):
-        result = libc.renameat2(-100, os.fsencode(src), -100, os.fsencode(out), 1)  # AT_FDCWD, RENAME_NOREPLACE
-    else:
-        raise OSError(errno.ENOTSUP, 'exclusive rename is unavailable', os.fspath(out))
-    if result != 0:
-        code = ctypes.get_errno()
-        raise OSError(code, os.strerror(code), os.fspath(out))
+rename_exclusive = exclusive_publish.rename_exclusive
 
 
 @contextlib.contextmanager

@@ -19,6 +19,7 @@ import uuid
 from pathlib import Path
 
 from splice_home import data_home, refuse_real_state
+import exclusive_publish  # noqa: E402
 
 APPS = {'after-effects': 'com.adobe.AfterEffects.application',
         'photoshop': 'com.adobe.Photoshop', 'media-encoder': 'com.adobe.ame.application.27'}
@@ -61,7 +62,7 @@ def _attestation_key():
                 f.flush()
                 os.fsync(f.fileno())
             try:
-                os.link(tmp, path)          # exclusive: the first writer wins, nobody sees a partial file
+                exclusive_publish.publish(tmp, path)   # exclusive: the first writer wins, nobody sees a partial file
             except FileExistsError:
                 pass
         finally:

@@ -25,6 +25,7 @@ import tempfile
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import exclusive_publish  # noqa: E402
 import storage  # noqa: E402
 
 MEDIA = {'.mp4', '.mov', '.m4v', '.mkv', '.webm', '.avi', '.mpg', '.mpeg', '.3gp', '.mts', '.m2ts', '.wmv', '.flv'}
@@ -404,7 +405,7 @@ def import_bare(root, path, part, batch):
                     os.fsync(out.fileno())
                 if digest(temporary) != sha:
                     raise ValueError(f'copy of {path.name} does not match its SHA-256; nothing imported')
-                os.link(temporary, target)
+                exclusive_publish.publish(temporary, target)   # exclusive, also on exFAT
                 target.chmod(0o444)
             finally:
                 if os.path.exists(temporary):
@@ -496,7 +497,7 @@ def ingest(report, root, thumbnails=False):
                             raise ValueError(f'existing original differs; refusing overwrite: {path.name}')
                     else:
                         # Exclusive hard link publication: never overwrites an original, even on an interrupted resume.
-                        os.link(temporary, path)
+                        exclusive_publish.publish(temporary, path)   # exclusive, also on exFAT
                         path.chmod(0o444)
                     old = {'id': f'takeout-{sha[:16]}', 'sha256': sha, 'bytes': item['bytes'],
                            'local_path': str(path.relative_to(root)), 'source_members': [source],

@@ -15,6 +15,7 @@ import tempfile
 import os
 import fcntl
 
+import exclusive_publish  # noqa: E402
 from takeout_import import atomic_json, digest, safe_output, now
 
 
@@ -53,7 +54,7 @@ def build(project):
                                     '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', str(temp)],
                                    check=True, timeout=3600)
                     validate(temp, film.get('duration'))
-                    os.link(temp, target)
+                    exclusive_publish.publish(temp, target)     # never replaces; exFAT has no hard links
                 made += 1
             else:
                 validate(target, film.get('duration'))

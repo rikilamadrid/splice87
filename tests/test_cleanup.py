@@ -152,7 +152,7 @@ class PublishOnExfat(unittest.TestCase):
             src, dst = (Path(temp) / name for name in ("complete", "export"))
             src.write_bytes(b"finished")
             with mock.patch.object(SP.os, "link", side_effect=nolink), \
-                    mock.patch.object(SP, "rename_exclusive", side_effect=nolink):
+                    mock.patch.object(SP.exclusive_publish, "rename_exclusive", side_effect=nolink):
                 SP.publish_output(src, dst)
                 self.assertEqual(dst.read_bytes(), b"finished")
                 self.assertFalse(src.exists())
@@ -162,12 +162,51 @@ class PublishOnExfat(unittest.TestCase):
                 self.assertEqual(dst.read_bytes(), b"finished")
                 self.assertEqual(src.read_bytes(), b"other")
 
+    def test_a_failed_copy_leaves_neither_a_placeholder_nor_a_temporary_file(self):
+        # review of #137: the final name must never keep a partial (or, after a failure, an empty) file
+        nolink = OSError(errno.ENOTSUP, "Operation not supported")
+        EP = SP.exclusive_publish
+        with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as other:
+            src, dst = Path(other) / "complete", Path(temp) / "export"
+            src.write_bytes(b"finished" * 1000)
+            with mock.patch.object(EP.os, "link", side_effect=nolink), \
+                    mock.patch.object(EP, "rename_exclusive", side_effect=nolink), \
+                    mock.patch.object(EP.os, "stat", wraps=os.stat) as st, \
+                    mock.patch.object(EP.shutil, "copyfileobj", side_effect=OSError(errno.EIO, "disk gone")):
+                st.side_effect = lambda p, *a, **k: os.stat_result((0,) * 2 + (12345,) + (0,) * 7) \
+                    if str(p) == str(src) else os.stat(p, *a, **k)            # SRC on another volume: a copy is staged
+                with self.assertRaises(OSError):
+                    SP.publish_output(src, dst)
+            self.assertEqual(sorted(p.name for p in Path(temp).iterdir()), [])
+            self.assertTrue(src.exists())
+
+    def test_the_final_name_holds_the_whole_file_or_an_empty_placeholder_never_a_partial_one(self):
+        EP = SP.exclusive_publish
+        with tempfile.TemporaryDirectory() as temp:
+            src, dst = Path(temp) / "complete", Path(temp) / "export"
+            src.write_bytes(b"x" * 4096)
+            seen = []
+            real = EP.os.replace
+
+            def replace(a, b):
+                seen.append(Path(b).read_bytes())           # what the final name holds just before the rename
+                real(a, b)
+            with mock.patch.object(EP.os, "link", side_effect=OSError(errno.ENOTSUP, "no")), \
+                    mock.patch.object(EP, "rename_exclusive", side_effect=OSError(errno.ENOTSUP, "no")), \
+                    mock.patch.object(EP.os, "replace", side_effect=replace):
+                EP.publish_copy(src, dst)
+            self.assertEqual(seen, [b""])
+            self.assertEqual(dst.read_bytes(), b"x" * 4096)
+            self.assertTrue(src.exists())
+            with self.assertRaises(FileExistsError):
+                EP.publish_copy(src, dst)
+
     def test_another_rename_failure_is_not_hidden(self):
         with tempfile.TemporaryDirectory() as temp:
             src, dst = (Path(temp) / name for name in ("complete", "export"))
             src.write_bytes(b"finished")
             with mock.patch.object(SP.os, "link", side_effect=OSError(errno.ENOTSUP, "no")), \
-                    mock.patch.object(SP, "rename_exclusive", side_effect=OSError(errno.EIO, "io")):
+                    mock.patch.object(SP.exclusive_publish, "rename_exclusive", side_effect=OSError(errno.EIO, "io")):
                 with self.assertRaises(OSError):
                     SP.publish_output(src, dst)
             self.assertTrue(src.exists())
