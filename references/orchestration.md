@@ -10,6 +10,27 @@ Every brief carries one resource rule: intermediates (simulation renders, test s
 
 Start work as dependencies clear. While the Premiere owner edits or exports, workers can prepare the next assets, review permitted material or verify an earlier export. Begin review of each completed export as soon as it is available and eligible for review under the media permissions. An independent reviewer checks the actual export against the brief and delivery spec. Feed actionable findings to the Premiere owner promptly. Use the worker’s evidence at integration; repeat a check only when the task requires independent QA, the evidence is missing, or the result has changed. Avoid extra handoffs and duplicate reasoning.
 
+## Productions run concurrently; block only on real dependencies
+
+SPLICE87 is a multidisciplinary studio, not a single-production pipeline. Closeout, archival, engineering, research,
+pre-production and creative development of **different** productions run at the same time whenever their actual
+dependencies and resources allow. A new production does not wait for another's archival, verification, cleanup,
+test run, merge or release.
+
+Block an operation only for a genuine dependency:
+
+- **Technical:** it needs another job's output (a verified archive before local cleanup; an inventory before song
+  matching).
+- **Safety:** an exclusive resource is held (the Premiere lease and its single operator; a production's own lease;
+  the vault operation lock), or a step needs an approval not yet given.
+- **Resource:** a storage tier is restricted (`storage.py preflight`), or a long verification or render saturates a
+  drive. Then schedule light work (metadata discovery, web research, planning, writing) instead of waiting, and
+  defer heavy reads or renders on that drive.
+
+Isolate concurrent work: each production has its own root, scratch jobs and leases; engineering happens in its own
+worktree and branch; no two workers write the same files. Say which jobs run concurrently and why each blocked step
+is blocked.
+
 ## Plan the delegation first (default)
 
 Before delegating, run `python3 scripts/orchestrate_plan.py dispatch TASKS.json --project ROOT [--phase ID] [--routing ROUTING.json]` (`plan` shows the same decisions without recording anything; `limits` shows the workstation alone). It detects the host (`--host auto`: Claude Code, Codex, or none), starts a session phase in the project's task ledger (`session.py task start --max-workers N`, under the project lease), and writes a static plan file (default `ROOT/.film-editor/orchestration/PHASE.plan.json`) that names the native delegation call for that host, or, where delegation is unavailable, an efficient sequential fallback: every task inline, in dependency order, one at a time, with the reason recorded. It chooses for each task, from its signals and the host's memory pressure, swap and CPUs: inline or a worker, the dependency waves and the phase's worker cap (at most three, fewer under memory pressure, none beyond the orchestrator when it is critical). Routing is session's: the model and effort come from the harness-discovered options in `--routing` through `session.py`'s `phase_route` (profile mechanical, standard or complex), and are recorded as `unknown` when no options are given; this tool names no model. It drops duplicated work (same `key`, or an output already current for its inputs), gives each worker a bounded context, one owned output (`output`, default `orchestration/PHASE/ID.md`) and a conclusion-only return, and preserves actual dependencies when duplicate tasks are removed. Premiere work is always the lease holder's, inline.

@@ -16,6 +16,9 @@ All notable changes to SPLICE87 (formerly Film Editor), by Lamadrid Labs. The fo
 - `references/lifecycle.md`: the four facts, and production closeout as the standard final stage.
 - `references/premiere.md`: `move_clip` left invisible overlay extensions; re-place instead.
 - `references/delivery-qa.md`: overlays checked on the export against faces, signs and vertical UI zones.
+- `references/orchestration.md`: productions run concurrently; an operation is blocked only by a real technical, safety or resource dependency.
+- exFAT: exclusive JSON writes and publishing a finished file fall back to verified exclusive-create copies; `archive-products` keeps nested collections and reports verification correctly; AppleDouble files are not Premiere projects.
+- Validated lessons from a finished production in the craft, structure, sound, discovery, motion and publication references.
 
 ## 1.31.0 — 2026-12-11
 
