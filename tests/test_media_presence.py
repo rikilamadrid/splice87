@@ -137,6 +137,18 @@ class TimelinePresence(unittest.TestCase):
         self.assertEqual([f["id"] for f in got], ["picture-offline"])
         self.assertIn("project item offline", got[0]["problem"])
 
+    def test_an_offline_item_nested_in_bins_is_found(self):
+        listing = {"items": [
+            {"name": "Bin", "nodeId": "b1", "type": "bin", "children": [
+                {"name": "g.png", "nodeId": "n8", "type": "clip"},
+                {"name": "Sub", "nodeId": "b2", "type": "bin", "items": [
+                    {"name": "A.mov", "nodeId": "n7", "type": "clip", "offline": True}]}]},
+            {"name": "C.mov", "nodeId": "n9", "type": "clip", "offline": False}]}
+        self.assertEqual(mp.offline_item_ids(listing), {"n7"})
+        native = [clip("A.mov", "video", 0, 4, projectItemId="n7"), clip("g.png", "video", 4, 6, projectItemId="n8")]
+        got = mp.check_timeline(self.items, native, offline_items=mp.offline_item_ids(listing))
+        self.assertEqual([f["id"] for f in got], ["picture-offline"])
+
     def test_the_timeline_command_reads_the_offline_state_from_the_project_items(self):
         d = Path(tempfile.mkdtemp(prefix="fe-mp-items-"))
         self.addCleanup(shutil.rmtree, d, ignore_errors=True)

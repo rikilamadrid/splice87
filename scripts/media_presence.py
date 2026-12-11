@@ -275,9 +275,20 @@ def picture_items(plan_or_items):
 def offline_item_ids(items):
     """The project item IDs reported offline in a get_project_items / find_project_items listing. Premiere's native
     clip records carry no offline state: only the project item does (`offline: true`, native acceptance 2026-12-11),
-    so a timeline readback alone cannot show an offline picture."""
-    rows = items.get("items", []) if isinstance(items, dict) else items or []
-    return {str(r["nodeId"]) for r in rows if isinstance(r, dict) and r.get("offline") and r.get("nodeId") is not None}
+    so a timeline readback alone cannot show an offline picture.
+
+    The listing may be flat or nested: every list and object is walked, so an item inside a bin's `children` or
+    `items` (at any depth) is found too (fail closed)."""
+    found, stack = set(), [items]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, list):
+            stack.extend(node)
+        elif isinstance(node, dict):
+            if node.get("offline") and node.get("nodeId") is not None:
+                found.add(str(node["nodeId"]))
+            stack.extend(v for v in node.values() if isinstance(v, (list, dict)))
+    return found
 
 
 def check_timeline(items, clips, project_ids=None, offline_items=None):
