@@ -22,7 +22,7 @@ Use them when a series needs a ritual that stays recognisable across episodes an
 - `validate.py` (standard library) checks the template id, the keys a production must supply, value types and ranges, and the cue sheet. `python -m episode_rituals check --template … --params p.json [--cues c.json]` prints `{"ok": false, "errors": […]}` and exits 2 on any error; `preview` and `timings` validate the values present before rendering.
 - `ae_outlines.py` and `ae_build.jsx` set approved type in After Effects without installing fonts: glyphs become outlines and native shape layers, rendered with `aerender`.
 
-Install skia-python and numpy in a project virtual environment, never globally. Raster rendering is light: about 0.1–0.3 s per 1080p frame on Apple silicon, well under 1 GB of memory. Still run it with `nice` and one render at a time.
+Install skia-python and numpy in a project virtual environment, never globally (`python3 -m pip install skia-python numpy`; `python3 scripts/optional_extras.py` reports them, and a missing one refuses with that command). Raster rendering is light: about 0.1–0.3 s per 1080p frame on Apple silicon, well under 1 GB of memory. Still run it with `nice` and one render at a time.
 
 ## Parameters
 

@@ -20,6 +20,15 @@ def esc(s):
 def prop(name, value):
     return f'<property name="{esc(name)}">{esc(value)}</property>'
 
+# The audio track's mixer filters, written the way Kdenlive writes a neutral track: 0 dB, centred, disabled. An enabled
+# track `panner` crashed Kdenlive 26.08.3 (MLT 7.43.0) within seconds of opening the project, in mlt_frame_get_audio
+# (issue #115), and the old `level` 1 was +1 dB on every audio track (MLT reads `level` in dB).
+TRACK_AUDIO_FILTERS = ('<filter mlt_service="volume">' + prop("internal_added", 237) + prop("level", 0)
+                       + prop("kdenlive_id", "volume") + prop("disable", 1) + "</filter>"
+                       '<filter mlt_service="panner">' + prop("internal_added", 237) + prop("channel", -1)
+                       + prop("start", 0.5) + prop("kdenlive_id", "audiopan") + prop("disable", 1) + "</filter>")
+
+
 def tc(frames, fps):
     ms = round(frames * 1000 / fps)
     return f"{ms // 3600000:02d}:{ms // 60000 % 60:02d}:{ms // 1000 % 60:02d}.{ms % 1000:03d}"
@@ -278,9 +287,7 @@ def generate(edit, media_dir, kver, mver):
                       + (prop("kdenlive:audio_track", 1) if t["audio"] else "")
                       + "".join(f'<track producer="{x}"' + (f' hide="{hide}"' if hide != "none" else "") + "/>" for x in tp)
                       + "".join(trans)
-                      + ('<filter mlt_service="volume" internal_added="237">' + prop("level", 1) + prop("kdenlive_id", "volume") + "</filter>"
-                         '<filter mlt_service="panner" internal_added="237">' + prop("start", 0.5) + prop("kdenlive_id", "audiopan") + "</filter>"
-                         if t["audio"] else "") + "</tractor>")
+                      + (TRACK_AUDIO_FILTERS if t["audio"] else "") + "</tractor>")
         seq_tracks.append(f'<track producer="{tid}"/>')
     # sequence-level transitions: audio mix per audio track; qtblend composite per video track
     for b in sorted(tracks):

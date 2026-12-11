@@ -19,6 +19,14 @@ Premiere stays the main production environment. Planned, not implemented:
 - **Cross-application workflows**: a graphic designed in Illustrator or animated in After Effects placed in the
   Premiere edit, with its editable source counted as a required dependency by `cleanup.py`.
 
+## Future creative ambitions (moved from issues on 2026-12-11)
+
+These are directions, not open work. Each becomes concrete work only when a production needs it or the director starts it.
+
+- **Animation Studio (from #102).** Phase 2 is an editable six-second two-shot Blender study (model sheet, pose and expression library, prop and contact, clean-copy revision, three brief-blind viewers). It waits on the director's go/no-go and choice of art treatment (Transit Ink, Paper Weather or Blue Hour). Later phases: human-recorded dialogue and casting (3), a 24–30 s cinematic short (4), a second short with the same character and a native reopen after an asset upgrade (5), live Pathfinder delegation once production is repeatable (6), and the "Wind-Up Seed" creative benchmark. The software gates for all of these already ship: `animation_gates.py`, `commission.py`, voice casting and `performance2d`.
+- **After Effects equivalents of the kit recipes (from #50).** Native AE versions of the dissolve exit, orbit and double stroke, plus AE GUI reopen and edit-after-reopen of the text exits and photo compositions. The AE GUI reopen of the fade composition crashed After Effects 2027 natively (campaign evidence). Revisit when a production needs AE-editable deliverables.
+- **Creative Lab looks leaving experimental (from #50).** The riso, pixel, CRT, glyph, light-table and pop-up looks, the backdrops and the comic page stay `experimental` until the director accepts them in a production. Founder acceptance is tracked in #112.
+
 ## Released in 1.14.0
 
 SPLICE87 Studio. See [1.14.0](releases/1.14.0.md).

@@ -2,14 +2,11 @@
 
 The core (`core.py`) and the cue/parameter checks run on the standard library alone. Rendering needs
 skia-python and numpy, installed by the production in its own virtual environment (see
-references/episode-ritual-templates.md); nothing is installed globally.
+references/episode-ritual-templates.md); nothing is installed globally. The extras, their install command and
+the refusal live in one place, `scripts/optional_extras.py`, shared with performance2d and `splice.py doctor`.
 """
-import importlib
+import optional_extras
 
 
 def require(name):
-    try:
-        return importlib.import_module(name)
-    except ImportError as e:  # pragma: no cover - depends on the machine
-        raise RuntimeError(f"episode_rituals rendering needs the optional package '{name}': install skia-python and "
-                           f"numpy in the production's virtual environment") from e
+    return optional_extras.require(name, "episode_rituals rendering")

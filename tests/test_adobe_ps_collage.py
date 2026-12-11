@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Synthetic offline collage validation; no Adobe app access."""
 import json
+import re
 from pathlib import Path
 import struct
 import sys
@@ -10,6 +11,13 @@ from unittest.mock import patch
 import zlib
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
 import adobe_ps_collage as collage
+
+
+def failure_handler(script):
+    """The JSX catch block (between the catch and its finally) of a generated Photoshop builder."""
+    match = re.search(r'\}\s*catch\s*\(error\)\s*\{(.*?)\}\s*finally\s*\{', script, re.S)
+    assert match, 'generated JSX has no catch(error) ... finally block'
+    return match.group(1)
 
 
 def png(path,w=32,h=24):
@@ -41,6 +49,13 @@ class CollageTests(unittest.TestCase):
         self.assertEqual(p['input'],'photo.png')
         self.assertFalse((self.out/'collage.psd').exists())
         self.assertEqual(collage.load(self.out,self.root),p)
+        script=(self.out/'build.jsx').read_text()
+        # A failed build closes the document it created, without saving, before rethrowing:
+        # a failure leaves no state in Photoshop.
+        handler = failure_handler(script)
+        self.assertIn('doc.close(SaveOptions.DONOTSAVECHANGES)', handler.replace(' ', ''))
+        self.assertLess(handler.index('DONOTSAVECHANGES'), handler.index('throw error'))
+        self.assertIn('doc!==null', handler.replace(' ', ''))
 
     def test_rejects_bad_inputs_before_output_creation(self):
         for data in (b'invalid',b'\x89PNG\r\n\x1a\n'+b'\0'*4+b'IHDR'+struct.pack('>II',10000,10000)):

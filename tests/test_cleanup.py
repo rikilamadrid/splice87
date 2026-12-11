@@ -1085,9 +1085,15 @@ class FinalProducts(Base):
         self.assertEqual(C.safe_collection("../a//b:c/."), "a/b c")
 
     def test_appledouble_files_are_not_premiere_projects(self):
-        projects, main, _, _ = C.project_classes(["Film.prproj", "._Film.prproj", "sub/._Old.prproj"])
-        self.assertEqual(projects, ["Film.prproj"])
-        self.assertEqual(main, ["Film.prproj"])
+        root = self.tmp / "exfat-like"
+        (root / "sub").mkdir(parents=True)
+        for rel in ("._Film.prproj", "sub/._Old.prproj"):          # macOS companions: name and AppleDouble magic
+            (root / rel).write_bytes(b"\x00\x05\x16\x07\x00\x02\x00\x00Mac OS X        ")
+        (root / "._Odd.prproj").write_bytes(b"not AppleDouble")   # a ._ name alone proves nothing: still a project
+        files = ["Film.prproj", "._Film.prproj", "sub/._Old.prproj", "._Odd.prproj"]
+        projects, main, _, _ = C.project_classes(files, root)
+        self.assertEqual(projects, ["._Odd.prproj", "Film.prproj"])
+        self.assertEqual(main, ["._Odd.prproj", "Film.prproj"])
 
     def test_local_final_products_archive_layout(self):
         dest = self.tmp / "Films"

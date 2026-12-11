@@ -91,6 +91,95 @@ class Transport(unittest.TestCase):
         lease = self.root / 'home/leases/photoshop.json'
         self.assertEqual(json.loads(lease.read_text())['state'], 'uncertain')
 
+    def test_uncertain_lease_records_how_osascript_ended(self):
+        # The cause is recorded at the point of failure: `returned` only when every osascript call came back.
+        import subprocess
+        script = self.root / 'build.jsx'
+        script.write_text('fixed generated program')
+        lease = self.root / 'home/leases/photoshop.json'
+        def jsx_threw(command, **kw):
+            running = 'get running' in command[2]
+            return subprocess.CompletedProcess(command, 0 if running else 1, 'true' if running else '',
+                                               'execution error: Adobe Photoshop got an error: General Photoshop error occurred. (8800)')
+        with patch.object(A.subprocess, 'run', side_effect=jsx_threw):
+            with self.assertRaisesRegex(A.AdobeError, 'refused/failed'):
+                A.run_script('photoshop', script, self.root)
+        cause = json.loads(lease.read_text())['cause']
+        self.assertEqual(cause['osascript'], 'returned')
+        self.assertEqual([(c['stage'], c['state'], c['returncode']) for c in cause['calls']],
+                         [('readiness running-state', 'returned', 0), ('script', 'returned', 1)])
+        self.assertIn('refused/failed', cause['error'])
+        lease.unlink()
+
+        def timed_out(command, **kw):
+            if 'get running' in command[2]:
+                return subprocess.CompletedProcess(command, 0, 'true', '')
+            raise subprocess.TimeoutExpired(command, kw.get('timeout'))
+        with patch.object(A.subprocess, 'run', side_effect=timed_out):
+            with self.assertRaisesRegex(A.AdobeError, 'timed out'):
+                A.run_script('photoshop', script, self.root)
+        cause = json.loads(lease.read_text())['cause']
+        self.assertEqual((cause['osascript'], cause['calls'][-1]['state']), ('timeout', 'timeout'))
+        lease.unlink()
+
+        with self.assertRaises(RuntimeError):
+            with A.application_operation('photoshop', self.root):
+                raise RuntimeError('client lost')        # no osascript call was seen to return
+        self.assertEqual(json.loads(lease.read_text())['cause']['osascript'], 'unknown')
+
+    def test_an_apple_event_timeout_or_an_indefinite_exit_is_a_timeout(self):
+        # osascript exits 1 after its own AppleEvent wait (-1712, about 120 s) while the JSX may still be running;
+        # a nonzero exit with no definite error number shows no completion either. Neither is ever `returned`.
+        import subprocess
+        script = self.root / 'build.jsx'
+        script.write_text('fixed generated program')
+        lease = self.root / 'home/leases/photoshop.json'
+        for stderr in ('execution error: Adobe Photoshop got an error: AppleEvent timed out. (-1712)',
+                       'execution error: (-1712)', 'osascript: killed', ''):
+            with self.subTest(stderr=stderr):
+                def jsx(command, **kw):
+                    running = 'get running' in command[2]
+                    return subprocess.CompletedProcess(command, 0 if running else 1, 'true' if running else '', stderr)
+                with patch.object(A.subprocess, 'run', side_effect=jsx):
+                    with self.assertRaises(A.AdobeError):
+                        A.run_script('photoshop', script, self.root)
+                cause = json.loads(lease.read_text())['cause']
+                self.assertEqual(cause['osascript'], 'timeout')
+                self.assertEqual((cause['calls'][-1]['state'], cause['calls'][-1]['returncode']), ('timeout', 1))
+                self.assertEqual(cause['calls'][-1]['stderr'], stderr)
+                lease.unlink()
+        self.assertEqual(A.call_outcome(1, 'not authorized to send Apple events to Adobe Photoshop. (-1743)'), 'returned')
+        self.assertEqual(A.call_outcome(0, ''), 'returned')
+
+    def test_idle_probe_is_read_only_and_never_launches(self):
+        import subprocess
+        seen = []
+        def stopped(command, **kw):
+            seen.append(command)
+            return subprocess.CompletedProcess(command, 0, 'false', '')
+        with patch.object(A.subprocess, 'run', side_effect=stopped):
+            self.assertEqual(A.idle_probe('photoshop')['running'], False)
+        self.assertEqual(len(seen), 1, 'a stopped application gets no further event')
+        def busy(command, **kw):
+            if 'get running' in command[2]:
+                return subprocess.CompletedProcess(command, 0, 'true', '')
+            self.assertIn('get frontmost', command[2])
+            self.assertNotIn('javascript', command[2].lower())
+            self.assertNotIn('DoScript', command[2])
+            return subprocess.CompletedProcess(command, 1, '', 'AppleEvent timed out. (-1712)')
+        with patch.object(A.subprocess, 'run', side_effect=busy):
+            self.assertEqual(A.idle_probe('after-effects')['idle'], False)
+        def photoshop(command, **kw):
+            if 'get running' in command[2]:
+                return subprocess.CompletedProcess(command, 0, 'true', '')
+            # asked of Photoshop itself, so only its own event loop can answer
+            self.assertIn('tell application id "com.adobe.Photoshop" to count documents', command[2])
+            self.assertNotIn('System Events', command[2])
+            self.assertNotIn('javascript', command[2].lower())
+            return subprocess.CompletedProcess(command, 0, '2', '')
+        with patch.object(A.subprocess, 'run', side_effect=photoshop):
+            self.assertEqual(A.idle_probe('photoshop')['idle'], True)
+
     def test_cold_application_never_dispatches_recipe(self):
         import subprocess
         script = self.root / 'build.jsx'; script.write_text('composition mutation')

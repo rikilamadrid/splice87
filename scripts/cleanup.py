@@ -310,12 +310,18 @@ def in_retention(rel):
     return fold(rel).startswith(fold(RETENTION_DIR) + "/")
 
 
-def project_classes(files):
+# One AppleDouble filter (name plus magic), kept in storage.py beside prproj_files, which applies it too.
+APPLEDOUBLE_MAGIC = S.APPLEDOUBLE_MAGIC
+is_appledouble = S.is_appledouble
+
+
+def project_classes(files, root=None):
     """(all projects, main projects, auto-saves and backups, retention copies) among the production-relative paths FILES:
     the one classification Context uses, shared with native_retention so that "which .prproj is a main project" has one
-    answer. Auto-saves and backups are cleanup's own (is_autosave); native retention's copies are neither."""
+    answer. Auto-saves and backups are cleanup's own (is_autosave); native retention's copies are neither. With ROOT,
+    AppleDouble companions (`._<name>.prproj`, is_appledouble) are not projects."""
     projects = sorted(r for r in files if r.lower().endswith(".prproj")
-                      and not Path(r).name.startswith("._"))      # AppleDouble metadata on exFAT, not a project
+                      and not (root is not None and is_appledouble(Path(root) / r)))
     copies = {r for r in projects if in_retention(r)}
     return (projects, [r for r in projects if not is_autosave(r) and r not in copies],
             [r for r in projects if is_autosave(r) and r not in copies], copies)
@@ -422,6 +428,8 @@ def project_files(folder, *, include_unverified_projects=False):
         dirs[:] = [x for x in dirs if not os.path.islink(os.path.join(d, x))]
         for n in names:
             path = Path(d) / n
+            if is_appledouble(path):
+                continue
             if (independent_project_artifact(path.relative_to(folder))
                     or (path.suffix.lower() == ".prproj" and (include_unverified_projects or not path.is_symlink()))):
                 yield path
@@ -841,7 +849,7 @@ class Context:
             except (commission.Refused, OSError, KeyError, TypeError) as e:
                 self.blockers.append(f"cannot read the commission records: {e}")
         # Premiere projects of this production: main projects and auto-saves/backups
-        self.projects, self.main_projects, self.backups, self.retention_copies = project_classes(self.files)
+        self.projects, self.main_projects, self.backups, self.retention_copies = project_classes(self.files, self.root)
         newest = max(self.backups, key=lambda r: self.files[r]["mtime_ns"], default=None)
         self.candidate_projects = set()
         if "project-backup" in self.cats:

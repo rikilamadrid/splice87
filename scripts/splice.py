@@ -561,6 +561,11 @@ def doctor(deep=False):
         web = {"ok": False, "problems": [str(e)]}
     store = storage_report(deep)
     try:
+        import optional_extras                               # never imports the extras themselves
+        extras = optional_extras.report()
+    except Exception as e:                                   # noqa: BLE001 - never breaks doctor
+        extras = {"optional": True, "ready": False, "packages": {}, "problems": [str(e)]}
+    try:
         import backend_plan
         plan_backends = backend_plan.strategy(backend_plan.discover(versions=deep))   # no program runs unless --deep
     except Exception as e:                                   # noqa: BLE001 - never breaks doctor
@@ -586,6 +591,7 @@ def doctor(deep=False):
               for app, row in adobe.items() if row.get("idle")]
     return {"first_run": first_run(), "host": {"name": host, "basis": basis, "commands": syntax(host)}, "stale_leases": stale,
             "skill": install_report(deep), "tools": tools, "adobe": adobe, "backends": {"web_render": web},
+            "optional_extras": extras,
             "editing_backends": plan_backends, "storage": store, "missing": missing, "blockers": blockers,
             "worktrees": worktrees}
 
@@ -609,12 +615,20 @@ def cmd_doctor(a):
             print(f"{app}: {state}{lease}")
         web = rep["backends"]["web_render"]
         print("web graphics backend: " + ("ready" if web.get("ok") else "off (" + "; ".join(web.get("problems") or []) + ")"))
+        ox = rep["optional_extras"]
+        if ox.get("packages"):
+            import optional_extras
+            print(optional_extras.summary(ox) + " (optional; reported for this Python)")
         eb = rep["editing_backends"]
         print("where your film can be built:")
         print("  ready: " + (", ".join(eb["ready"]) or "none"))
         for m in eb["missing"]:
             print(f"  not installed: {m['id']} ({m['why']}); needs {', '.join(m['needs'])}")
         print("  recommended: " + eb["recommended"])
+        for w in eb.get("warnings", []):
+            print(f"  WARNING: {w}")
+        for n in eb.get("notes", []):
+            print(f"  NOTE: {n}")
         st = rep["storage"]
         print(f"storage: internal disk {st['internal']['free_gb']:.0f} GB free ({st['internal']['tier']}: "
               f"{st['internal']['advice']}); a long render needs about {st['render_need_gib']:.0f} GiB free")

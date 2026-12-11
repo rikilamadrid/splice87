@@ -148,9 +148,11 @@ try {
 } catch(error){
  try{var failure=new File(C.out+'/collage-error.txt');if(!failure.exists && failure.open('w')){
  failure.write('stage='+stage+'\nline='+error.line+'\nmessage='+error.message);failure.close();}}catch(ignored){}
+ // Close the document this failed build created, without saving: a failure leaves no state in Photoshop.
+ if(doc!==null){try{doc.close(SaveOptions.DONOTSAVECHANGES);}catch(ignored){}doc=null;}
  throw error;
 } finally {
- // Close only the isolated source copy on failure; leave generated work open for diagnosis.
+ // Isolated input copies close here; the generated document is closed in the catch.
  if(source!==null)try{source.close(SaveOptions.DONOTSAVECHANGES);}catch(ignored){}
  app.preferences.rulerUnits=previousUnits;app.displayDialogs=previousDialogs;
 }

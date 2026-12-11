@@ -157,6 +157,12 @@ def match_film_key(name, fkeys):
 
 # ------------------------------------------------------------------ evidence read from the production
 
+def build_journals(directory):
+    """The build journals in DIRECTORY, without AppleDouble companions (`._<name>.jsonl`, cleanup.is_appledouble). Any
+    other unreadable journal still counts, and still keeps every sequence."""
+    return [p for p in sorted(Path(directory).glob("*.jsonl")) if not C.is_appledouble(p)]
+
+
 def build_evidence(root, sequences):
     """{sequence id: {'journal': 'finished'|'in-flight'|None, 'why': ..}} from <root>/.film-editor/builds, plus the ids a
     journal in flight names as source or target. Never raises: an unreadable journal counts as in flight."""
@@ -167,7 +173,7 @@ def build_evidence(root, sequences):
         by_path.setdefault(nb.journal_path(root, seq["name"]), []).append(seq["id"])
     dirs = {path.parent for path in by_path}
     for directory in dirs:
-        for path in directory.glob("*.jsonl"):
+        for path in build_journals(directory):
             ids = by_path.get(path, [])
             try:
                 j = nb.Journal(path)
@@ -208,7 +214,7 @@ def temporary_claims(root, sequences):
     live = {s["id"]: s["name"] for s in sequences}
     found, own = {}, {}
     directory = Path(root) / ".film-editor" / "builds"
-    for path in sorted(directory.glob("*.jsonl")) if directory.is_dir() else []:
+    for path in build_journals(directory) if directory.is_dir() else []:
         try:
             j = nb.Journal(path)
             why = in_flight(j)
@@ -660,7 +666,7 @@ def main_projects(root):
     """Production-relative paths of the main Premiere projects, by cleanup's own classification (`cleanup.project_classes`
     over `cleanup.scan_files`): auto-saves and backups, and this tool's recovery copies, are not main projects. Raises
     cleanup.Refused when a folder of the production cannot be read."""
-    return C.project_classes(C.scan_files(Path(root))[0])[1]
+    return C.project_classes(C.scan_files(Path(root))[0], root)[1]
 
 
 def snapshot(call, expect_project, root):

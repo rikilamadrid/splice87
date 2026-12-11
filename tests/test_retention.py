@@ -22,6 +22,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "scripts"))
 sys.path.insert(0, str(HERE))
+import cleanup as C  # noqa: E402
 import retention as R  # noqa: E402
 import storage_plan as SP  # noqa: E402
 from fe_testkit import ModuleEnv  # noqa: E402
@@ -127,6 +128,32 @@ class Classification(Base):
             SP.apply_hold(self.root, plan["plan_id"], yes=True)
         self.assertTrue(candidate.is_file())
         self.assertFalse((self.root / SP.HOLDING).exists())
+
+    def test_appledouble_companions_of_projects_are_not_projects(self):
+        # exFAT, FAT and network volumes (native acceptance 2026-12-11): a copied .prproj gets a `._` companion beside it
+        self.write(".film-editor/retention/backups/run/fixture.prproj", b"<PremiereData/>", old=False)
+        self.write(".film-editor/retention/backups/run/._fixture.prproj",
+                   b"\x00\x05\x16\x07\x00\x02\x00\x00Mac OS X        " + b"\xb0" * 64, old=False)
+        self.write("._fixture.prproj", b"\x00\x05\x16\x07\x00\x02\x00\x00Mac OS X        ", old=False)
+        report = SP.retention_report(self.root)
+        self.assertFalse(report["dependency_blockers"], report["dependency_blockers"])
+        self.assertIn("Film v01.mp4", self.held_names())
+        projects = [p.name for p in C.project_files(self.root, include_unverified_projects=True)]
+        self.assertNotIn("._fixture.prproj", projects)
+
+    def test_storage_prproj_files_applies_the_same_appledouble_filter(self):
+        import storage
+        self.write("editing/Film.prproj", b"<PremiereData/>", old=False)
+        self.write("editing/._Film.prproj", b"\x00\x05\x16\x07\x00\x02\x00\x00Mac OS X        ", old=False)
+        self.write("editing/._Other.prproj", b"<PremiereData/>", old=False)   # named ._ but no magic: still a project
+        names = sorted(p.name for p in storage.prproj_files(self.root / "editing"))
+        self.assertEqual(names, ["._Other.prproj", "Film.prproj"])
+        self.assertIs(C.is_appledouble, storage.is_appledouble, "one filter, not two")
+
+    def test_a_dot_underscore_project_that_is_not_appledouble_still_blocks(self):
+        self.write("._fixture.prproj", b"<PremiereData>", old=False)
+        report = SP.retention_report(self.root)
+        self.assertTrue(any("cannot read the Premiere project" in b for b in report["dependency_blockers"]))
 
     def test_an_unreadable_kdenlive_project_still_blocks_every_hold(self):
         plan = R.make_plan(self.root)

@@ -5,7 +5,7 @@
  "kind": "editor",
  "role": "editor",
  "editable_workflow": false,
- "summary": "Generate a .kdenlive, render headless with the bundled melt. The render path is proven; opening the project for hand editing is NOT reliable (GUI crashed in the audio path).",
+ "summary": "Generate a .kdenlive, render headless with the bundled melt. The render path is proven. On Kdenlive 26.08.3 a generated project opens, plays, saves and reopens without crashing (one synthetic fixture), but the GUI save drops camera sound and rewrites the dissolve, so it stays a render recipe. An enabled audio track balance crashes Kdenlive with MLT 7.43.0 (issue #115).",
  "evidence_basis": [
   "docs/independence/wave02-kdenlive.md (branch feat/project-independence)",
   "docs/independence/wave03-kdenlive.md (branch feat/project-independence)"
@@ -25,7 +25,39 @@
     ]
    },
    "licence": "GPL (per-file, REUSE: GPL-2.0-only/GPL-3.0-only/GPL-3.0-or-later; LICENSES/registry.json)",
-   "note": "26.08.3 arm64 dmg, notarised, installed by copy; bundled melt is MLT 7.43.0, so no brew is needed"
+   "note": "26.08.3 arm64 dmg (sha256 published on download.kde.org, verified), Developer ID signed and notarised, installed by copy; bundled melt is MLT 7.43.0, a development snapshot between the 7.42.0 and 7.44 releases, so no brew is needed",
+   "versions": {
+    "of": "bundled MLT (melt --version)",
+    "minimum": "7.43.0",
+    "tested": [
+     "7.43.0"
+    ],
+    "tested_releases": [
+     {
+      "kdenlive": "26.08.3",
+      "mlt": "7.43.0",
+      "result": "headless melt render ok; GUI open, 30 s playback, cmd-S save, quit and cold reopen with 30 s playback ran with no crash on a project from the current generator (track mixer filters disabled). The Kdenlive-saved file renders headless but not identically: 14.033 s instead of 14.000 s, 29 of 420 frames differ (the dissolve, frames 91-119) and camera sound is gone (-22.3 to -29.6 LUFS) because Kdenlive hides audio on video tracks. A project with an enabled track panner crashes in mlt_frame_get_audio within about 25 s of loading (issue #115)",
+      "date": "2026-12-11"
+     },
+     {
+      "kdenlive": "25.12.2",
+      "mlt": "7.37.0",
+      "result": "not usable on this Mac: the bundle has no kioworker, the project never finished loading, and the app crashed on quit (Qt animation teardown). Not a supported version",
+      "date": "2026-12-11"
+     }
+    ],
+    "known_bad": [],
+    "caveats": [
+     {
+      "versions": [
+       "7.43.0"
+      ],
+      "scope": "Kdenlive GUI",
+      "note": "keep audio track balance centred; an enabled track panner crashes MLT 7.43.0 (SIGSEGV in mlt_frame_get_audio). Generated projects and headless renders are unaffected",
+      "evidence": "issue #115; crash reports and runs in PR #135"
+     }
+    ]
+   }
   },
   {
    "name": "melt",
@@ -246,9 +278,10 @@
  "native_editing": [
   {
    "capability": "project opens in the Kdenlive GUI",
-   "validation": "researched",
-   "note": "opens as an editable timeline, but Kdenlive segfaulted (null pointer in mlt_frame_get_audio) in 3 of 5 opens including the reopen of its own saved file; wave03 GUI test UNTESTED (screen locked)",
+   "validation": "synthetic-tested",
+   "note": "Kdenlive 26.08.3 / MLT 7.43.0: the wave02 fixture from the current generator loaded and played 30 s with no crash in repeated runs; projects written before 1.32 (enabled track panner) crash within about 25 s of loading in 3 of 3 runs (issue #115)",
    "evidence": [
+    "issue #115 GUI runs (2026-12-11)",
     "wave02-kdenlive report",
     "wave03-kdenlive report"
    ]
@@ -256,18 +289,19 @@
   {
    "capability": "save from the GUI",
    "validation": "implemented",
-   "note": "cmd-S worked and nothing was dropped, but Kdenlive rewrote mix transitions (5 became 3) and the saved render differed (PSNR 31 dB)",
+   "note": "cmd-S from Kdenlive 26.08.3 saved without a crash and the file reads back and renders headless, but not identically to the generated project: Kdenlive sets hide=audio on the video tracks (camera sound on V1 is lost, -7 LU), rewrites the dissolve (29 frames differ) and adds one frame. It also adds its own track panner/volume next to the generated ones",
    "evidence": [
+    "issue #115 GUI runs and lossless render check (2026-12-11)",
     "wave02-kdenlive report"
    ]
   },
   {
    "capability": "hand editing / reopen persistence",
    "validation": "researched",
-   "note": "not achieved: crash bisect BLOCKED, root cause unconfirmed",
+   "note": "the saved project reopened cold and played 30 s with no crash (issue #115), but the save itself changes the film (see save from the GUI) and no hand edit was made",
    "evidence": [
-    "wave02-kdenlive report",
-    "wave03-kdenlive report"
+    "issue #115 GUI runs (2026-12-11)",
+    "wave02-kdenlive report"
    ]
   },
   {
@@ -301,7 +335,7 @@
   {
    "op": "project opening",
    "who": "editor",
-   "doc": "treat the .kdenlive as a render recipe; hand editing is not recommended until the GUI audio-path crash is bisected"
+   "doc": "the .kdenlive opens in Kdenlive 26.08.3 for viewing; a GUI save drops camera sound on video tracks, so rebuild rather than save from the GUI. Keep audio track balance centred: moving it crashes Kdenlive with MLT 7.43.0 (issue #115)"
   },
   {
    "op": "stale instance",
@@ -330,7 +364,8 @@
  ],
  "validation": {
   "overall": "render-validated",
-  "gui_editing": "researched"
+  "gui_editing": "partial",
+  "gui_editing_note": "experimental: a generated project opens, plays, saves and reopens in Kdenlive 26.08.3, but a GUI save drops camera sound and rewrites the dissolve; rebuild rather than save from the GUI"
  },
  "safety": {
   "lease": {
@@ -369,7 +404,7 @@
     "editable-sources",
     "receipts"
    ],
-   "note": "opening the project in the Kdenlive window for hand editing is not verified, so it is kept as a render recipe",
+   "note": "the project opens in Kdenlive 26.08.3 (synthetic fixture, issue #115) but a GUI save is lossy, so it is kept as a render recipe",
    "status": "researched",
    "evidence": [
     "scripts/backends/safety.py retention_keeps"

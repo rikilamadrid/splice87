@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Smart-object photo layouts for Photoshop: thumbnails and covers whose photographs stay replaceable.
 
-One to three photographs are placed as embedded Smart Objects (`placeEmbedded`), scaled to cover their
+One to three photographs are placed as embedded Smart Objects (the Place event, `Plc `), scaled to cover their
 frame in a fixed template and cropped by a layer mask, never by deleting pixels. Treatments stay
 non-destructive and per photograph:
   duotone   a Gradient Map adjustment layer (ink to paper) clipped to the photograph
@@ -123,11 +123,11 @@ function type(name,value,font,x,y,size,hex,tracking){
  var l=unclip(doc.artLayers.add());l.kind=LayerKind.TEXT;l.name=name;var t=l.textItem;
  t.contents=value;t.font=font;t.size=UnitValue(size,'px');t.color=colour(hex);
  t.position=[UnitValue(x,'px'),UnitValue(y,'px')];if(tracking){try{t.tracking=tracking;}catch(e){}}return l;}
-function placeEmbedded(path){
+function placeEmbedded(path){ // the Place event ('Plc ') embeds; the placeEmbedded string event is refused by Photoshop 28
  var d=new ActionDescriptor();d.putPath(c2t('null'),new File(path));
  d.putEnumerated(c2t('FTcs'),c2t('QCSt'),c2t('Qcsa'));
  var o=new ActionDescriptor();o.putUnitDouble(c2t('Hrzn'),c2t('#Pxl'),0);o.putUnitDouble(c2t('Vrtc'),c2t('#Pxl'),0);
- d.putObject(c2t('Ofst'),c2t('Ofst'),o);executeAction(s2t('placeEmbedded'),d,DialogModes.NO);return doc.activeLayer;}
+ d.putObject(c2t('Ofst'),c2t('Ofst'),o);executeAction(c2t('Plc '),d,DialogModes.NO);return doc.activeLayer;}
 function maskTo(x0,y0,x1,y1){doc.selection.select([[x0,y0],[x1,y0],[x1,y1],[x0,y1]]);
  var d=new ActionDescriptor(),r=new ActionReference();d.putClass(c2t('Nw  '),c2t('Chnl'));
  r.putEnumerated(c2t('Chnl'),c2t('Chnl'),c2t('Msk '));d.putReference(c2t('At  '),r);
@@ -158,7 +158,11 @@ function levels(name){
  inp.putInteger(C.levels[0]);inp.putInteger(C.levels[1]);ch.putList(c2t('Inpt'),inp);ch.putDouble(c2t('Gmm '),C.levels[2]);
  list.putObject(c2t('LvlA'),ch);body.putList(c2t('Adjs'),list);d.putObject(c2t('T   '),c2t('Lvls'),body);
  executeAction(c2t('setd'),d,DialogModes.NO);return l;}
+function composite(){ // target the layer's pixels again: after maskTo() the new layer mask is the target channel
+ var d=new ActionDescriptor(),r=new ActionReference();r.putEnumerated(c2t('Chnl'),c2t('Chnl'),c2t('RGB '));
+ d.putReference(c2t('null'),r);executeAction(c2t('slct'),d,DialogModes.NO);}
 function colorHalftone(){ // on a Smart Object this becomes a Smart Filter (re-editable, removable)
+ composite(); // without this the filter is applied destructively to the frame mask (dots along the frame edge)
  var d=new ActionDescriptor();d.putInteger(c2t('Rds '),C.halftone_radius);
  d.putInteger(c2t('Ang1'),108);d.putInteger(c2t('Ang2'),162);d.putInteger(c2t('Ang3'),90);d.putInteger(c2t('Ang4'),45);
  executeAction(c2t('ClrH'),d,DialogModes.NO);}
@@ -209,6 +213,8 @@ try {
 } catch(error){
  try{var failure=new File(C.out+'/layout-error.txt');if(!failure.exists && failure.open('w')){
   failure.write('stage='+stage+'\nline='+error.line+'\nmessage='+error.message);failure.close();}}catch(ignored){}
+ // Close the document this failed build created, without saving: a failure leaves no state in Photoshop.
+ if(doc!==null){try{doc.close(SaveOptions.DONOTSAVECHANGES);}catch(ignored){}doc=null;}
  throw error;
 } finally {
  app.preferences.rulerUnits=previousUnits;app.displayDialogs=previousDialogs;

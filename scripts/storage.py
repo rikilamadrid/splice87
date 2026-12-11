@@ -333,12 +333,32 @@ def temp_roots(root, extra):
     return sorted(roots)
 
 
+APPLEDOUBLE_MAGIC = b"\x00\x05\x16\x07"
+
+
+def is_appledouble(path):
+    """Is PATH the AppleDouble companion (`._<name>`) macOS writes beside a file on exFAT, FAT and network volumes?
+    Both the name and the AppleDouble magic must match: anything else named `._*` is still a file of the production,
+    and still blocks when it cannot be read."""
+    path = Path(path)
+    if not path.name.startswith("._"):
+        return False
+    try:
+        with path.open("rb") as stream:
+            return stream.read(4) == APPLEDOUBLE_MAGIC
+    except OSError:
+        return False
+
+
 def prproj_files(root):
+    """Every Premiere project under ROOT (symlinked folders are not followed). AppleDouble companions
+    (`._<name>.prproj`, is_appledouble: name and magic) are not projects and are skipped; any other `._*.prproj`
+    is still listed."""
     out = []
     for dp, dn, fn in os.walk(root, followlinks=False):
         dn[:] = [d for d in dn if not os.path.islink(os.path.join(dp, d))]
         for f in fn:
-            if f.endswith(".prproj"):
+            if f.endswith(".prproj") and not is_appledouble(Path(dp, f)):
                 out.append(Path(dp, f))
     return out
 

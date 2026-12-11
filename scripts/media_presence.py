@@ -14,7 +14,7 @@ caller already holds, and an exported master):
              a flat black or flat white frame where a picture was planned is a finding.
 
     python3 scripts/media_presence.py preflight --plan PLAN | PATH... [--project ROOT [--make-copies]]
-    python3 scripts/media_presence.py timeline  --plan PLAN --clips CLIPS.json
+    python3 scripts/media_presence.py timeline  --plan PLAN --clips CLIPS.json [--items ITEMS.json]
     python3 scripts/media_presence.py frames    --plan PLAN --export MASTER.mp4 [--limit 40]
 
 preflight --project ROOT offers a compatible working copy (working_copy.py) for an encoding a copy can fix: a recorded,
@@ -272,10 +272,31 @@ def picture_items(plan_or_items):
     return [v for v in items or [] if v.get("kind") in PICTURE_KINDS and v.get("src")]
 
 
-def check_timeline(items, clips, project_ids=None):
+def offline_item_ids(items):
+    """The project item IDs reported offline in a get_project_items / find_project_items listing. Premiere's native
+    clip records carry no offline state: only the project item does (`offline: true`, native acceptance 2026-12-11),
+    so a timeline readback alone cannot show an offline picture.
+
+    The listing may be flat or nested: every list and object is walked, so an item inside a bin's `children` or
+    `items` (at any depth) is found too (fail closed)."""
+    found, stack = set(), [items]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, list):
+            stack.extend(node)
+        elif isinstance(node, dict):
+            if node.get("offline") and node.get("nodeId") is not None:
+                found.add(str(node["nodeId"]))
+            stack.extend(v for v in node.values() if isinstance(v, (list, dict)))
+    return found
+
+
+def check_timeline(items, clips, project_ids=None, offline_items=None):
     """Findings for the planned pictures against a timeline readback. `items` are plan video items (t0, t1, src,
-    optional id); `project_ids` maps src to the project item id the build resolved (strengthens the match)."""
+    optional id); `project_ids` maps src to the project item id the build resolved (strengthens the match);
+    `offline_items` are the project item IDs Premiere reports offline (offline_item_ids)."""
     out = []
+    offline_items = {str(i) for i in offline_items or ()}
     video = [c for c in clips if c.get("trackType") == "video"]
     audio = [c for c in clips if c.get("trackType") == "audio"]
     for it in picture_items(items):
@@ -289,7 +310,8 @@ def check_timeline(items, clips, project_ids=None):
         label = f"{src} {t0:g}–{t1:g}s" + (f" [{it['id']}]" if it.get("id") is not None else "")
         live = []
         for c in here:
-            if (why := clip_is_offline(c)):
+            why = clip_is_offline(c) or ("project item offline" if str(c.get("projectItemId")) in offline_items else None)
+            if why:
                 out.append(dict(id="picture-offline", where=label, problem=f"the picture clip is offline ({why})",
                                 fix="relink or re-import the media; check the source with preflight"))
             elif c.get("enabled") is False or c.get("disabled"):
@@ -411,6 +433,8 @@ def main(argv=None):
     t = sub.add_parser("timeline")
     t.add_argument("--plan", required=True)
     t.add_argument("--clips", required=True, help="JSON: a list of clips, or {clips: [...]}")
+    t.add_argument("--items", help="JSON: get_project_items (recursive) of the same project, for the offline state "
+                                   "that native clip records do not carry")
     f = sub.add_parser("frames")
     f.add_argument("--plan", required=True)
     f.add_argument("--export", required=True)
@@ -437,7 +461,8 @@ def main(argv=None):
         return 2 if any(r["status"] != "ok" for r in rows) else 0
     elif a.cmd == "timeline":
         data = json.loads(Path(a.clips).read_text())
-        found = check_timeline(_plan(a.plan), data["clips"] if isinstance(data, dict) else data)
+        offline = offline_item_ids(json.loads(Path(a.items).read_text())) if a.items else None
+        found = check_timeline(_plan(a.plan), data["clips"] if isinstance(data, dict) else data, offline_items=offline)
     else:
         found = check_export_frames(_plan(a.plan), a.export, a.limit)
     if a.json:
