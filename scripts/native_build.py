@@ -201,7 +201,9 @@ class BoundaryRejected(BuildError):
     """The connector refused a Volume key at a clip boundary: place_audio recovers once by itself."""
 
 
-BOUNDARY_WORDS = re.compile(r"boundar|at the (?:start|end) of the clip|clip edge|exactly at", re.I)
+# The connector's native wording (Premiere 26.5.3, connector 1.2.0, 2026-12-11): a key exactly at the clip end is
+# accepted, a negative time is clamped to the start, and a key past the end is refused "Time 2.5s is outside the clip".
+BOUNDARY_WORDS = re.compile(r"boundar|at the (?:start|end) of the clip|clip edge|exactly at|outside the clip", re.I)
 
 
 def audio_volume_keys(gain, fin, fout, envelope, start, end, fps, guard_frames=0):
@@ -756,6 +758,11 @@ def bump_name(name):
 def journal_path(project, name):
     safe = re.sub(r"[^A-Za-z0-9._ -]", "_", name).strip() or "sequence"
     return Path(project) / ".film-editor" / "builds" / f"{safe}.jsonl"
+
+
+# Journal events a run writes before its first mutation intent. A journal holding only these was refused by a
+# preflight (media, facts) or stopped before sending anything: a plain re-run of the same name is safe.
+NOTHING_SENT_EVENTS = frozenset({"start", "halt", "facts", "working-copy"})
 
 
 class Journal:
@@ -2370,6 +2377,8 @@ class Builder:
                                  "(or --resume to continue an interrupted build of it)", 1)
             if self.j.records and self.j.last("state"):
                 self.j.rotate()                  # a finished build whose sequence is gone: start clean
+            elif self.j.records and all(r.get("ev") in NOTHING_SENT_EVENTS for r in self.j.records):
+                self.j.rotate()                  # a run refused before its first mutation (preflight): nothing to resume
             if self.j.records:
                 raise BuildError(f"a build journal for {a.name!r} exists: an earlier run was interrupted. Run again "
                                  "with --resume (it reads Premiere's real state and continues) or bump the version; "

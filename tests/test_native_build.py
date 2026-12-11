@@ -1123,3 +1123,10 @@ class Finish(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class BoundaryWording(unittest.TestCase):
+    def test_the_native_refusal_of_a_key_past_the_clip_end_is_recognised(self):
+        # recorded natively on 2026-12-11 (#53 step 5)
+        self.assertTrue(nb.BOUNDARY_WORDS.search("Time 2.5s is outside the clip"))
+        self.assertFalse(nb.BOUNDARY_WORDS.search("Clip not found: 000f4299"))

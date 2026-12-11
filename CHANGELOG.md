@@ -45,6 +45,10 @@ All notable changes to SPLICE87 (formerly Film Editor), by Lamadrid Labs. The fo
 ### Known limits
 
 - On one synthetic fixture, a generated project opened, played, saved, reopened cold and played again in Kdenlive 26.08.3 without a crash. A GUI save still changes the film: Kdenlive hides camera sound on video tracks, rewrites the dissolve and adds a frame. Moving an audio track's balance in Kdenlive 26.08.3 still crashes it.
+### Fixed
+
+- A native build refused before it sent anything, for example by the media preflight on a progressive JPEG, no longer blocks a re-run under the same name (#53, native acceptance step 11). The refused run had left a journal holding only `start` and `halt`. Its own recipe, re-running with `--working-copies`, was then refused as "an earlier run was interrupted", and `--resume` was refused for want of a build plan. Only a version bump got past it. A journal that records no mutation is now set aside like a finished one.
+- `BOUNDARY_WORDS` recognises the connector's native refusal of a Volume key past the clip end, `Time 2.5s is outside the clip` (#53, native acceptance step 5). Natively a key exactly at the clip's start or end is accepted.
 
 ## 1.31.0 — 2026-12-11
 
