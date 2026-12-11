@@ -19,7 +19,7 @@
 | Play footage inside a print or crop | `photo_card` / `photo_stack` slot `{"video": ...}` | see Footage in photo slots |
 | Set spoken words as they are said | `kinetic_words` | see Kinetic words |
 | Build a set of photographs | `photo_stack` (alias `contact_sheet`) | one card every 1.5-3 s; optional lift of one |
-| Compose photographs as a page | `photo_stack` layout `editorial`, `split`, `scrapbook`, `polaroid-row` | see Photo compositions |
+| Compose photographs as a page | `photo_stack` layout `editorial`, `split`, `scrapbook`, `polaroid-row`, `comic` | see Photo compositions |
 | Open a window in a map onto footage | `map_window` | the movie has a transparent hole; footage on the track below shows |
 | Start a part | `chapter` | ghost number, title, rule, sub |
 | Land a number | `counter` | roll with an expo ease, unit, label |
@@ -152,10 +152,14 @@ Renderer support: text layers take `exitX`/`exitY`/`exitOpacity`, staggered by `
 Status: **K** (kit tests and rendered frames, `tests/test_motion_lifecycle.py`); native After Effects equivalents
 are not yet written, and no production has used it.
 
+## Procedural backdrops
+
+Content `"backdrop"` on an opaque graphic (title or kinetic words with `bg: ground`, chapter, counter, photo pages) puts a seeded moving ground under it: `gradient`, `blobs`, `halftone`, `sunburst`, `grid` or `stripes`, as a kind name or `{kind, seed?, amount? (0-1, 0.35), speed? (0-3)}`. The seed defaults to the style's seed plus the graphic's `index`, so a film's cards differ and a re-render is identical. Colours come from the palette (ground tinted towards accent, subject or ink), and `amount` is capped so the ink keeps 4.5:1 and the muted ink 3:1 against every colour the backdrop makes (the manifest's `backdrop` records the cap and the worst contrast). Frames are written to `backdrop/` beside the spec with `backdrop.json` (kind, seed, parameters, the command to regenerate); maps, documents and subject compositions refuse a backdrop. `scripts/backdrops.py render --kind K --seed S OUT.mov` renders a plate on its own. Status: **K** (`tests/test_comic_backdrops.py`); taste is the director's.
+
 ## Photo compositions and photo lifecycle
 
 A film's photographs should not all get the same paper, border and push. Besides pile, grid, strip and fan,
-`photo_stack` has four designed layouts (images as paths or `{image, focus, caption}`):
+`photo_stack` has five designed layouts (images as paths or `{image, focus, caption}`):
 
 | Layout | Images | Look | Entrance → exit (mirror / pass-through) |
 |---|---|---|---|
@@ -163,6 +167,7 @@ A film's photographs should not all get the same paper, border and push. Besides
 | `split` | 2 | then and now side by side (stacked when vertical), `labels` or the images' captions | slide in from each side → slide-back (lift-away) |
 | `scrapbook` | 2-5 | prints at 3-7° with tape, overlapping, a handwritten `note` | tape → peel (tape off first) |
 | `polaroid-row` | 2-5 | square polaroids developing in turn, each caption on its own typed card | develop → fade-to-paper |
+| `comic` | 2-6 | a comic page: panels in tiers inside title-safe, a `gutter` (12-48, default 26) apart, read left to right then down (vertical: at most two a tier); each image may carry `caption` (a narration box, top left), `balloon` `{text, at: [x, y]}` (the speaker's point in panel fractions: the balloon sits on the other side, never over it, its tail pointing at them) and `sfx` (a sound word); lettering that does not fit its panel is refused; flat ground unless `ground` | one panel a beat, scale → recede; lettering leaves before its panel |
 
 **Subject focus.** An image's `focus` box `[x, y, w, h]` (fractions of the image, e.g. a face from `reframe.py`) is
 kept whole in every crop, also at the end of a push: a window that would cut it is narrowed or shortened and the push

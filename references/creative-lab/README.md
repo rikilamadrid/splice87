@@ -83,6 +83,7 @@ every photograph, the same map look or title treatment.
 | Map treatments (chosen per film, Natural Earth only) | `scripts/map_treatments.py`, `motion_kit.py treatments` | working (K); topographic experimental |
 | Style library (compose, borrow facets, style frames) | `references/creative-lab/styles/`, `scripts/creative_styles.py` | working (K); riso and light table experimental |
 | Signature looks (riso plates, pixel framebuffer, CRT and glyph screen, light table and loupe, pop-up page), applied to style frames | `scripts/style_looks.py`, style `look` blocks | experimental (rendered and measured on generated media; the styles stay experimental until the director accepts the looks) |
+| Comic page layout (panels, captions, balloons, sound words) and procedural backdrops | `photo_stack` layout `comic`, content `backdrop`, `scripts/backdrops.py` | working (K); aesthetic acceptance pending |
 | Textured dissolve exit | `motion_lifecycle.py` exit `dissolve`, renderer `animate.dissolve` | working (K) |
 | Map delayed-bearing orbit and archival double-stroke border | `motion_kit.py` content `orbit`, treatment option `border_double` | working (K) |
 | Gesture sound envelopes (whoosh and impact as separate cues) and the 2-3 frame visual lead | `sound_plan.py gesture`, `sfx_synth.py whoosh`, `av_timeline.py lead / lead-check` | experimental / working (synthetic tests; no listening claimed) |

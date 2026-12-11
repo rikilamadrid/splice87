@@ -38,6 +38,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import geodata  # noqa: E402
+import backdrops  # noqa: E402
 import map_treatments as mt  # noqa: E402
 import motion_lifecycle as life  # noqa: E402
 import resource_ledger  # noqa: E402
@@ -801,6 +802,8 @@ class K:
 
     # ---- the ground: paper under, grain and vignette over (opaque graphics only)
     def ground_under(self):
+        if getattr(self, "backdrop_layer", None):          # a procedural backdrop replaces the paper ground
+            return [self.backdrop_layer]
         tx = self.st.get("texture", {})
         lay = []
         if self.opaque and tx.get("paper", 0) > 0 and not getattr(self, "paper_over", False) and not self.flat_ground:
@@ -2100,7 +2103,175 @@ def stack_items(ct):
     return items
 
 
-COMPOSITIONS = {"editorial": (2, 3), "scrapbook": (2, 5), "split": (2, 2), "polaroid-row": (2, 5)}
+COMPOSITIONS = {"editorial": (2, 3), "scrapbook": (2, 5), "split": (2, 2), "polaroid-row": (2, 5), "comic": (2, 6)}
+
+# ---- comic page: panels in tiers, read left to right then down, with gutters, captions, balloons and sound words
+COMIC_TIERS = {False: {2: [[1, 1]], 3: [[1.4, 1, 1]], 4: [[1.35, 1], [1, 1.35]], 5: [[1, 1.35], [1, 1, 1]],
+                       6: [[1.3, 1, 1], [1, 1, 1.3]]},
+               True: {2: [[1], [1]], 3: [[1], [1, 1]], 4: [[1], [1, 1], [1]], 5: [[1], [1, 1], [1, 1]], 6: [[1, 1], [1, 1], [1, 1]]}}
+COMIC_GUTTER = (12, 48)            # gutter range, units (1080-short-side px); the default is 26
+COMIC_BORDER = 5                   # panel rule, units
+COMIC_PAD = 16                     # inset of captions, balloons and sound words from the panel rule
+
+
+def comic_cells(k, n, gutter):
+    """Panel rectangles (x, y, w, h units) in reading order: tiers of panels inside the title-safe frame, separated by
+    the gutter. A tier's panels share its height; weights vary panel widths so a page is not a plain grid."""
+    tiers = COMIC_TIERS[k.vertical][n]
+    mx, my = k.wu * (0.07 if k.vertical else 0.06), k.hu * (0.07 if k.vertical else 0.08)
+    aw, ah = k.wu - 2 * mx, k.hu - 2 * my
+    th = (ah - gutter * (len(tiers) - 1)) / len(tiers)
+    cells, y = [], my
+    for row in tiers:
+        avail, x = aw - gutter * (len(row) - 1), mx
+        for wgt in row:
+            w = avail * wgt / sum(row)
+            cells.append((x, y, w, th))
+            x += w + gutter
+        y += th + gutter
+    return cells
+
+
+def _fit_text(k, role, text, size, max_w, max_lines, min_size=MIN_TEXT, upper=True):
+    """(lines, size, width, height) of text wrapped into max_w units, shrinking to min_size before giving up (None)."""
+    font = k.font(role)
+    while size >= min_size:
+        lines = wrap_lines(text, font, size, 0, upper, max_w, max_lines)
+        widths = [m["width"] for m in text_metrics([{"text": ln, "font": font, "size": size, "tracking": 0,
+                                                       "case": "upper" if upper else "none"} for ln in lines])]
+        if lines and len(lines) <= max_lines and max(widths) <= max_w and " ".join(lines).split() == str(text).split():
+            return lines, size, max(widths), len(lines) * size * 1.12
+        size -= 2
+    return None
+
+
+def comic_balloon(k, i, panel, spec, top, t, ink, paper):
+    """A speech balloon in a panel: an ellipse round its lettering and a tail pointing at the speaker (`at`, panel
+    fractions). It sits in the panel's upper part on the side away from the speaker, never over the speaker's point,
+    and wholly inside the panel. Returns (layers, record)."""
+    if isinstance(spec, str):
+        spec = {"text": spec}
+    if not isinstance(spec, dict) or not str(spec.get("text", "")).strip():
+        raise KitError(f"panel {i}: balloon needs text")
+    px, py, pw, ph = panel
+    at = spec.get("at", [0.3, 0.75])
+    if not (isinstance(at, list) and len(at) == 2 and all(isinstance(v, (int, float)) and 0 <= v <= 1 for v in at)):
+        raise KitError(f"panel {i}: balloon at must be [x, y] fractions of the panel")
+    sx, sy = px + at[0] * pw, py + at[1] * ph
+    inner = pw - 2 * (COMIC_BORDER + COMIC_PAD)
+    fit = _fit_text(k, "label", str(spec["text"]), 36, min(inner / 1.45 - 30, max(220.0, pw * 0.62)), 4)
+    if fit is None:
+        raise KitError(f"panel {i}: the balloon's words do not fit the panel; shorten them or give the panel more room")
+    lines, size, tw, th = fit
+    rx, ry = tw * 0.62 + 26, th * 0.72 + 18
+    x_lo, x_hi = px + COMIC_BORDER + COMIC_PAD + rx, px + pw - COMIC_BORDER - COMIC_PAD - rx
+    cy = top + ry
+    if x_lo > x_hi or cy + ry > py + ph - COMIC_BORDER - COMIC_PAD:
+        raise KitError(f"panel {i}: the balloon does not fit inside the panel")
+    cx = x_hi if at[0] < 0.5 else x_lo                  # the side away from the speaker
+    cx = clamp(cx, x_lo, x_hi)
+    if ((sx - cx) / rx) ** 2 + ((sy - cy) / ry) ** 2 <= 1.0:
+        raise KitError(f"panel {i}: the balloon would cover its speaker; move at or shorten the words")
+    dx, dy = sx - cx, sy - cy
+    d = math.hypot(dx, dy) or 1.0
+    ux, uy = dx / d, dy / d
+    edge = 1.0 / math.sqrt((ux / rx) ** 2 + (uy / ry) ** 2)     # centre to the ellipse boundary along the tail
+    out = min(70.0, max(24.0, (d - edge) * 0.6))                # the tail stops short of the speaker
+    base = (cx + ux * (edge - 26), cy + uy * (edge - 26))
+    tip = (cx + ux * (edge + out), cy + uy * (edge + out))
+    tip_in = (cx + ux * (edge + out - 7), cy + uy * (edge + out - 7))
+    P = lambda q: [round(k.fx(q[0]), 5), round(k.fy(q[1]), 5)]
+    f0 = k.f(t)
+    pop = {"opacity": [{"f": 0, "v": 0}, {"f": f0, "v": 0}, {"f": f0 + 2, "v": 1}],
+           "scale": [{"f": f0, "v": 0.6}, {"f": f0 + k.f(0.28), "v": 1, "ease": "outBack"}]}
+    lay = []
+    ln_out = math.hypot(tip[0] - base[0], tip[1] - base[1])
+    ln_in = math.hypot(tip_in[0] - base[0], tip_in[1] - base[1])
+    lay.append(k.add({"type": "path", "points": [P(base), P(tip)], "width": 1, "color": ink, "arrow": "end", "arrowSize": round(ln_out, 1),
+                      "z": 1, "sfx": {"cue": "none"}, "animate": {"opacity": [dict(x) for x in pop["opacity"]]}}, "tail"))
+    lay.append(k.add({"type": "ellipse", "rect": [round(k.fx(cx - rx), 5), round(k.fy(cy - ry), 5), round(k.fx(2 * rx), 5), round(k.fy(2 * ry), 5)],
+                      "fill": paper, "stroke": ink, "width": 4, "z": 1, "sfx": {"cue": "none"},
+                      "animate": {k2: [dict(x) for x in v] for k2, v in pop.items()}}, "balloon"))
+    lay.append(k.add({"type": "path", "points": [P(base), P(tip_in)], "width": 1, "color": paper, "arrow": "end", "arrowSize": round(ln_in, 1),
+                      "z": 1, "sfx": {"cue": "none"}, "animate": {"opacity": [dict(x) for x in pop["opacity"]]}}, "tail"))
+    words = k.text("label", str(spec["text"]), cy, x=cx, size=size, lines=lines, color=ink, t=t + 0.12, reveal="fade", dur=0.4,
+                   shadow={}, case="upper", base="balloon-text", tracking=0)
+    words["arrivedAt"] = life._arrived_frame(words)
+    lay.append(words)
+    rec = {"panel": i, "rect": [round(cx - rx, 1), round(cy - ry, 1), round(2 * rx, 1), round(2 * ry, 1)], "speaker": [round(sx, 1), round(sy, 1)],
+           "tail_tip": [round(tip[0], 1), round(tip[1], 1)], "size": size, "lines": lines}
+    return lay, rec
+
+
+def comic(k, ct, items, assets, gap, land, hold, e, cards):
+    """A comic page from 2-6 pictures: panels in tiers revealed one per beat in reading order; each panel may carry a
+    narration caption (top left), a speech balloon pointing at its speaker and a sound word. Returns (end, border)."""
+    n = len(items)
+    gutter = ct.get("gutter", 26)
+    if not isinstance(gutter, (int, float)) or not COMIC_GUTTER[0] <= gutter <= COMIC_GUTTER[1]:
+        raise KitError(f"gutter must be {COMIC_GUTTER[0]}-{COMIC_GUTTER[1]} (units at a 1080 short side)")
+    if ct.get("ground") is None:
+        k.flat_ground = True
+    ink = k.pal["ink"] if k.light_ground else "#141414"
+    paper = "#fbf8f1" if k.light_ground else mix(k.pal["ground"], "#ffffff", 0.85)
+    fr = {"kind": "panel", "border": float(COMIC_BORDER), "bottom": float(COMIC_BORDER), "color": ink, "caption_in": False}
+    cells = comic_cells(k, n, float(gutter))
+    beat = gap * 0.7
+    t_last = beat * (n - 1)
+    extra_s = 0.9 if any(it.get("balloon") or it.get("caption") or it.get("sfx") for it in items) else 0.0
+    end = t_last + land + extra_s + hold + photo_room(k, "scale", n)
+    page = {"gutter": gutter, "panels": [], "balloons": [], "captions": [], "sfx": []}
+    for i, ((asset, aw, ah), it, cell) in enumerate(zip(assets, items, cells)):
+        L, cx, cy, w, h, _ = _cell_photo(k, it, asset, aw, ah, cell, fr, shadow=False)
+        t = beat * i
+        L["animate"] = {"cardScale": [{"f": k.f(t), "v": 0.94}, {"f": k.f(t + land * 0.6), "v": 1, "ease": k.ez("enter")}],
+                        "opacity": [{"f": 0, "v": 0}, {"f": k.f(t), "v": 0}, {"f": k.f(t) + 2, "v": 1}]}
+        L = k.add(L, "panel")
+        panel = (cx - w / 2, cy - h / 2, w, h)
+        page["panels"].append([round(v, 1) for v in panel])
+        extras = []
+        top = panel[1] + COMIC_BORDER + COMIC_PAD
+        tx = t + land * 0.6 + 0.15
+        if it.get("caption"):
+            inner = w - 2 * (COMIC_BORDER + COMIC_PAD)
+            fit = _fit_text(k, "label", str(it["caption"]), 32, inner * 0.8 - 32, 3)
+            if fit is None:
+                raise KitError(f"panel {i}: the caption does not fit the panel; shorten it")
+            lines, size, tw, th = fit
+            bx = panel[0] + COMIC_BORDER + COMIC_PAD
+            capL = k.text("label", str(it["caption"]), top + 10 + th / 2, x=bx + 16, size=size, lines=lines, align="left", color=ink,
+                          t=tx, reveal="fade", dur=0.4, shadow={}, case="upper", base="caption", tracking=0,
+                          box={"color": mix(k.pal.get("highlighter", "#f2d36b"), "#ffffff", 0.35), "padding": [16, 10], "radius": 0, "revealFrom": "left"})
+            capL["arrivedAt"] = life._arrived_frame(capL)      # fixed now: the exit's lift must not read as arrival
+            extras.append(capL)
+            page["captions"].append({"panel": i, "rect": [round(bx, 1), round(top, 1), round(tw + 32, 1), round(th + 20, 1)], "size": size})
+            top += th + 20 + 12
+        if it.get("balloon"):
+            lay, rec = comic_balloon(k, i, panel, it["balloon"], top, tx + 0.2, ink, paper)
+            extras += lay
+            page["balloons"].append(rec)
+        if it.get("sfx"):
+            word = str(it["sfx"]).strip()
+            room_w = w - 2 * (COMIC_BORDER + COMIC_PAD) - 20
+            fit = _fit_text(k, "display", word, min(150, int(h * 0.28)), room_w * 0.85, 1, 40)
+            if fit is None:
+                raise KitError(f"panel {i}: the sound word does not fit the panel")
+            lines, size, tw, th = fit
+            wx = panel[0] + w - COMIC_BORDER - COMIC_PAD - tw / 2 - 10
+            wy = panel[1] + h - COMIC_BORDER - COMIC_PAD - th / 2 - 6
+            f0 = k.f(tx + 0.35)
+            sL = k.text("display", word, wy, x=wx, size=size, lines=lines, color=k.pal.get("subject", k.pal["accent"]), t=tx + 0.35,
+                        reveal="none", shadow={"shadow": {"blur": 0, "offset": [5, 5], "opacity": 1.0, "color": ink}}, case="upper",
+                        base="sfx", extra={"rotation": -7})
+            sL.setdefault("animate", {})["scale"] = [{"f": f0, "v": 1.6}, {"f": f0 + k.f(0.22), "v": 1, "ease": "outBack"}]
+            sL["arrivedAt"] = f0 + k.f(0.22)
+            extras.append(sL)
+            page["sfx"].append({"panel": i, "word": word, "center": [round(wx, 1), round(wy, 1)], "size": size})
+        cards.append({"layer": L, "enter": "scale", "t": t, "land": land, "geom": card_geom(k, cx, cy, w, h, 0.0, -1), "extras": extras})
+    page["reading_order"] = list(range(n))
+    page["beat_s"] = round(beat, 3)
+    k.meta["comic"] = page
+    return end, "panel"
 
 
 def c_photo_stack(k, ct):
@@ -2390,7 +2561,7 @@ def compose(k, ct, layout, items):
                    dur=1.1, exit_t=end - 0.5, shadow={}, case="none", base="note",
                    box={"color": paper, "padding": [28, 20], "radius": 2, "revealFrom": "left"}, extra={"rotation": -2.5})
         border = fr["kind"] + "+tape"
-    else:                                                # polaroid-row: polaroids in a row, each with its own typed caption card
+    elif layout == "polaroid-row":                      # polaroids in a row, each with its own typed caption card
         b_frac, bb_frac = 0.06, 0.24
         paper = mix(k.pal["ground"], "#ffffff", 0.75) if k.light_ground else "#ecebe6"
         caps = [it.get("caption") for it in items]
@@ -2425,6 +2596,8 @@ def compose(k, ct, layout, items):
                        box={"color": mix(paper, "#000000", 0.04), "padding": [20, 12], "radius": 2, "revealFrom": "left"},
                        extra={"rotation": round(-rot * 0.4, 2)})
         border = "polaroid"
+    elif layout == "comic":
+        end, border = comic(k, ct, items, assets, gap, land, hold, e, cards)
     photo_exits(k, cards, end, layers_meta.get("exit_map"))
     if layout in ("scrapbook", "polaroid-row"):
         k.creep(0.0, end, 0.02)
@@ -4206,7 +4379,8 @@ COMPONENTS = {
         "ground?": "flat | paper", "photo_exit?": "a photo exit or relation (motion_lifecycle.py vocabulary)"}},
     "photo_stack": {"fn": c_photo_stack, "opaque": True, "job": "build a set of photographs one by one", "schema": {
         "images": "[paths or {image, focus?: [fx, fy] | [x, y, w, h] kept whole, caption?} or {video, in?, focus?, caption?, audio?} (footage in the slot)] (up to 12)",
-        "layout?": "pile (alias scatter) | stack | grid | row | strip (contact strip) | fan (the family's default) | editorial (2-3: hero and supporting crops, no borders) | split (2: then and now) | scrapbook (2-5: taped prints and a note) | polaroid-row (2-5: polaroids with caption cards)",
+        "layout?": "pile (alias scatter) | stack | grid | row | strip (contact strip) | fan (the family's default) | editorial (2-3: hero and supporting crops, no borders) | split (2: then and now) | scrapbook (2-5: taped prints and a note) | polaroid-row (2-5: polaroids with caption cards) | comic (2-6: a comic page; images may carry caption, balloon {text, at: [x, y] the speaker in panel fractions} and sfx)",
+        "gutter?": "comic: 12-48 units between panels (26)",
         "from?": "pile only: auto | drop | slide | fade-up | tape | develop", "order?": "[indices]", "focus?": "index to lift at the end (pile, grid...)",
         "caption?": "editorial: one line in the negative space", "labels?": "split: [then, now] (else the images' captions)", "note?": "scrapbook: a handwritten note",
         "ground?": "flat | paper (editorial defaults to flat)", "photo_exit?": "a photo exit or relation (motion_lifecycle.py vocabulary)",
@@ -4249,6 +4423,43 @@ def resolve_component(name):
     return name
 
 
+BACKDROP_REFUSED = ("route_map", "globe_zoom", "region_highlight", "map_window", "document", "type_behind", "cutout_depth")
+
+
+def add_backdrop(k, b):
+    """content "backdrop": a seeded procedural ground (backdrops.py) under an opaque graphic, rendered once as a frame
+    sequence beside the spec (backdrop/, with backdrop.json to regenerate it). Its strength is capped so the style's
+    ink keeps 4.5:1 and its muted ink 3:1 on every colour it produces."""
+    if isinstance(b, str):
+        b = {"kind": b}
+    if not isinstance(b, dict) or not isinstance(b.get("kind"), str):
+        raise KitError("backdrop must be a kind name or {kind, seed?, amount?, speed?}")
+    extra = set(b) - {"kind", "seed", "amount", "speed"}
+    if extra:
+        raise KitError(f"backdrop: unknown key(s) {', '.join(sorted(extra))}")
+    if k.component in BACKDROP_REFUSED:
+        raise KitError(f"{k.component} draws its own ground; a backdrop would hide it")
+    if not k.opaque:
+        raise KitError('a backdrop needs an opaque graphic: set "bg": "ground"')
+    seed = b.get("seed", int(k.st.get("seed", 0)) + k.index)
+    if not isinstance(seed, int):
+        raise KitError("backdrop seed must be an integer")
+    try:
+        rec = backdrops.render(b["kind"], seed, (k.W, k.H), k.frames / k.fps, k.fps, k.out / "backdrop", k.pal,
+                               b.get("amount", backdrops.DEFAULT_AMOUNT), b.get("speed", 1.0),
+                               inks=[(k.ink, backdrops.INK_RATIO), (k.sub_ink, backdrops.MUTED_RATIO)])
+    except (backdrops.BackdropError, backdrops.style_looks.LookError, TypeError, ValueError) as e:
+        raise KitError(f"backdrop: {e}") from None
+    rec["frames_dir"] = "backdrop"
+    (k.out / "backdrop" / "backdrop.json").write_text(json.dumps(rec, indent=1))
+    k.backdrop_layer = {"id": "backdrop", "type": "photo", "image": "backdrop/00001.jpg", "frames": "backdrop/%05d.jpg",
+                        "frameStart": 0, "frameCount": rec["frames"], "rect": [0, 0, 1, 1], "fit": "cover", "border": 0, "z": 0,
+                        "sfx": {"cue": "none"}}
+    k.meta["backdrop"] = rec
+    if rec.get("capped"):
+        k.warnings.append(f"backdrop: {rec['capped']}")
+
+
 def build(component, style, content, size, fps, out, defer_footage=False):
     name = resolve_component(component)
     comp = COMPONENTS[name]
@@ -4286,8 +4497,13 @@ def build(component, style, content, size, fps, out, defer_footage=False):
         k.flat_ground = content["ground"] == "flat"
     elif content.get("ground") is not None:
         raise KitError("ground must be flat or paper")
+    if content.get("backdrop") is not None and (name in BACKDROP_REFUSED or not k.opaque):
+        raise KitError(f"{name} draws its own ground; a backdrop would hide it" if name in BACKDROP_REFUSED
+                       else 'a backdrop needs an opaque graphic: set "bg": "ground"')
     end = comp["fn"](k, content)
     k.end(end)
+    if content.get("backdrop") is not None:
+        add_backdrop(k, content["backdrop"])
     if not defer_footage:                                # render_component decodes after it has gated and claimed the space
         decode_footage(k)
     return k

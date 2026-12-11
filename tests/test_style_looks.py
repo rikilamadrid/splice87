@@ -77,6 +77,57 @@ def hexrgb(h):
     return tuple(int(h.lstrip("#")[i:i + 2], 16) for i in (0, 2, 4))
 
 
+@needs_ff
+class Bounded(unittest.TestCase):
+    """No look may leave ffmpeg running: every call has a frame bound and a wall-clock timeout. Each check runs in a
+    child process under its own timeout, so a regression fails here instead of hanging the suite."""
+
+    def child(self, code, limit=90, env=None):
+        e = dict(os.environ, **(env or {}))
+        try:
+            return subprocess.run([sys.executable, "-c", f"import sys; sys.path.insert(0, {str(ROOT / 'scripts')!r})\n" + code],
+                                  capture_output=True, text=True, timeout=limit, env=e)
+        except subprocess.TimeoutExpired:
+            self.fail(f"still running after {limit} s: an unbounded ffmpeg call")
+
+    def test_an_endless_input_is_stopped_with_a_clear_error(self):
+        # a generated colour source never ends; before the timeout existed this call ran forever
+        r = self.child("import style_looks as sl\n"
+                       "try:\n    sl._ff('-f', 'lavfi', '-i', 'color=s=16x16', '-f', 'null', '-')\n    print('FINISHED')\n"
+                       "except sl.LookError as e:\n    print('STOPPED', e)\n", limit=40, env={"SPLICE87_FFMPEG_TIMEOUT_S": "2"})
+        self.assertIn("STOPPED", r.stdout, r.stderr[-500:])
+        self.assertIn("did not finish within 2 s", r.stdout)
+
+    def test_every_call_has_a_frame_bound_and_a_timeout(self):
+        clip = gen("bounded.mp4", "testsrc2=s=320x180:r=30", still=False, seconds=0.5)
+        photo = gen("bounded.png", "testsrc2=s=320x180")
+        calls = []
+        real = sl.subprocess.run
+
+        def rec(args, *a, **kw):
+            calls.append((list(args), kw.get("timeout")))
+            return real(args, *a, **kw)
+        sl.subprocess.run = rec
+        try:
+            for look in sl.LOOKS:
+                for src, ext in ((clip, "mp4"), (photo, "png")):
+                    # seconds past the clip's end: the case that once left a pop-up render running for hours
+                    sl.apply(look, src, TMP["d"] / f"bounded-{look}.{ext}", None, PAL, seconds=5 if ext == "mp4" else None)
+                    if ext == "mp4":
+                        self.assertEqual(sl.probe(TMP["d"] / f"bounded-{look}.{ext}")[3] <= 0.6, True, look)
+        finally:
+            sl.subprocess.run = real
+        self.assertTrue(calls)
+        for args, timeout in calls:
+            self.assertIsNotNone(timeout, args[:6])
+            if Path(args[0]).name == "ffmpeg":
+                self.assertIn("-frames:v", args, " ".join(map(str, args))[:400])
+            graph = " ".join(map(str, args))
+            for part in graph.split(";"):
+                if "overlay=" in part:
+                    self.assertIn("shortest=1", part, part[:300])
+
+
 class Parameters(unittest.TestCase):
     def test_every_look_is_listed_and_unknowns_refused(self):
         self.assertEqual(set(sl.LOOKS), {"riso", "pixel", "crt", "glyph", "ascii-crt", "light-table", "popup"})

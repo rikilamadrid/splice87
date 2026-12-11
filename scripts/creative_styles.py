@@ -244,9 +244,11 @@ def frames(styles, sid, out_dir, borrow=None, vertical=False, photos=None, seed=
             src = Path(path)
             if where == "photos":                        # a table or a page needs the photograph itself, at frame size
                 src = out_dir / f"{comp}.photo.png"
-                subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(pics[0]), "-vf",
-                                f"scale={size[0]}:{size[1]}:force_original_aspect_ratio=increase,crop={size[0]}:{size[1]}",
-                                "-frames:v", "1", str(src)], check=True)
+                r = style_looks.run_ff(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", str(pics[0]), "-vf",
+                                        f"scale={size[0]}:{size[1]}:force_original_aspect_ratio=increase,crop={size[0]}:{size[1]}",
+                                        "-frames:v", "1", str(src)])
+                if r.returncode:
+                    raise style_looks.LookError(f"cannot fit {Path(pics[0]).name} to the frame: {r.stderr.decode(errors='replace')[-300:]}")
             dest = out_dir / f"{comp}.{look_id}.png"
             rec = style_looks.apply(look_id, src, dest, params, pal)
             looks.append({"component": comp, "still": str(dest), "look": look_id, "params": rec["params"]})

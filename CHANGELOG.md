@@ -15,7 +15,10 @@ All notable changes to SPLICE87 (formerly Film Editor), by Lamadrid Labs. The fo
 - Maps: a delayed-bearing orbit (`orbit` on `globe_zoom` and `region_highlight`: 8-35 degrees, starting a quarter to two fifths into the arrival push), with billboard labels that stay upright and rasters drawn past the frame under a roll; `route_map` refuses it. The `border_double` treatment option draws the archival double stroke, a thin feathered companion inside the subject's border.
 - Sound: a `whoosh` synth category (any length, loudest at 54 %); `sound_plan.py gesture` plans a whoosh sized by the gesture with `prepare`, `cross` and `release` markers on the visual speed peak and a separate impact where the motion stops, shortened so tails clear the next sound; `sound_plan.py check` refuses an envelope whose tail overruns, whose peak misses its cross or that peaks on an impact.
 - `av_timeline.py lead` keys picture 2-3 frames ahead of its sounds; `lead-check` reports visual hits that land late or early.
-- Six Creative Lab recipes for these techniques; `tests/test_style_looks.py` and `tests/test_creative_wave2b.py` (synthetic and generated media; renders on macOS).
+- A comic page layout: `photo_stack` layout `comic` sets 2-6 pictures as panels in tiers inside title-safe, a gutter apart, read in order one per beat, with narration captions, speech balloons whose tails point at the speaker (never over them) and sound words; lettering that does not fit is refused.
+- Procedural backdrops: `scripts/backdrops.py` and content `backdrop` put a seeded moving ground (gradient, blobs, halftone, sunburst, grid, stripes) from the palette under an opaque graphic, frame-identical for one seed, its strength capped so the type keeps 4.5:1 contrast; `backdrop.json` regenerates it.
+- `style_looks.py`: every ffmpeg call has an explicit frame count and a timeout, and every overlay ends with its shortest input, so no look can leave ffmpeg running.
+- Eight Creative Lab recipes for these techniques; `tests/test_comic_backdrops.py`, `tests/test_style_looks.py` and `tests/test_creative_wave2b.py` (synthetic and generated media; renders on macOS).
 
 ## 1.30.0 — 2026-12-10
 

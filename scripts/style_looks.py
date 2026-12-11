@@ -37,6 +37,7 @@ import argparse
 import json
 import math
 import struct
+import os
 import subprocess
 import sys
 import tempfile
@@ -108,17 +109,37 @@ def _mix(a, b, t):
     return "#" + "".join(f"{round(x + (y - x) * t):02x}" for x, y in zip(_rgb(a), _rgb(b)))
 
 
-def _ff(*args):
-    r = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", *map(str, args)], capture_output=True)
+# Every ffmpeg call is bounded twice: its output has an explicit frame count (or one frame for a still), and the
+# process has a wall-clock timeout after which it is killed and the look fails with a clear error. A still image or a
+# generated colour source is an endless input to ffmpeg; without both bounds an overlay on one can run forever.
+FF_TIMEOUT_S = float(os.environ.get("SPLICE87_FFMPEG_TIMEOUT_S", "0") or 0)
+
+
+def ff_timeout(frames=1):
+    """Seconds an ffmpeg call may take: 60 s plus 2 s a frame (SPLICE87_FFMPEG_TIMEOUT_S overrides)."""
+    return FF_TIMEOUT_S if FF_TIMEOUT_S > 0 else 60.0 + 2.0 * max(1, int(frames))
+
+
+def run_ff(args, frames=1, **kw):
+    """subprocess.run for ffmpeg/ffprobe with the timeout; a timeout kills the process and raises LookError."""
+    t = ff_timeout(frames)
+    try:
+        return subprocess.run([str(a) for a in args], capture_output=True, timeout=t, **kw)
+    except subprocess.TimeoutExpired:
+        raise LookError(f"{Path(str(args[0])).name} did not finish within {t:.0f} s and was stopped "
+                        f"(an unbounded input?): {' '.join(str(a) for a in args)[:300]}") from None
+
+
+def _ff(*args, frames=1):
+    r = run_ff(["ffmpeg", "-nostdin", "-v", "error", "-y", *map(str, args)], frames)
     if r.returncode:
         raise LookError("ffmpeg failed: " + r.stderr.decode(errors="replace").strip()[-900:])
     return r
 
 
 def probe(path):
-    r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
-                        "stream=width,height,r_frame_rate:format=duration", "-of", "json", str(path)],
-                       capture_output=True, text=True)
+    r = run_ff(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                "stream=width,height,r_frame_rate:format=duration", "-of", "json", str(path)], 1, text=True)
     if r.returncode:
         raise LookError(f"cannot read {path}: {r.stderr.strip()[-300:]}")
     j = json.loads(r.stdout)
@@ -142,14 +163,18 @@ def write_png(path, w, h, rgb_rows):
                            + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b""))
 
 
-def _encode_args(out, fps=None):
+def _encode_args(out, n_frames=None):
+    """Output arguments; a clip always carries its frame count, so no endless input can make it run on."""
     ext = Path(out).suffix.lower()
     if ext in IMAGE_EXT:
         return ["-frames:v", "1", str(out)]
+    if not n_frames:
+        raise LookError("a clip output needs its frame count")
+    lim = ["-frames:v", str(int(n_frames))]
     if ext == ".mov":
-        return ["-c:v", "prores_ks", "-profile:v", "3", "-pix_fmt", "yuv422p10le", "-an", str(out)]
+        return lim + ["-c:v", "prores_ks", "-profile:v", "3", "-pix_fmt", "yuv422p10le", "-an", str(out)]
     if ext == ".mp4":
-        return ["-c:v", "libx264", "-crf", "16", "-pix_fmt", "yuv420p", "-an", str(out)]
+        return lim + ["-c:v", "libx264", "-crf", "16", "-pix_fmt", "yuv420p", "-an", str(out)]
     raise LookError(f"output must be .png, .jpg, .mp4 or .mov (not {ext or 'no extension'})")
 
 
@@ -259,14 +284,14 @@ def light_table_graph(p, W, H, dur, still, fps):
          f"color=c=0x{''.join(f'{v:02x}' for v in tb)}:s={W}x{H}:r={fps:g},format=gbrp,"
          f"geq=" + ":".join(f"{c}='{tb[i]}*(1.04-0.16*(pow((X-{W / 2})/{W / 2},2)+pow((Y-{H / 2})/{H / 2},2)))'"
                             for i, c in enumerate("rgb")) + "[tb];"
-         f"[tb][ph]overlay={ox}:{oy}:shortest=1,format=rgb24,split[base][b2];"
+         f"[tb][ph]overlay={ox}:{oy}:shortest=1:eof_action=endall,format=rgb24,split[base][b2];"
          f"[b2]crop={cw}:{cw}:x='max(0,min(iw-{cw},{cx}-{cw / 2}))':y='max(0,min(ih-{cw},{cy}-{cw / 2}))',"
          f"scale={2 * R}:{2 * R},format=rgba,"
          f"geq=r='if(gt(hypot(X-{R},Y-{R}),{R - rim}),38,r(X,Y)*(1-0.22*pow(hypot(X-{R},Y-{R})/{R},4)))':"
          f"g='if(gt(hypot(X-{R},Y-{R}),{R - rim}),34,g(X,Y)*(1-0.22*pow(hypot(X-{R},Y-{R})/{R},4)))':"
          f"b='if(gt(hypot(X-{R},Y-{R}),{R - rim}),30,b(X,Y)*(1-0.22*pow(hypot(X-{R},Y-{R})/{R},4)))':"
          f"a='if(lte(hypot(X-{R},Y-{R}),{R}),255,0)'[lp];"
-         f"[base][lp]overlay=x='{cx}-{R}':y='{cy}-{R}':eval=frame")
+         f"[base][lp]overlay=x='{cx}-{R}':y='{cy}-{R}':eval=frame:shortest=1:eof_action=endall")
     return g, {"loupe_r_px": R, "mag": m, "photo_rect": [ox, oy, pw, ph]}
 
 
@@ -294,7 +319,7 @@ def popup_apply(src, out, p, W, H, dur, still, fps, seconds):
             frames, srcs = [float(p["at"])], [Path(src)]
         else:
             n = max(1, int(round((min(dur, seconds) if seconds else dur) * fps)))
-            _ff("-i", src, "-frames:v", n, td / "s%05d.png")
+            _ff("-i", src, "-frames:v", n, td / "s%05d.png", frames=n)
             srcs = sorted(td.glob("s*.png"))
             frames = [min(1.0, (i / fps) / float(p["rise_s"])) for i in range(len(srcs))]
         geo = []
@@ -315,10 +340,11 @@ def popup_apply(src, out, p, W, H, dur, still, fps, seconds):
                  f"[b]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},gblur=sigma={blur:.2f},"
                  f"format=rgb24[far];[far][pagebase]blend=all_mode=normal:all_opacity=0.35:shortest=1,"
                  f"drawbox=x=0:y={fold}:w={W}:h={max(1, H // 360)}:color=black@0.3:t=fill[page];"
-                 f"[page][s]overlay={sh * 0.2:.0f}:{sh * 0.1:.0f}[ps];[ps][c1]overlay=0:0")
+                 f"[page][s]overlay={sh * 0.2:.0f}:{sh * 0.1:.0f}:shortest=1:eof_action=endall[ps];"
+                 f"[ps][c1]overlay=0:0:shortest=1:eof_action=endall")
             _ff("-i", s_in, "-filter_complex", g, "-frames:v", "1", out if still else td / f"f{i:05d}.png")
         if not still:
-            _ff("-framerate", f"{fps:g}", "-i", td / "f%05d.png", *_encode_args(out))
+            _ff("-framerate", f"{fps:g}", "-i", td / "f%05d.png", *_encode_args(out, len(srcs)), frames=len(srcs))
     return {"fold_y_px": fold, "card_px": [cw, ch], "frames": geo if len(geo) <= 3 else [geo[0], geo[len(geo) // 2], geo[-1]]}
 
 
@@ -350,7 +376,7 @@ def glyph_frames(src, W, H, p, fps, n_frames=None, still=True):
     if n_frames:
         args += ["-frames:v", str(n_frames)]
     args += ["-vf", f"scale={cols}:{rows}:flags=area,format=gray", "-f", "rawvideo", "-"]
-    r = subprocess.run(args, capture_output=True)
+    r = run_ff(args, n_frames or 1)
     if r.returncode:
         raise LookError("ffmpeg failed: " + r.stderr.decode(errors="replace")[-600:])
     data = r.stdout
@@ -379,8 +405,8 @@ def _encode_raw(frames, W, H, fps, out, extra_vf=None):
             "-r", f"{fps:g}", "-i", "-"]
     if extra_vf:
         args += ["-vf", extra_vf]
-    args += _encode_args(out)
-    r = subprocess.run(args, input=b"".join(frames), capture_output=True)
+    args += _encode_args(out, len(frames))
+    r = run_ff(args, len(frames), input=b"".join(frames))
     if r.returncode:
         raise LookError("ffmpeg failed: " + r.stderr.decode(errors="replace")[-600:])
 
@@ -404,15 +430,17 @@ def apply(look, src, out, params=None, palette=None, seconds=None):
     pal.setdefault("ink", "#1F3F7A")
     pal.setdefault("subject", "#FF48B0")
     lim = [] if still or not seconds else ["-t", f"{float(seconds):.3f}"]
+    nf = 1 if still else max(1, int(round(dur * fps)))         # every clip output is bounded to this many frames
+    enc = _encode_args(out, nf)
     rec = {"look": look, "params": p, "input": src.name, "output": out.name, "size": [W, H], "still": still}
     W2, H2 = W // 2 * 2, H // 2 * 2
     even = f"scale={W2}:{H2}," if (W2, H2) != (W, H) and not still else ""
     if look == "riso":
-        _ff(*lim, "-i", src, "-vf", even + riso_graph(p, pal, W, H, still), *_encode_args(out))
+        _ff(*lim, "-i", src, "-vf", even + riso_graph(p, pal, W, H, still), *enc, frames=nf)
         rec["inks"] = {"paper": pal["ground"], "plate_a": pal["ink"], "plate_b": pal["subject"]}
     elif look == "crt":
         _ff(*lim, "-i", src, "-filter_complex", "[0:v]" + crt_graph(p, W, H, still) + (f",{even[:-1]}" if even else ""),
-            *_encode_args(out))
+            *enc, frames=nf)
         rec["scanline_period_px"] = max(2, round(H / 240))
     elif look == "pixel":
         with tempfile.TemporaryDirectory(prefix="pixel-") as td:
@@ -424,7 +452,7 @@ def apply(look, src, out, params=None, palette=None, seconds=None):
                  f"{':bayer_scale=' + str(int(p['bayer'])) if int(p['bayer']) else ''}:diff_mode=none,"
                  f"format=rgb24,scale={W}:{H}:flags=neighbor" + ("" if still else f",fps={fps:g}") +
                  (",format=yuv444p" if Path(out).suffix.lower() == ".mov" else ""))
-            _ff(*lim, "-i", src, "-i", pp, "-filter_complex", g, *_encode_args(out))
+            _ff(*lim, "-i", src, "-i", pp, "-filter_complex", g, *enc, frames=nf)
         rec["palette"] = cols
         rec["cell_px"] = c
         rec["grid"] = [w2, h2]
@@ -441,7 +469,7 @@ def apply(look, src, out, params=None, palette=None, seconds=None):
             _encode_raw(frames, W, H, fps, out, (vf + "," + even[:-1]) if vf and even else (vf or (even[:-1] or None)))
     elif look == "light-table":
         g, info = light_table_graph(p, W, H, dur, still, fps)
-        _ff(*lim, "-i", src, "-filter_complex", g + (f",{even[:-1]}" if even else ""), *_encode_args(out))
+        _ff(*lim, "-i", src, "-filter_complex", g + (f",{even[:-1]}" if even else ""), *enc, frames=nf)
         rec.update(info)
     elif look == "popup":
         rec.update(popup_apply(src, out, p, W, H, dur, still, fps, seconds))
