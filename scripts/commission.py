@@ -3,13 +3,15 @@
 
 A commission is a versioned manifest on the registered production root: an immutable brief revision and digest,
 root-relative dependencies with digests, criteria, deliverable types, a resource budget and the authorized operations.
-A local authority record says who may review, whether a stalled job may be taken over, where delivery may go and
+A local authority record says who may review, whether a stalled job may be taken over (`retry.allow_takeover` and
+`retry.stall_seconds`: no heartbeat or claim for that long), where delivery may go and
 whether status may be published. Everything lives under <root>/.film-editor/commissions/<id>/ and every write is
 atomic under one lock per commission. This module records and verifies; it renders nothing and approves nothing.
 
   commission.py init-root  --root R                         write the root identity (.splice87-root.json) once
   commission.py create     --root R --manifest M.json --authority A.json
   commission.py claim      --root R --id C --worker W [--takeover]
+  commission.py heartbeat  --root R --id C --revision N --worker W   the claimant is alive (resets the stall clock)
   commission.py commit     --root R --id C --revision N --worker W --type T --artifact FILE [--input PATH ...]
   commission.py publish    --root R --id C [--revision N]   publish each revision's current state once (replay-safe)
   commission.py review     --root R --id C --revision N --reviewer X --decision approve|revise --basis "..."
@@ -245,6 +247,16 @@ def create(root, manifest, authority):
         return rec
 
 
+def stalled_for(job, at=None):
+    """Seconds since the claimant last showed life (its heartbeat, else its claim), or None when unknown."""
+    seen = job.get("heartbeat_at") or job.get("claimed_at")
+    try:
+        last = dt.datetime.fromisoformat(seen)
+    except (TypeError, ValueError):
+        return None
+    return ((at or dt.datetime.now(dt.timezone.utc)) - last).total_seconds()
+
+
 def _job(jobs, revision):
     job = jobs["revisions"].get(str(revision))
     if not job:
@@ -268,10 +280,31 @@ def claim(root, cid, worker, takeover=False):
         if job.get("claimed_by"):
             if job["state"] != "claimed":
                 raise Refused(f"revision {latest} is {job['state']}; open a new revision to change it")
-            if not (takeover and (authority.get("retry") or {}).get("allow_takeover")):
+            retry = authority.get("retry") or {}
+            if not (takeover and retry.get("allow_takeover")):
                 raise Refused(f"revision {latest} is claimed by {job['claimed_by']}; the authority must allow a takeover")
+            limit, idle = retry.get("stall_seconds"), stalled_for(job)
+            if type(limit) is not int or limit <= 0:
+                raise Refused("the authority allows a takeover but sets no positive retry.stall_seconds")
+            if idle is None or idle < limit:
+                raise Refused(f"revision {latest} is not stalled: {job['claimed_by']} showed life "
+                              f"{'at an unknown time' if idle is None else f'{idle:.0f} s ago'} (stall after {limit} s)")
             job.setdefault("previous_claims", []).append({"worker": job["claimed_by"], "at": job["claimed_at"]})
         job.update(state="claimed", claimed_by=worker, claimed_at=now())
+        c.save("jobs", jobs)
+        return job
+
+
+def heartbeat(root, cid, revision, worker):
+    c = Commission(root, cid)
+    with c.locked():
+        rec, _, _ = c.record()
+        c.confirm_root(rec)
+        jobs = c.jobs()
+        job = _job(jobs, revision)
+        if job.get("claimed_by") != worker or job["state"] != "claimed":
+            raise Refused(f"revision {revision} is not an open claim of {worker}")
+        job["heartbeat_at"] = now()
         c.save("jobs", jobs)
         return job
 
@@ -461,9 +494,13 @@ def deliver(root, cid, revision, to):
             fd, tmp = tempfile.mkstemp(dir=dest, prefix=".deliver.")
             os.close(fd)
             shutil.copyfile(src, tmp)
+            if sha256_file(tmp) != art["sha256"]:                     # never leave a bad copy at the destination
+                os.unlink(tmp)
+                raise Refused(f"{out.name} does not match the approved {kind} after copying; nothing was left there")
             os.replace(tmp, out)
             if sha256_file(out) != art["sha256"]:
-                raise Refused(f"{out.name} does not match the approved {kind} after copying")
+                out.unlink()
+                raise Refused(f"{out.name} does not match the approved {kind} after copying; the copy was removed")
             files.append({"type": kind, "path": out.relative_to(c.root).as_posix(), "sha256": art["sha256"]})
         entry = {"revision": revision, "to": to, "at": now(), "reviewer": approval["reviewer"], "files": files}
         deliveries["deliveries"].append(entry)
@@ -543,16 +580,16 @@ def references(root):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("init-root", "create", "claim", "commit", "publish", "review", "revise", "deliver", "status", "references"):
+    for name in ("init-root", "create", "claim", "heartbeat", "commit", "publish", "review", "revise", "deliver", "status", "references"):
         p = sub.add_parser(name)
         p.add_argument("--root", required=True)
         if name not in ("init-root", "create", "references"):
             p.add_argument("--id", required=True)
-        if name in ("commit", "review", "revise", "deliver"):
+        if name in ("heartbeat", "commit", "review", "revise", "deliver"):
             p.add_argument("--revision", type=int, required=True)
         if name == "publish":
             p.add_argument("--revision", type=int)
-        if name in ("claim", "commit", "revise"):
+        if name in ("claim", "heartbeat", "commit", "revise"):
             p.add_argument("--worker", required=True)
         if name == "claim":
             p.add_argument("--takeover", action="store_true")
@@ -577,6 +614,8 @@ def main(argv=None):
             out = create(a.root, read_json(a.manifest), read_json(a.authority))
         elif a.cmd == "claim":
             out = claim(a.root, a.id, a.worker, a.takeover)
+        elif a.cmd == "heartbeat":
+            out = heartbeat(a.root, a.id, a.revision, a.worker)
         elif a.cmd == "commit":
             out = commit(a.root, a.id, a.revision, a.worker, a.type, a.artifact, a.input)
         elif a.cmd == "publish":

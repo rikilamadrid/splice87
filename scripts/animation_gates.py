@@ -86,9 +86,10 @@ def load_json(path, schema):
 
 
 def digest(value, what):
-    if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value):
+    """A SHA-256 hex digest, normalised to lower case so case never decides a comparison."""
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", value.strip()):
         raise Refused(f"{what}: a SHA-256 hex digest is required")
-    return value
+    return value.strip().lower()
 
 
 # ------------------------------------------------------------------------------------------------ mouth keys and sync
@@ -242,7 +243,7 @@ def revision(before, after, changed):
 # ------------------------------------------------------------------------------------------------ brief-blind viewers
 
 def viewers(doc, revision_sha256, beats, minimum=2, panel=3):
-    digest(revision_sha256, "revision")
+    revision_sha256 = digest(revision_sha256, "revision")
     beats = [b.strip() for b in beats if b.strip()]
     if not beats:
         raise Refused("name the beats viewers must identify")
@@ -255,7 +256,7 @@ def viewers(doc, revision_sha256, beats, minimum=2, panel=3):
         if not isinstance(who, str) or not who.strip():
             raise Refused(f"response {r!r}: a viewer id is required")
         why = ("listed twice" if who in seen else "saw the brief" if r.get("saw_brief") is not False
-               else "answered another revision" if r.get("revision_sha256") != revision_sha256
+               else "answered another revision" if str(r.get("revision_sha256") or "").strip().lower() != revision_sha256
                else "no recorded_by" if not (isinstance(r.get("recorded_by"), str) and r["recorded_by"].strip())
                else "no answer for every beat" if not (isinstance(r.get("identified"), dict)
                                                          and all(isinstance(r["identified"].get(b), bool) for b in beats))

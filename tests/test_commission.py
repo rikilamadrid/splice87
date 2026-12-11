@@ -5,6 +5,7 @@ across a worker killed between the artifact commit and the status publication. S
 
     python3 tests/test_commission.py
 """
+import datetime
 import json
 import os
 import shutil
@@ -15,6 +16,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
@@ -191,6 +193,49 @@ class Refusals(Base):
     def test_takeover_needs_the_authority(self):
         with self.assertRaisesRegex(C.Refused, "authority must allow a takeover"):
             C.claim(self.root, "seed-sorters", "Worker C", takeover=True)
+
+    def test_takeover_needs_a_provably_stalled_claim(self):
+        self.make("stall", "A fictional stalled shot.", takeover=True)
+        c = C.Commission(self.root, "stall")
+        authority = c.doc("authority")
+        C.claim(self.root, "stall", "Worker A")
+        with self.assertRaisesRegex(C.Refused, "no positive retry.stall_seconds"):
+            C.claim(self.root, "stall", "Worker C", takeover=True)
+        c.save("authority", dict(authority, retry={"allow_takeover": True, "stall_seconds": 600}))
+        with self.assertRaisesRegex(C.Refused, "is not stalled"):
+            C.claim(self.root, "stall", "Worker C", takeover=True)
+        old = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=900)).isoformat(timespec="seconds")
+        jobs = c.jobs()
+        jobs["revisions"]["1"]["claimed_at"] = old
+        c.save("jobs", jobs)
+        C.heartbeat(self.root, "stall", 1, "Worker A")                 # alive again: no takeover
+        with self.assertRaisesRegex(C.Refused, "is not stalled"):
+            C.claim(self.root, "stall", "Worker C", takeover=True)
+        jobs = c.jobs()
+        jobs["revisions"]["1"]["heartbeat_at"] = old
+        c.save("jobs", jobs)
+        job = C.claim(self.root, "stall", "Worker C", takeover=True)
+        self.assertEqual((job["claimed_by"], job["job_id"], job["previous_claims"][0]["worker"]),
+                         ("Worker C", "stall-r1", "Worker A"))
+        with self.assertRaisesRegex(C.Refused, "not an open claim"):
+            C.heartbeat(self.root, "stall", 1, "Worker A")
+
+    def test_a_corrupted_delivery_copy_is_not_left_at_the_destination(self):
+        self.approved()
+        real = C.shutil.copyfile
+
+        def corrupt(src, dst):
+            real(src, dst)
+            with open(dst, "ab") as f:
+                f.write(b"flipped in transit")
+
+        with patch.object(C.shutil, "copyfile", corrupt), self.assertRaisesRegex(C.Refused, "does not match the approved"):
+            C.deliver(self.root, "seed-sorters", 1, "deliveries")
+        dest = self.root / "deliveries"
+        self.assertEqual(sorted(p.name for p in dest.iterdir()) if dest.exists() else [], [])
+        self.assertIsNone(C.Commission(self.root, "seed-sorters").doc("deliveries"))
+        out = C.deliver(self.root, "seed-sorters", 1, "deliveries")       # a clean retry delivers
+        self.assertEqual(len(out["files"]), 1)
 
     def test_a_changed_manifest_is_a_new_commission(self):
         with self.assertRaisesRegex(C.Refused, "another manifest"):

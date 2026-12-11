@@ -1593,7 +1593,7 @@ def act_build(ctx):
     master = root / "exports" / f"{ctx.name} v{n:02d}{out.suffix}"
     master.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(out, master)
-    editable = next(iter((result.get("stage") or {}).get("artifacts") or []), None)
+    editable = editable_project_of((result.get("stage") or {}).get("artifacts") or [])
     stat = master.stat()
     version = {"n": n, "master": rel(root, master), "sha256": sha_file(master), "production_sha256": sha_file(prod),
                "size": stat.st_size, "mtime_ns": stat.st_mtime_ns,
@@ -1707,6 +1707,31 @@ def act_export_qa(ctx):
     return Act("done", f"export QA passed ({qa.get('verdict')}){advice}", qa=rel(root, q), audio_qa=audio, retention=retention)
 
 
+def editable_project_of(artifacts):
+    """The editable project among a build's stage artifacts: the first file independent_inventory.py reads (a .kdenlive
+    or .mlt, a FableCut editor/project.json or editor/projects/index.json, also found inside an `editor` folder the
+    FableCut adapter lists), else the first artifact as before."""
+    import independent_inventory as II
+    for a in artifacts:
+        path = Path(str(a))
+        for cand in (path, path / "project.json", path / "projects" / "index.json"):
+            if II.kind_of(cand) and cand.is_file():
+                return str(cand)
+    return next(iter(artifacts), None)
+
+
+def version_editable_project(v):
+    """A guided edition's editable project, re-derived from its build receipt when the recorded one is not a project the
+    inventory reads (editions built before FableCut's editor project was recorded named its plan.json)."""
+    import independent_inventory as II
+    editable = v.get("editable_project")
+    if editable and II.kind_of(editable):
+        return editable
+    receipt = jload(v.get("result") or "", None) if v.get("result") else None
+    derived = editable_project_of(((receipt or {}).get("stage") or {}).get("artifacts") or []) if isinstance(receipt, dict) else None
+    return derived if derived and II.kind_of(derived) else editable
+
+
 def kept_version_numbers(ctx):
     """The guided editions retention must keep whole: the latest, one rollback, the director's final and the edition
     the delivery package names."""
@@ -1757,7 +1782,7 @@ def independent_retention_proof(ctx):
     kept = kept_version_numbers(ctx)
     for v in ctx.state.get("versions") or []:
         tag = f"v{v['n']:02d}"
-        editable = v.get("editable_project")
+        editable = version_editable_project(v)
         if not editable:
             blockers.append(f"{tag} has no editable project on record")
         else:
@@ -1851,7 +1876,7 @@ def act_delivery(ctx):
     if (blocked := no_master(ctx, "the delivery package")):
         return blocked
     v, _ = master_ok(ctx)
-    editable = v.get("editable_project")
+    editable = v.get("editable_project") if v.get("backend") == "kdenlive-mlt" else None   # delivery.py: Kdenlive only
     deliverable = (f'"premiere_project": "{v["premiere_project"]}"' if v.get("premiere_project") else
                    f'"editable_project": "{rel(root, editable)}"' if editable else None)
     return Act("agent", "assemble the delivery package for this master: `python3 scripts/delivery.py template --project "

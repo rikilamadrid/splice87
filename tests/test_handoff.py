@@ -1145,6 +1145,7 @@ class IndependentRetentionProof(Base):
 
     def test_an_edition_without_an_editable_project_refuses(self):
         H.update_state(self.root, lambda d: d["versions"][0].pop("editable_project"))
+        write(Path(self.versions[0]["result"]), json.dumps({"status": "render-validated", "stage": {"artifacts": []}}))
         self.assert_refused("v01 has no editable project on record")
 
     def test_missing_referenced_media_refuses(self):
@@ -1179,6 +1180,30 @@ class IndependentRetentionProof(Base):
             proof = H.independent_retention_proof(self.ctx())
         self.assertFalse(proof["ok"])
         self.assertTrue(any("delivery reference" in b for b in proof["blockers"]), proof["blockers"])
+
+    def test_a_fablecut_edition_is_proven_through_its_editor_project(self):
+        """FableCut's adapter lists [plan.json, native/editor]: the editor project is the editable project, and an
+        edition recorded with plan.json (before this was recorded) is re-derived from its build receipt."""
+        footage = self.root / "footage" / "harbour.mp4"
+        for v in self.versions:
+            build = Path(v["result"]).parent
+            for stale in build.glob("*.kdenlive"):
+                stale.unlink()
+            plan = build / "plan.json"
+            write(plan, json.dumps({"compiled": True}))
+            editor = build / "native" / "editor"
+            write(editor / "project.json", json.dumps({"media": [{"id": "m1", "src": str(footage)}]}))
+            write(Path(v["result"]), json.dumps({"status": "render-validated",
+                                                "stage": {"artifacts": [str(plan), str(editor)]}}))
+            self.assertEqual(H.editable_project_of([str(plan), str(editor)]), str(editor / "project.json"))
+            v.update(backend="fablecut", editable_project=str(plan))            # as editions built before this fix
+        H.update_state(self.root, lambda d: d.update(backend="fablecut", versions=self.versions))
+        proof = H.independent_retention_proof(self.ctx())
+        self.assertTrue(proof["ok"], proof["blockers"])
+        self.assertEqual(sorted(proof["candidates"]), ["exports/Summer Film v01.mp4", "exports/Summer Film v02.mp4"])
+        self.assertNotIn("editable_project", H.act_delivery(self.ctx()).message)   # delivery.py takes Kdenlive only
+        (Path(self.versions[0]["result"]).parent / "native" / "editor" / "project.json").write_text("{broken")
+        self.assert_refused("v01 editable project cannot be inventoried")
 
     def test_a_candidate_changed_after_the_proof_is_not_held(self):
         proof = H.independent_retention_proof(self.ctx())

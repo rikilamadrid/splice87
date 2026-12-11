@@ -689,6 +689,33 @@ class Purge(Base):
         self.assertEqual((got["deleted"], got["kept"]), (1, 1))
         self.assertEqual([Path(e["original"]).name for e in self.manifest()], ["Film v01.mp4"])
 
+    def commission_naming(self, rel):
+        """Commission records (commission.py) that rely on `rel`, written after the hold."""
+        import commission
+        c = commission.Commission(self.root, "late-commission")
+        c.dir.mkdir(parents=True)
+        c.save("manifest", {"brief": {"path": "briefs/late.md"}, "dependencies": [{"path": rel, "sha256": "0" * 64}]})
+        c.save("jobs", {"revisions": {"1": {"revision": 1, "inputs": [rel]}}})
+        return c
+
+    def test_purge_keeps_a_held_file_a_commission_references_now(self):
+        plan = self.hold_all()
+        archive = self.archive_copy(plan)
+        self.commission_naming("exports/Film v01.mp4")
+        got = self.purge(plan, archive)
+        self.assertEqual((got["deleted"], got["kept"]), (1, 1))
+        self.assertIn("commission", got["skipped"]["exports/Film v01.mp4"])
+        self.assertEqual([Path(e["original"]).name for e in self.manifest()], ["Film v01.mp4"])
+
+    def test_purge_refuses_while_commission_records_are_unreadable(self):
+        plan = self.hold_all()
+        archive = self.archive_copy(plan)
+        c = self.commission_naming("exports/Film v01.mp4")
+        (c.dir / "jobs.json").write_text("{broken")
+        with self.assertRaisesRegex(R.Refused, "commission records"):
+            self.purge(plan, archive)
+        self.assertEqual(len(self.manifest()), 2)
+
     def test_purge_refuses_an_archive_on_the_same_device(self):
         plan = self.hold_all()
         same = self.tmp / "copy"

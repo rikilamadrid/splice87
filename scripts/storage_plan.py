@@ -908,9 +908,15 @@ def purge(production, plan_id, archive_root=None, yes=False, device_of=_device, 
                               % (m['role'], cleanup.vlabel(m['version']), m['path']))
         if problem := delivery_problem(root):
             raise Refused(problem)
-        project_references, independent_references = set(), set()
+        project_references, independent_references, commission_references = set(), set(), set()
         try:
             for prod in (root, *cleanup.other_productions(root, storage.load_policy(), also_scan)):
+                if os.path.lexists(prod / '.film-editor' / 'commissions'):   # delegated work (commission.py), read now
+                    import commission
+                    try:
+                        commission_references |= cleanup.commission_reference_keys(prod)
+                    except (commission.Refused, KeyError, TypeError) as exc:
+                        raise Refused(f'cannot read the commission records of {prod.name} ({exc}): nothing deleted')
                 projects = list(cleanup.project_files(prod, include_unverified_projects=True))
                 independent = False
                 for project in projects:
@@ -962,6 +968,8 @@ def purge(production, plan_id, archive_root=None, yes=False, device_of=_device, 
                 why = 'a saved Premiere project references it now'
             elif independent_references & path_keys:
                 why = 'a saved independent editor project (MLT, Kdenlive or FableCut) references it now'
+            elif commission_references & path_keys:
+                why = 'a commission (delegated animation work) references it now'
             elif kept.hit(path_keys):
                 why = 'a kept version, creative approval or the delivery package names it now'
             elif any(os.path.islink(real_archive.joinpath(*rel.parts[:i + 1])) for i in range(len(rel.parts))):

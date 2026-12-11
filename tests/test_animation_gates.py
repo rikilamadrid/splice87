@@ -184,6 +184,12 @@ class BriefBlindViewers(unittest.TestCase):
         self.assertEqual([e["why"] for e in rep["excluded"]],
                          ["listed twice", "saw the brief", "answered another revision", "no recorded_by"])
 
+    def test_digest_case_never_decides_eligibility(self):
+        rep = self.tally([self.response("V1", revision_sha256="A" * 64), self.response("V2"), self.response("V3")])
+        self.assertEqual((rep["verdict"], rep["eligible"]), ("met", 3))
+        doc = {"schema": G.RESPONSES_SCHEMA, "responses": [self.response("V1")]}
+        self.assertEqual(G.viewers(doc, "A" * 64, ["notice"], panel=1)["eligible"], 1)
+
     def test_a_beat_two_viewers_missed_is_unmet(self):
         rep = self.tally([self.response("V1", release=False), self.response("V2", release=False), self.response("V3")])
         self.assertEqual(rep["problems"], ["release: identified by 1 of 3"])
