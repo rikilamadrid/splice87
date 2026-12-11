@@ -496,8 +496,8 @@ references/lifecycle.md): retention then removes exactly those names when each i
 verified version of its edition (the interrupted-build hold is waived for them too), with the usual backup, journal and
 readback. Only superseded versions and failed builds (never recorded in `versions.json`) are released; current,
 approved, in-flight, rollback and unverified versions, and nested, active, pinned, delivered and newer sequences stay.
-The first completed apply that acts on the authorization consumes it, even when some names stayed protected, so a
-later rebuild under the same name never inherits it; a paused or failed apply keeps it for the resume.
+The first completed apply that evaluates any of its sequences consumes it, even when some or all names stayed
+protected, so a later rebuild under the same name never inherits it; a paused or failed apply keeps it for the resume.
 
 **Status: fake-connector-tested only.** Nothing here has run against a real Premiere; the labels `verified` and `native-tested` do not apply until the disposable-project acceptance (`native-acceptance-plan.md`, step 15) passes.
 

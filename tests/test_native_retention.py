@@ -380,6 +380,15 @@ class DirectorAuthorization(Fake):
         self.assertIn("insufficient verified versions", kept["Film v03"])
         self.assertEqual(self.auths()[0]["status"], "consumed")   # used once: a rebuilt v05 never inherits it
 
+    def test_an_authorization_none_of_whose_sequences_qualified_is_still_used_up(self):
+        self.seed(["Film v01", "Film v02", "Film v03"], active="s1")
+        self.versions({"*": {"validated": [1]}})
+        self.authorize(["Film v03"])                              # newer than the newest verified: never eligible
+        rc, rep, err = self.cli("apply")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.deleted(), [])
+        self.assertEqual(self.auths()[0]["status"], "consumed")   # a later rebuilt v03 is not what the director saw
+
     def test_an_authorization_never_releases_a_verified_or_unverified_version(self):
         self.seed([f"Film v0{n}" for n in range(1, 9)], active="s8")
         self.versions({"*": {"validated": [6, 7, 8]}})

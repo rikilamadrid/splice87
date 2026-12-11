@@ -752,9 +752,13 @@ def consume_authorizations(root, rep, names_before):
     if rep.get("paused") or rep.get("error"):
         return []
     used = {r.get("authorization") for r in rep["remove"] if r.get("authorization")}
+    present = {fold(n) for n in names_before}
     done = []
     for x in (L.load(root).get("authorizations") or []):
-        if x["id"] in used and x["status"] == "active":
+        # also one that this apply evaluated but could not act on (e.g. every named sequence was still newer than the
+        # newest verified version): a later rebuild under the same name was never seen by the director
+        seen = x["operation"] == "remove-sequences" and any(fold(n) in present for n in x["subjects"])
+        if (x["id"] in used or seen) and x["status"] == "active":
             L.consume_authorization(root, x["id"], "native_retention.py apply", f"run {rep.get('plan_id')}")
             done.append(x["id"])
     return done
@@ -817,8 +821,8 @@ def run(conn, a):
                 raise BuildError("; ".join(plan["blockers"]), 2)
             if a.apply and (plan["remove"] or open_):
                 _apply(conn, a, root, rep, j, plan, seqs, project_file, open_)
-                if any(r.get("authorization") for r in plan["remove"]):
-                    rep["authorizations_consumed"] = consume_authorizations(root, rep, names_before)
+            if a.apply and authorized:
+                rep["authorizations_consumed"] = consume_authorizations(root, rep, names_before)
     except production_storage.Unavailable as e:
         rep["paused"] = dict(reason="storage", detail=str(e))
         rep["error"], rep["exit"] = ("storage became unavailable: " + str(e) + ". Nothing further was sent; a deletion already "

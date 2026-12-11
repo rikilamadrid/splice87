@@ -2,6 +2,7 @@
 """The heavy-job queue: one slot, a memory-pressure gate, measured jobs and resume after an interruption."""
 import importlib.util
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -77,6 +78,22 @@ class HeavyQueue(unittest.TestCase):
     def test_duplicate_job_names_are_refused(self):
         with tempfile.TemporaryDirectory() as d, self.assertRaises(ValueError):
             Q.run({"jobs": [job("a"), job("a")]}, Path(d) / "s.json", home=d, runner=None, gate=None, log=lambda m: None)
+
+
+class RunJob(unittest.TestCase):
+    def test_a_timeout_stops_the_whole_job_not_only_its_wrapper(self):
+        # the real job runs under /usr/bin/time (a grandchild): it must not outlive its slot
+        r = Q.run_job({"cmd": ["/bin/sh", "-c", "/bin/sleep 31.731; true"], "timeout_s": 1})
+        self.assertEqual(r["exit"], 124)
+        self.assertIn("timed out", r["tail"])
+        left = subprocess.run(["/usr/bin/pgrep", "-f", "sleep 31.731"], capture_output=True, text=True).stdout
+        self.assertEqual(left.split(), [])
+
+    def test_a_tail_cut_inside_a_multibyte_character_is_read(self):
+        for extra in range(6):
+            r = Q.run_job({"cmd": [sys.executable, "-c", f"print('\\u2014' * 40000 + 'x' * {extra})"]})
+            self.assertEqual(r["exit"], 0, r["tail"][-300:])
+            self.assertIn("\u2014", r["tail"])
 
 
 if __name__ == "__main__":

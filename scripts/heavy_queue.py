@@ -119,9 +119,26 @@ def slot(slots, home=None, poll=5.0, sleep=time.sleep, pool="heavy"):
 DEFAULT_JOB_TIMEOUT_S = 6 * 3600     # a hung job must not hold a machine-wide slot forever (CONTRIBUTING)
 
 
+def _stop_group(proc, grace=10.0):
+    """Stop the job's whole process group (the real job runs under /usr/bin/time or taskpolicy, as a grandchild)."""
+    import signal
+    for sig, wait in ((signal.SIGTERM, grace), (signal.SIGKILL, 5.0)):
+        try:
+            os.killpg(proc.pid, sig)
+        except ProcessLookupError:
+            break
+        try:
+            proc.wait(timeout=wait)
+            break
+        except subprocess.TimeoutExpired:
+            continue
+    proc.wait()
+
+
 def run_job(job):
-    """Run one job with a timeout (job "timeout_s", default 6 h). Output streams to the job's "log" file (or a
-    temporary file), never into memory; the report keeps its last 2,000 characters."""
+    """Run one job with a timeout (job "timeout_s", default 6 h): on expiry its whole process group is stopped, so
+    the slot is never released while the job still runs. Output streams to the job's "log" file (or a temporary
+    file), never into memory; the report keeps its last 2,000 characters."""
     import tempfile
     cmd = list(job["cmd"])
     timed = Path("/usr/bin/time").exists() and sys.platform == "darwin"
@@ -129,18 +146,23 @@ def run_job(job):
     timeout = float(job.get("timeout_s") or DEFAULT_JOB_TIMEOUT_S)
     log_path = Path(job["log"]) if job.get("log") else None
     t0 = time.time()
-    with (open(log_path, "w+") if log_path else tempfile.TemporaryFile("w+")) as out:
+    with (open(log_path, "wb+") if log_path else tempfile.TemporaryFile("wb+")) as out:
+        proc = subprocess.Popen((["/usr/bin/time", "-l"] if timed else []) + io_prefix(job.get("class")) + cmd,
+                                cwd=job.get("cwd"), env=env, stdout=out, stderr=subprocess.STDOUT,
+                                start_new_session=True)
         try:
-            code = subprocess.run((["/usr/bin/time", "-l"] if timed else []) + io_prefix(job.get("class")) + cmd,
-                                  cwd=job.get("cwd"), env=env, stdout=out, stderr=subprocess.STDOUT,
-                                  text=True, timeout=timeout).returncode
+            code = proc.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
+            _stop_group(proc)
             code = 124
-            out.write(f"\nheavy_queue: timed out after {timeout:.0f} s\n")
+            out.write(f"\nheavy_queue: timed out after {timeout:.0f} s; process group stopped\n".encode())
+        except BaseException:
+            _stop_group(proc, grace=2.0)
+            raise
         out.flush()
         size = out.seek(0, os.SEEK_END)
         out.seek(max(0, size - 64 * 1024))
-        tail = out.read()
+        tail = out.read().decode("utf-8", "replace")
     m = re.search(r"(\d+)\s+maximum resident set size", tail)
     return {"exit": code, "seconds": round(time.time() - t0, 1),
             "peak_rss_mb": round(int(m.group(1)) / 1048576) if m else None,
