@@ -13,6 +13,9 @@ This guide takes you from a fresh machine to a first editing session. Each step 
 | Adobe Premiere Pro (tested 26.3), [prmcp](https://github.com/zahediamrei/prmcp) and Node.js | Native Premiere route | `session.py connector --check` after setup |
 | FableCut and/or Kdenlive/MLT | Independent editing and rendering | `splice.py doctor` |
 | Swift / Xcode command-line tools (optional) | Motion-graphics renderer, frame OCR | `swift --version` |
+| skia-python and NumPy (optional extras) | Raster rendering in `performance2d` and `episode_rituals` (PNG stills, video encodes) | `python3 scripts/optional_extras.py` or `splice.py doctor` |
+
+The core needs no Python packages. The two optional extras are installed only for raster rendering, in the production's virtual environment, never globally: `python3 -m venv .venv && .venv/bin/python -m pip install skia-python numpy`, then run those scripts with `.venv/bin/python`. Without them, those features refuse with this command and everything else, including SVG output, works.
 
 Choose Premiere or the independent route. FableCut supplies editable timelines and proxy drafts, and Kdenlive/MLT renders original-media masters. Kdenlive/MLT can also stage a canonical plan directly. [Independent backend setup](../references/backends.md#independent-adapters-scriptsindependent_buildpy)
 
