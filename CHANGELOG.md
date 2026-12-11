@@ -6,6 +6,20 @@ All notable changes to SPLICE87 (formerly Film Editor), by Lamadrid Labs. The fo
 - **MINOR**: new backward-compatible capabilities and integrations.
 - **MAJOR**: breaking changes, with migration instructions.
 
+## Unreleased
+
+### Fixed
+
+- Kdenlive projects from the independent route no longer crash Kdenlive 26.08.3 (Refs #115). The audio tracks' mixer `volume` and `panner` filters are now written the way Kdenlive writes a neutral track: 0 dB, centred and disabled. An enabled track `panner` made Kdenlive 26.08.3 (MLT 7.43.0) crash with SIGSEGV in `mlt_frame_get_audio` within about 25 s of opening the project, in 3 of 3 runs. The old `level` of 1 was also +1 dB on every audio track, because MLT reads `level` in dB, so headless renders of rebuilt projects are 1 dB quieter on those tracks.
+
+### Added
+
+- `references/backends/kdenlive-mlt.json` records the tested Kdenlive/MLT versions, the minimum supported MLT (7.43.0, from Kdenlive 26.08.3) and MLT 7.43.0 as known bad for GUI playback with an enabled track balance. A dependency's `versions` record makes `backend_plan.py discover --versions` and `splice.py doctor --deep` warn about a known-bad or too-old version. `tests/test_kdenlive_compat.py` covers both.
+
+### Known limits
+
+- On one synthetic fixture, a generated project opened, played, saved, reopened cold and played again in Kdenlive 26.08.3 without a crash. A GUI save still changes the film: Kdenlive hides camera sound on video tracks, rewrites the dissolve and adds a frame. Moving an audio track's balance in Kdenlive 26.08.3 still crashes it.
+
 ## 1.31.0 — 2026-12-11
 
 Release notes: [docs/releases/1.31.0.md](docs/releases/1.31.0.md).
