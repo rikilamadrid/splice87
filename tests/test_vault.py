@@ -400,6 +400,24 @@ class VaultTests(unittest.TestCase):
         self.assertFalse(self.vault.relink(plain, '/old', '/new', out2)['gzip'])
         self.assertIn(b'<FilePath>/new/footage/clip 01.mov</FilePath>', out2.read_bytes())
 
+    def test_relink_publishes_on_a_volume_without_hard_links_or_exclusive_rename(self):
+        # native acceptance 2026-12-11: macOS exFAT refuses both (ENOTSUP); the relinked copy must still be written
+        import errno
+        import storage_plan
+        new_root = self.root / 'restored'
+        (new_root / 'footage').mkdir(parents=True)
+        project = self.make_project('/Volumes/Old Drive/Old Production')
+        output = new_root / 'edit relinked.prproj'
+        nolink = OSError(errno.ENOTSUP, 'Operation not supported')
+        with patch.object(storage_plan.os, 'link', side_effect=nolink), \
+                patch.object(storage_plan, 'rename_exclusive', side_effect=nolink):
+            self.vault.relink(project, '/Volumes/Old Drive/Old Production', str(new_root), output)
+            self.assertIn(f'<FilePath>{new_root}/footage/clip 01.mov</FilePath>',
+                          gzip.decompress(output.read_bytes()).decode())
+            self.assertEqual([p.name for p in new_root.iterdir() if p.name.startswith('.relink-')], [])
+            with self.assertRaisesRegex(V.VaultError, 'already exists'):
+                self.vault.relink(project, '/Volumes/Old Drive/Old Production', str(new_root), output)
+
     def test_relink_preserves_url_options_and_refuses_paths_that_escape_the_restore(self):
         old = '/old'
         restored = self.root / 'Restored #1'

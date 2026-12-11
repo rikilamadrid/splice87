@@ -1048,7 +1048,8 @@ def relink(project, old_root, new_root, output, vault_root=None):
             os.fsync(out.fileno())
         if sha256(project) != before:
             raise VaultError('input project changed during relink; no output was published')
-        os.link(tmp, output)  # exclusive publication: never replaces an existing project
+        import storage_plan    # exclusive publication, never replacing an existing project, also on exFAT
+        storage_plan.publish_output(tmp, output)
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)

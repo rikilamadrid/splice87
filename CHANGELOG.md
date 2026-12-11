@@ -11,6 +11,7 @@ All notable changes to SPLICE87 (formerly Film Editor), by Lamadrid Labs. The fo
 ### Fixed
 
 - Outputs can be published on a macOS exFAT drive (#53, native acceptance step 11). `storage_plan.publish_output` falls back from a hard link to `renamex_np(RENAME_EXCL)`, but on macOS exFAT both fail with ENOTSUP (errno 45). So `native_finish.py` exported and measured every round on the WORKPRINT87 production drive and then could not deliver the last round to `--out`. It now claims the destination with an exclusive create and copies into it. An existing destination is still never replaced, and any other rename error is still raised.
+- `vault.py relink` also publishes its relinked copy through `publish_output` (#53, native acceptance step 13). Its bare hard link failed with errno 45 on the same exFAT drive.
 
 ## 1.31.0 — 2026-12-11
 
