@@ -2139,7 +2139,20 @@ class Builder:
         so the still is extended to its planned end with trim_clip, which keeps the clip ID, and read back exactly.
         Refused when anything else on the lane starts inside the missing frame."""
         want = expected_clip(v, "video", track, self.fps, self.nodes.get(v["src"]))
-        clip = next((c for c in self.actual() if c["clipId"] == cid), None)
+        # A full read becomes the model (sync), so compare it with the model first: anything the builder did not
+        # place itself (a residual clip, a hand edit) is drift and stops here, as the lean placements would have.
+        # Only this still's own one-frame-short end is expected.
+        before = None if self.model is None else dict(self.model)
+        live = self.actual()
+        if before is not None:
+            synced, self.model = self.model, before
+            try:
+                drift = [d for d in self.drift(live) if not d.startswith(f"clip {cid} ")]
+            finally:
+                self.model = synced
+            if drift:
+                raise self.placement_error(want, "timeline drift: " + "; ".join(drift))
+        clip = next((c for c in live if c["clipId"] == cid), None)
         if clip is None:
             raise self.placement_error(want, "the placed still is missing")
         exact = dict(want)

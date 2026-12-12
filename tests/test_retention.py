@@ -150,6 +150,15 @@ class Classification(Base):
         self.assertEqual(names, ["._Other.prproj", "Film.prproj"])
         self.assertIs(C.is_appledouble, storage.is_appledouble, "one filter, not two")
 
+    def test_appledouble_companions_are_not_review_exports(self):
+        # #53: on exFAT a `._` companion beside an export must not count as the cut's review export
+        import splice
+        self.write("exports/._Film v02.mp4", b"\x00\x05\x16\x07\x00\x02\x00\x00Mac OS X        ", old=False)
+        self.write("exports/._Other.mp4", b"not appledouble", old=False)     # named ._ but no magic: still listed
+        listed = splice.exports_of(self.root, 100)
+        self.assertNotIn("._Film v02.mp4", listed)
+        self.assertIn("._Other.mp4", listed)
+
     def test_a_dot_underscore_project_that_is_not_appledouble_still_blocks(self):
         self.write("._fixture.prproj", b"<PremiereData>", old=False)
         report = SP.retention_report(self.root)

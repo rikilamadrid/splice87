@@ -1183,8 +1183,10 @@ def current_stage(root):
 
 
 def exports_of(root, n=3):
+    import storage                                      # `._` AppleDouble companions on exFAT are not exports
     ex = root / "exports"
-    files = [p for p in ex.glob("*") if p.suffix.lower() in VIDEO] if ex.is_dir() else []
+    files = [p for p in ex.glob("*") if p.suffix.lower() in VIDEO and not storage.is_appledouble(p)] \
+        if ex.is_dir() else []
     return [p.name for p in sorted(files, key=lambda p: p.stat().st_mtime, reverse=True)[:n]]
 
 

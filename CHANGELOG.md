@@ -8,6 +8,18 @@ All notable changes to SPLICE87 (formerly Film Editor), by Lamadrid Labs. The fo
 
 ## Unreleased
 
+### Fixed
+
+- Photo stills no longer stop a native build (#53, native acceptance step 11c, Premiere 26.5.3). Premiere conforms a
+  still to its own 29.97 fps item timebase and reports its source timing from 3600 s, so in a 30 fps sequence a still
+  arrived one frame short and its readback failed. Readback now judges a still on its timeline span only (a still has
+  no source timing), allows it to end at most one sequence frame early (never late), and the builder extends a short
+  still to its planned end with `trim_clip`, which keeps the clip ID, then reads it back exactly. It refuses when
+  anything else occupies the missing frame. Clip checks are unchanged. The full read this needs is first compared with
+  the builder's own model, so an unexpected clip still stops the build there rather than being adopted.
+- `splice.py status` and the cut phase no longer count macOS AppleDouble `._` companions on exFAT as review exports
+  (#53), using the same `storage.is_appledouble` check as retention.
+
 ## 1.33.0 — 2026-12-11
 
 - Heavy jobs (renders, encodes, model inference, long verifications) go through `scripts/heavy_queue.py`: one
