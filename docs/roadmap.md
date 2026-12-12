@@ -27,6 +27,15 @@ These are directions, not open work. Each becomes concrete work only when a prod
 - **After Effects equivalents of the kit recipes (from #50).** Native AE versions of the dissolve exit, orbit and double stroke, plus AE GUI reopen and edit-after-reopen of the text exits and photo compositions. The AE GUI reopen of the fade composition crashed After Effects 2027 natively (campaign evidence). Revisit when a production needs AE-editable deliverables.
 - **Creative Lab looks leaving experimental (from #50).** The riso, pixel, CRT, glyph, light-table and pop-up looks, the backdrops and the comic page stay `experimental` until the director accepts them in a production. Founder acceptance is tracked in #112.
 
+## Deferred by founder decision (#112, 2026-12-12)
+
+- **Independent-route pilot film.** One real film on Kdenlive/MLT or FableCut. Kdenlive 26.08.3 works with SPLICE87 1.32.0 and later (`references/backends/kdenlive-mlt.json`). Start it when a short, low-stakes film suits it.
+- **Director-run guided hand-off.** Run the next suitable new production end to end through `splice.py run` / `approve`. The native route already passed with a synthetic operator (#63).
+- **Animation Studio Phase 2.** Deferred (see Future creative ambitions). Existing animation productions continue.
+- **Comedic audiovisual beat (Lab study S9).** Flagged in the founder's ear check; the setup–silence–smash-cut treatment is not accepted yet. Revisit when a production needs a comedic beat. The gesture whoosh and visual lead, and studies S5, S6 and S8, were accepted.
+
+Also decided in #112: sound acceptance and Creative Lab acceptance through approved, delivered films; the occluded place-name title moves clear of the landmark; the new looks, backdrops and comic page stay experimental.
+
 ## Released in 1.14.0
 
 SPLICE87 Studio. See [1.14.0](releases/1.14.0.md).
