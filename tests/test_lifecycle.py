@@ -65,6 +65,11 @@ class Base(unittest.TestCase):
         p = mock.patch.object(V.os.path, "ismount", return_value=True)
         p.start()
         self.addCleanup(p.stop)
+        self.trash = self.tmp / "Trash"          # the synthetic volume's Trash: Linux CI has none of its own
+        self.trash.mkdir()
+        p = mock.patch.object(V, "default_trash", return_value=self.trash)
+        p.start()
+        self.addCleanup(p.stop)
         idx = HOME / L.INDEX_FILE
         idx.unlink(missing_ok=True)
         self.addCleanup(idx.unlink, missing_ok=True)
@@ -455,14 +460,6 @@ class Cleanup(Base):
 class LifecycleRecords(Base):
     """Records the closeout itself writes (.film-editor/: cleanup plans, journals, hand-offs) after the editable
     envelope was made go to their own immutable snapshot envelope instead of invalidating the archive."""
-    def setUp(self):
-        super().setUp()
-        self.trash = self.tmp / "Trash"
-        self.trash.mkdir()
-        p = mock.patch.object(V, "default_trash", return_value=self.trash)
-        p.start()
-        self.addCleanup(p.stop)
-
     def closeout_records(self):
         rec = self.prod / ".film-editor" / "cleanup" / "plan-1"
         rec.mkdir(parents=True, exist_ok=True)
