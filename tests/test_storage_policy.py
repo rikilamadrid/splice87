@@ -128,7 +128,8 @@ class Gate(unittest.TestCase):
               mock.patch("production_roots.watch", return_value={"root": root}),
               mock.patch.object(S, "disk", fake_disk(110, device=2)),
               mock.patch.object(S, "is_internal", return_value=False)):
-            self.assertEqual(S.gate("/elsewhere", "scratch", need_gb=6)["floor_gib"], 100)
+            result = S.gate("/elsewhere", "scratch", need_gb=6, policy=S.DEFAULT_POLICY)
+            self.assertEqual(result["floor_gib"], 100)
 
     def test_vault_first_refuses_extraction_onto_the_internal_volume(self):
         cfg = HOME / "vault.json"
