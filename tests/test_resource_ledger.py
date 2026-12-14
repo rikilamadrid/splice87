@@ -169,7 +169,7 @@ class Reservations(unittest.TestCase):
 
     def test_job_scratch_claims_and_releases_its_budget(self):
         root = Path(self.tmp.name) / 'jobs'
-        with mock.patch('storage.gate', return_value={}), mock.patch.dict(os.environ, {'SPLICE87_SCRATCH_ROOT': str(root)}):
+        with mock.patch('storage.gate', return_value={'floor_gib': 20}), mock.patch.dict(os.environ, {'SPLICE87_SCRATCH_ROOT': str(root)}):
             with scratch.job_dir('sim', budget_gib=0.5, quiet=True):
                 rows = json.loads((S.home() / 'reservations.json').read_text())
                 self.assertEqual([r['production'] for r in rows], ['sim'])

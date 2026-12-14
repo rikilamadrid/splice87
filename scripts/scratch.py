@@ -69,8 +69,7 @@ def scratch_choice(policy=None, roots_file=None):
         return {"path": Path(roots[0]["path"]), "source": "storage-roots", "root": roots[0]}
     if policy is None:
         try:
-            policy = storage.load_policy()
-        except SystemExit:
+            except SystemExit:
             policy = {}
     configured = (policy or {}).get("job_scratch_root")
     if configured:
@@ -205,11 +204,8 @@ class JobDir:
             base = base.parent
         expected = base.stat()
         # the storage gate first: refused at a refused tier, or when the budget would leave the volume below critical
-        policy = storage.load_policy()
         self.gate = storage.gate(self.root, "scratch", need_gb=gib(self.budget_bytes), override=self.override,
-                                 quiet=self.quiet, policy=policy)
-        floor = policy["tiers_gb"]["critical"] if storage.is_internal(base) else max(
-            policy["external_min_free_gb"], (self.choice["root"] or {}).get("min_free_gib", 0))
+                                 quiet=self.quiet)
         if not base.exists() or not os.path.samestat(base.stat(), expected):
             raise storage.StorageRefused(f"scratch: volume changed before creating a job under {self.root}")
         self.root.mkdir(parents=True, exist_ok=True)
@@ -217,7 +213,7 @@ class JobDir:
         try:
             self.claim = resource_ledger.reserve('job', self.name, self.budget_bytes, str(self.root), self.io_limit,
                                                  space_override=self.override, expected_device=expected.st_dev,
-                                                 floor_gib=floor)
+                                                 floor_gib=self.gate["floor_gib"])
         except ValueError as exc:
             if not self.override or self.io_limit is not None:
                 raise storage.StorageRefused(str(exc))
@@ -377,7 +373,7 @@ def cmd_run(a):
     old = {sig: signal.signal(sig, on_signal) for sig in (signal.SIGTERM, signal.SIGHUP)}
     try:
         with job_dir(a.name, a.budget_gib, a.root, a.keep, a.storage_override) as d:
-            temp = str(d.path)
+            temp = str(d.path.absolute())
             env = dict(os.environ, SPLICE87_JOB_DIR=temp, TMPDIR=temp, TMP=temp, TEMP=temp)
             proc = subprocess.Popen(cmd, env=env, start_new_session=True)
             try:
