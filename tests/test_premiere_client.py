@@ -104,7 +104,8 @@ class ExportProgress(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             connector = self.client.Client(sys.executable, FAKE, denied=set(), project=root)
-            with mock.patch.object(connector, "_send"), mock.patch.object(connector, "_storage"):
+            with (mock.patch.dict(os.environ, {"FILM_EDITOR_HOME": str(root)}, clear=True),
+                  mock.patch.object(connector, "_send"), mock.patch.object(connector, "_storage")):
                 with self.assertRaises(self.client.ClientError) as caught:
                     connector.call_json("export_sequence", _timeout=0.01, outputPath=str(root / "render.mov"))
             self.assertEqual(caught.exception.code, 4)
