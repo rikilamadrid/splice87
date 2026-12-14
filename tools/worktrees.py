@@ -5,7 +5,7 @@ nothing can be lost.
   python3 tools/worktrees.py list [--json]             every worktree with its lifecycle state; exits 3 over budget
   python3 tools/worktrees.py allocate NAME [--base REF] [--branch BRANCH]
                                                         new branch + worktree under the managed root, with an owner record
-  python3 tools/worktrees.py complete PATH [--clear]    mark a managed worktree's current branch and HEAD complete
+  python3 tools/worktrees.py complete PATH [--clear | --adopt]    mark a managed worktree's current branch and HEAD complete
   python3 tools/worktrees.py retire PATH... | --completed | --all-retireable [--bundle FILE]... [--apply]
                                                         dry run unless --apply; writes a JSON receipt
   python3 tools/worktrees.py prune [--dry-run]         forget registrations whose directory is gone
@@ -17,6 +17,7 @@ THE REGISTRY is git's own worktree metadata (`git worktree list`). The owner and
 worktree's private git dir (`git rev-parse --git-dir`) and git removes them with the worktree. For unattended
 retirement, schedule `retire --completed --apply` from outside the worktrees. It rechecks all retirement gates
 and only considers worktrees explicitly marked complete at their current attached branch and HEAD.
+Use `complete --adopt` for a clean, idle, manually created worktree after moving it under the managed root.
 Pathfinder ticket worktrees (any path under a
 `.pathfinder/worktrees/` folder, or any `ticket/*` branch, whether or not a `refs/pathfinder/claims/<key>` ref still
 exists, and in bare repositories too) belong to Pathfinder and are always KEEP here.
@@ -465,9 +466,22 @@ def cmd_complete(a, ctx):
     info = assess(entry, ctx)
     if not info["branch"]:
         raise Refusal("completion requires an attached branch")
-    if (not info["exists"] or info["locked"] or not info["owner"] or not info["head"]
+    if (not info["exists"] or info["locked"] or not info["head"]
             or info["tracked_changes"] is None or pathfinder_claim(target, info["branch"], ctx)):
-        raise Refusal("completion requires an available, unlocked managed checkout with an owner record")
+        raise Refusal("completion requires an available, unlocked managed checkout")
+    if not info["owner"]:
+        if not a.adopt:
+            raise Refusal("completion requires an owner record; use --adopt for a clean, inactive legacy checkout")
+        if (info["process_inside"] is not False
+                or any(info[key] != 0 for key in ("tracked_changes", "untracked", "ignored_non_cache"))):
+            raise Refusal("legacy worktree adoption requires a clean checkout and a verified idle process state")
+        adopted = dict(owner_record(), branch=info["branch"], base=info["head"], path=target, adopted=True)
+        try:
+            with (private / OWNER_FILE).open("x") as handle:
+                json.dump(adopted, handle, indent=2)
+                handle.write("\n")
+        except FileExistsError as e:
+            raise Refusal("an owner record appeared during adoption; rerun the completion check") from e
     record = dict(worktree_identity(info), completed=iso(now()))
     with tempfile.NamedTemporaryFile(mode="w", dir=private, delete=False) as handle:
         temporary = Path(handle.name)
@@ -632,7 +646,9 @@ def parser():
     s.add_argument("--receipt", help="receipt path (default: <git-common-dir>/splice87-worktrees/receipts/)")
     s = sub.add_parser("complete", parents=[common])
     s.add_argument("path")
-    s.add_argument("--clear", action="store_true", help="clear a completion record before resuming work")
+    completion = s.add_mutually_exclusive_group()
+    completion.add_argument("--clear", action="store_true", help="clear a completion record before resuming work")
+    completion.add_argument("--adopt", action="store_true", help="adopt an idle, clean legacy managed worktree")
     s = sub.add_parser("prune", parents=[common])
     s.add_argument("--dry-run", action="store_true")
     s = sub.add_parser("allocate", parents=[common])

@@ -6,6 +6,13 @@ All notable changes to SPLICE87 (formerly Film Editor), by Lamadrid Labs. The fo
 - **MINOR**: new backward-compatible capabilities and integrations.
 - **MAJOR**: breaking changes, with migration instructions.
 
+## 1.35.0 — 2026-12-14
+
+Release notes: [docs/releases/1.35.0.md](docs/releases/1.35.0.md).
+
+- Build independent beat-indexed studies with measured camera alignment, subject-centred views, rhythmic panel cuts, musical colour changes, spatial annotations and waveform typography.
+- Reclaim bounded sets of expired renderer binaries and explicitly disposable orphaned SPLICE87 scratch jobs. Adopt clean, idle legacy managed worktrees into explicit-completion retirement.
+
 ## 1.34.0 — 2026-12-14
 
 Release notes: [docs/releases/1.34.0.md](docs/releases/1.34.0.md).

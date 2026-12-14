@@ -316,6 +316,22 @@ class Worktrees(unittest.TestCase):
         self.assertFalse(complete.exists())
         self.assertTrue(incomplete.is_dir())
 
+    def test_adopt_registers_only_clean_idle_managed_worktrees(self):
+        path = self.managed / "legacy"
+        sh(self.main, "worktree", "add", "-b", "legacy", str(path), "origin/main")
+        self.assertEqual(self.run_tool("complete", str(path))[0], 1)
+        with mock.patch.object(wt, "process_cwds", lambda: [str(path)]):
+            self.assertEqual(self.run_tool("complete", str(path), "--adopt")[0], 1)
+        (path / "local.txt").write_text("keep my work")
+        self.assertEqual(self.run_tool("complete", str(path), "--adopt")[0], 1)
+        (path / "local.txt").unlink()
+        self.assertEqual(self.run_tool("complete", str(path), "--adopt")[0], 0)
+        self.assertTrue(self.state(path)["owner"]["adopted"])
+        self.assertTrue(path.is_dir())
+        self.age(path)
+        self.assertEqual(self.retire("--completed", "--apply")[0], 0)
+        self.assertFalse(path.exists())
+
     def test_completed_retirement_refuses_new_head_and_cleared_marker(self):
         path = self.allocate("changed")
         self.assertEqual(self.run_tool("complete", str(path))[0], 0)
