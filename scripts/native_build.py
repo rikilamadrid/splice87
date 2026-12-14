@@ -1133,7 +1133,7 @@ class Builder:
         info = dict(reason=reason, detail=detail, ops=self.ops, placed=len(placed) if placed is not None else None,
                     checkpoint=cp and {k: cp.get(k) for k in ("t", "ops", "placed", "verified", "saved")})
         self.j.append(ev="pause", **info)
-        raise Paused(f"paused ({reason}): {detail}. Nothing was retried and nothing further was sent to Premiere. "
+        raise Paused(f"paused ({reason}): {detail}. Nothing was retried and no further build mutations were sent to Premiere. "
                      "Wait for the host to recover (or have the production harness act on the application), then "
                      "run again with --resume: it continues from the last verified checkpoint", info)
 
@@ -3212,6 +3212,20 @@ def main(argv=None):
         print(json.dumps(report, indent=1))
         if report.get("paused"):
             print(f"native_build: {report['paused']['message']}", file=sys.stderr)
+            if (report["paused"]["reason"] == "memory" and a.disposable and a.save
+                    and not a.production and not a.assume_lease and not prc.simulated_connector()):
+                import app_lifecycle
+                try:
+                    record = app_lifecycle.discover().get("premiere")
+                    if not record:
+                        raise app_lifecycle.Refused("Premiere installation could not be identified")
+                    receipt = app_lifecycle.yield_disposable(
+                        a.project, a.expect_project, app_lifecycle.Connector(a.project), record)
+                    print(f"native_build: disposable checkpoint saved and Premiere released ({receipt})",
+                          file=sys.stderr)
+                except (app_lifecycle.Refused, prc.ClientError, OSError, ValueError,
+                        subprocess.SubprocessError, production_storage.Unavailable) as e:
+                    print(f"native_build: disposable handoff could not be confirmed: {e}", file=sys.stderr)
             return host_memory.EXIT_PAUSED
         retention = report.get("retention") or {}
         if retention.get("exit"):

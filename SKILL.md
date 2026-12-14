@@ -4,7 +4,7 @@ description: SPLICE87 (formerly Film Editor) — an autonomous creative studio (
 license: MIT
 compatibility: Designed for Claude Code and Codex on macOS. Premiere editing needs Adobe Premiere Pro with the prmcp premiere-connector MCP server and panel; analysis, music, audio and QA scripts need Python 3.11+ and ffmpeg/ffprobe; motion graphics and OCR use Swift on macOS.
 metadata:
-  version: "1.34.0"
+  version: "1.34.1"
   author: "Lamadrid Labs"
   repository: "https://github.com/rikilamadrid/splice87"
 ---
@@ -224,7 +224,7 @@ When a director asks for a curated screening, preserve its option count. Keep re
 - `references/subject-and-action.md`: films about a person: subject identity per used window from attributes (never a poster frame or VLM recognition), the director's protected corrections, subject-relevance QA for a cut, whole-shot visibility and subject-aware reframing (`scripts/frame_track.py`), moments found from sound (`scripts/action_events.py`), action montages, eyelines and cutaways, diptychs and triptychs, the plan-to-XML builder (`scripts/edit_build.py`) and the polite local VLM client (`scripts/vlm_client.py`). Use it at stages 3, 6, 7, 9 and 12 whenever a film follows a person or an event.
 - `references/youtube-remastering.md`: published films: archive discovery and search (`scripts/yt_archive.py`), Takeout ZIP import (`scripts/takeout_import.py`), local visual catalogue (`scripts/archive_catalogue.py`), source recovery and authorised acquisition with provenance (`scripts/yt_acquire.py`), measured assessment, the three remastering modes, FFmpeg previews and Premiere packages (`scripts/remaster.py`), social editions. Use it whenever a request mentions the YouTube channel, a published video, restoring or remastering.
 - `references/studio-evolution-interfaces.md`: who owns what between Studio Evolution (validation, evidence, integrity) and Creative Lab (techniques, registry), and the plan fields that connect them.
-- `references/native-acceptance-plan.md`: the single native acceptance run on a disposable production that settles every outstanding native validation.
+- `references/native-acceptance-plan.md`: the native acceptance run on a disposable production, including guarded Premiere handoff between engineering and production.
 - `references/premiere.md`: verified connector capabilities, editing recipes, versioning and experiments, checkpoints and recovery, the connector preflight and single-operator client (`scripts/premiere_client.py`), and native plan builds and gain-only finishing (`scripts/native_build.py`, `scripts/native_finish.py`, `scripts/premiere_levels.py`; §6b, with their limitations), and the labelled FFmpeg plan preview for when Premiere is unavailable (`scripts/plan_preview.py`; §6c). Read it before any Premiere edit.
 - `references/delivery-qa.md`: platform specs, export presets, the QA checklist, `scripts/verify_export.py` and `scripts/audio_qa.py`. Use it for stages 11 to 13.
 - `references/publication.md`: stage 13 publication package, including the default pair of a YouTube thumbnail and an Instagram cover on real frames of the finished film (grid-safe zones, measured verification), thumbnail art direction (real footage only, three concepts, the film's type, small-size readability checks, 1280×720 JPG under 2 MB with editable sources, contact sheet, independent pick), titles, the description template and the rights note. Renderers: `scripts/thumb_render.swift` and `scripts/cover_render` (to be added).
