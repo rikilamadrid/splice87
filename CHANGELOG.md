@@ -6,6 +6,12 @@ All notable changes to SPLICE87 (formerly Film Editor), by Lamadrid Labs. The fo
 - **MINOR**: new backward-compatible capabilities and integrations.
 - **MAJOR**: breaking changes, with migration instructions.
 
+## 1.34.1 — 2026-12-14
+
+Release notes: [docs/releases/1.34.1.md](docs/releases/1.34.1.md).
+
+- Save and yield Premiere after a settled memory pause in a marked disposable native build with save authorization. The handoff backs up the fixture, verifies the saved project and closes only its own Premiere document before releasing the exact lease generation.
+
 ## 1.34.0 — 2026-12-14
 
 Release notes: [docs/releases/1.34.0.md](docs/releases/1.34.0.md).

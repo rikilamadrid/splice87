@@ -17,6 +17,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 import app_lifecycle as al  # noqa: E402
+import session  # noqa: E402
 
 REC = {"name": "Adobe Premiere Pro 2026", "app": "/Applications/X.app", "version": "26.5.3", "executable": "/x"}
 
@@ -69,6 +70,52 @@ class Lifecycle(unittest.TestCase):
     def ensure(self, conn, running=True, launched=None, create=True):
         return al.ensure_project(self.root, "Film.prproj", conn, REC, create=create, wait=0.1,
                                  is_running=lambda: running, do_launch=lambda d: launched.append(d) if launched is not None else None)
+
+    def test_disposable_pause_releases_after_proven_save_and_quit(self):
+        marker = self.root / ".film-editor" / "DISPOSABLE"
+        marker.parent.mkdir()
+        marker.touch()
+        Path(self.target).write_bytes(b"fixture")
+        al.record_own(self.root, self.target)
+        state = {"running": True}
+        c = FakeConn([self.target], active=self.target, on_quit=lambda: state.update(running=False))
+        with NoBoundary(), patch.object(al, "require_saved_quit_leases"), \
+                patch.object(al.production_storage, "MountedStorage"), \
+                patch.object(session, "lease_state", return_value=("mine", {"generation": 111})), \
+                patch.object(session, "release_one", return_value="mine") as release:
+            receipt = al.yield_disposable(self.root, "Film.prproj", c, REC, lambda: state["running"])
+        self.assertEqual([name for name, _ in c.calls], ["save_project", "quit_app"])
+        self.assertFalse(state["running"])
+        self.assertEqual(json.loads(receipt.read_text())["state"], "released")
+        self.assertEqual(Path(json.loads(receipt.read_text())["backup"]).read_bytes(), b"fixture")
+        self.assertEqual(release.call_args.kwargs["expected_generation"], 111)
+
+    def test_fixture_handoff_preserves_lease_with_unknown_operations_or_foreign_document(self):
+        marker = self.root / ".film-editor" / "DISPOSABLE"
+        marker.parent.mkdir()
+        marker.touch()
+        Path(self.target).write_bytes(b"fixture")
+        al.record_own(self.root, self.target)
+        c = FakeConn([self.target, "/other/Production.prproj"], active=self.target)
+        with NoBoundary(), patch.object(al, "require_saved_quit_leases"), \
+                patch.object(al.production_storage, "MountedStorage"), \
+                patch.object(session, "lease_state", return_value=("mine", {"generation": 111})), \
+                patch.object(session, "release_one") as release:
+            with patch.object(session, "inflight_operations", return_value=[{"key": "save"}]):
+                with self.assertRaisesRegex(al.Refused, "unconfirmed"):
+                    al.yield_disposable(self.root, "Film.prproj", c, REC)
+            with self.assertRaisesRegex(al.Refused, "sole"):
+                al.yield_disposable(self.root, "Film.prproj", c, REC)
+        self.assertEqual(c.calls, [])
+        release.assert_not_called()
+
+    def test_scoped_release_preserves_a_replaced_lease(self):
+        path = self.root / "test-lease.json"
+        path.write_text("{}")
+        newer = {"project": str(self.root), "generation": 112}
+        with patch.object(session, "lease_state", return_value=("mine", newer)):
+            self.assertEqual(session.release_one(path, {}, self.root, expected_generation=111), "changed")
+        self.assertTrue(path.is_file())
 
     # --- ensure ---------------------------------------------------------------------------------------------
     def test_creates_from_home_screen_and_records_ownership(self):
