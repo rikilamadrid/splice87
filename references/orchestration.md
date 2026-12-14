@@ -79,6 +79,9 @@ Run loop for the orchestrator:
 
 The session task ledger records what ran. The plan holds static tasks and dependencies. `status` exposes readiness, blocked descendants, active runs, the next productive inline task, and the wait or inspection decision. The host still launches its own workers.
 
+Each task has two retries after its initial attempt. The ledger keeps the count across harness transfers.
+When both retries are used, review the recorded failures and correct the task before allocating replacement work.
+
 ### Substitute an unavailable worker route
 
 When a preferred model is unavailable or has run out of allowance, obtain a fresh routing snapshot from the current authorized Codex or Claude Code session. Use the existing phase and project lease. After a harness handoff, reclaim the phase through `session.py task reclaim` before reserving work. A snapshot identifies its `harness`, `default_model` and the available `models` and effort choices. If it contains a `workstation`, that value must agree with the session's workstation.

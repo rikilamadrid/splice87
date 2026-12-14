@@ -29,6 +29,32 @@ For an archival extension, inspect the newly included decoded source range for c
 
 For production listening acceptance, name the exact export and have a person listen through the complete edition. Record who listened and when, with timecodes for source audibility, music recession and return, changes in dynamics, and continuity between scenes. Use the foreground map or aligned stems to check a duck against the planned event. A programme loudness reading describes the mix as a whole. Hearing the source clearly in context and the effectiveness of the transition require listening.
 
+### Coverage and identification
+
+- Start with a question and a time window. Use known positions, dates, source clocks, waveform events or scene clues to shortlist original recordings. Inspect frames across the full candidate interval and corroborate them with source audio evidence, such as a matching audible event, alignment against a verified recording, or the director's timecoded listening confirmation. Log the evidence for each stream. If the selects lack coverage, use `archive_coverage.py` and search the original collection within the narrowed interval. Widen the search when the evidence warrants it.
+- Record the source identity, in and out, evidence, and confidence in the private project record. Separate inaccessible or absent media from a clip that was examined but remains unidentified. A thumbnail, detector label or filename is a lead. Keep song titles unresolved until the song manifest supports the exact excerpt. Confirm faces and source identity through authorised evidence and director corrections. Keep frames, recordings and identifying notes inside the private production.
+
+### Musical progression
+
+- Give each musical passage a story job. Mark the phrase, visible action and source sound that lead into the turn, plus the point where anticipation pays off. Select a phrase boundary, accent or resolved action for each important cut. Use beat synchrony for deliberate hits and leave room for a reaction or gesture to finish. Review the lead-in, hit and release together.
+- Preserve authentic location sound where it carries action, atmosphere or identity. Align multicamera audio to a shared cue and check it again near the end of the used take for drift. Make sound bridges across cuts with motivated J- or L-cuts and aligned room tone. Record intended silent intervals with their purpose and boundaries. Inspect the stems and export waveform for unexpected gaps or missing source audio, and use listening to judge audibility and continuity.
+
+### Composition in the delivery frame
+
+- Start every panel and crop with the subject or action it is meant to show. Check subject and face visibility, eyeline, headroom and the placement of annotations through the used range. Inspect photographs and live footage at their actual output scale. Re-stage vertical edits for a phone and reserve safe areas for platform controls. In widescreen, use negative space for balance, scale or an information layer that serves the scene.
+- Plan virtual camera views from one recording around distinct shot sizes, details or points of attention. Give each collage panel a visible role and time its entry, hold and exit to the passage. During review, compare active panels at the same time and flag repeated identical views, near-identical reframes, poor crops, or subjects hidden by masks or titles. In a multicamera edit, verify shared event alignment on both picture and sound before judging the cuts.
+
+### Art direction in motion
+
+- Choose references that fit the material and identify what to learn from each, such as type hierarchy, print texture or motion cadence. Build a distinct system for the film and prove the hardest graphic in a short rendered study. Era frames can orient the viewer. Annotations can sit beside a visible subject. Use full-canvas animated typographic masking, a waveform title tied to the verified excerpt, or a monochrome-to-colour change on a musical accent when it serves a specific beat in the story.
+- Inspect the animation at entry, its intended reading hold and exit. Check hierarchy, contrast, overlapping titles, collisions with faces or platform controls, and empty areas with no compositional purpose. Check at phone size in each applicable orientation. Treat proximity to the actual subject and legibility across the hold as part of the proof.
+
+### Story and revision checks
+
+- Check the opening promise, the chronology or cues that explain deliberate jumps, and the final visual or musical callback. Give the ending room to resolve. Plan YouTube around progression and payoff across chapters. Give Instagram an immediately legible opening, a coherent short arc and a finish suited to the portrait composition. Trim generic commentary, repetitive spectacle and graphics that repeat what the viewer already understands.
+- Recheck changed windows and their lead-in and aftermath in the actual render. Compare approved strengths against the version that best demonstrates each one in `editing/creative-continuity.md`, including when the latest request concerns a different track or layer. Record the version, orientation, timecode, what the evidence supports, and any pending human review. Keep the approved artifacts and decisions in the project.
+- Technical QA establishes file and measurable timeline properties. Creative review establishes whether the composition, pacing, typography, music and story work together. Use sequence frames and measurements for supported observations, and ask an authorised person to assess movement, performance or musical feel when local analysis cannot. Resolve a finding in a small repeatable proof before rebuilding the full edition when the change can be isolated.
+
 ## What the reviewer can actually perceive
 
 State this at the top of every review, because it limits every judgement below it.

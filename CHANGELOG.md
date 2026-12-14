@@ -6,6 +6,15 @@ All notable changes to SPLICE87 (formerly Film Editor), by Lamadrid Labs. The fo
 - **MINOR**: new backward-compatible capabilities and integrations.
 - **MAJOR**: breaking changes, with migration instructions.
 
+## 1.34.0 — 2026-12-14
+
+Release notes: [docs/releases/1.34.0.md](docs/releases/1.34.0.md).
+
+- Budgeted job commands route conventional temporary files to their job directory. External scratch paths refuse missing mounts and paths that resolve outside the volume. Concurrent scratch reservations account for the configured space floor.
+- Premiere export monitoring shows output activity during a blocking connector call. An ambiguous connector result preserves the export file and requires reconciliation before retrying.
+- A persisted task permits two retries after its initial attempt. A completed attached engineering worktree can be queued for guarded retirement. Patch equivalence alone cannot preserve a unique merge commit.
+- Creative proofs use timestamped audiovisual evidence, platform-specific compositions and checks against previously approved choices.
+
 ## 1.33.1 — 2026-12-12
 
 Release notes: [docs/releases/1.33.1.md](docs/releases/1.33.1.md).

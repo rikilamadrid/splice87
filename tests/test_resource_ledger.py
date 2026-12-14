@@ -33,6 +33,15 @@ class Reservations(unittest.TestCase):
             L.release(t1)
             L.reserve('b', 'Film', 20 * S.GiB)
 
+    def test_reservations_preserve_an_explicit_volume_floor(self):
+        with mock.patch('shutil.disk_usage') as du:
+            du.return_value.free = 110 * S.GiB
+            token = L.reserve('a', 'Film', 6 * S.GiB, floor_gib=100)
+            with self.assertRaisesRegex(ValueError, '100.0 GiB headroom'):
+                L.reserve('b', 'Film', 6 * S.GiB, floor_gib=100)
+            L.release(token)
+            L.reserve('b', 'Film', 6 * S.GiB, floor_gib=100)
+
     def test_dead_process_reservation_expires(self):
         with mock.patch('shutil.disk_usage') as du:
             du.return_value.free = 50 * S.GiB

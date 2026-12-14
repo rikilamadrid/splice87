@@ -86,13 +86,23 @@ def scratch_problems(choice, probe=None):
     """Why a configured scratch root cannot be used now ([] when it can, or when nothing is configured)."""
     import production_roots as PR
     if choice["root"] is not None:
-        return PR.check(choice["root"], probe)["problems"]
-    if choice["source"] == "storage-policy":
-        # no UUID recorded here: at least the volume the path names must be mounted, never a stand-in folder
-        entry = PR._volume_entry(Path(os.path.abspath(choice["path"])), PR.volumes_dir())
-        if entry is not None and not entry.is_symlink() and not os.path.ismount(entry):
-            return [f"the volume {entry} is not mounted (drive disconnected or renamed?)"
-                    + (" — a folder of that name exists on the internal disk; never use it" if entry.is_dir() else "")]
+        problems = PR.check(choice["root"], probe)["problems"]
+        if problems:
+            return problems
+    if choice["source"] in {"storage-policy", "env", "explicit", "storage-roots"}:
+        path = Path(os.path.abspath(choice["path"]))
+        entry = PR._volume_entry(path, PR.volumes_dir())
+        if entry is not None:
+            if entry.is_symlink() or not os.path.ismount(entry):
+                return [f"the volume {entry} is not mounted at its expected path"]
+            ancestor = path
+            try:
+                while not ancestor.exists():
+                    ancestor = ancestor.parent
+                if not path.resolve().is_relative_to(entry.resolve()) or ancestor.stat().st_dev != entry.stat().st_dev:
+                    return [f"the scratch path leaves its mounted volume {entry}"]
+            except OSError as exc:
+                return [f"cannot verify the scratch path on {entry}: {exc}"]
     return []
 
 
@@ -100,8 +110,8 @@ def require_available(choice, probe=None):
     """Refuse (StorageRefused, not overridable) when the configured scratch root is unavailable."""
     problems = scratch_problems(choice, probe)
     if problems:
-        where = ("storage-roots.json (role scratch)" if choice["source"] == "storage-roots"
-                 else "the storage policy's job_scratch_root")
+        where = {"storage-roots": "storage-roots.json (role scratch)", "env": "SPLICE87_SCRATCH_ROOT",
+                 "explicit": "the caller", "storage-policy": "the storage policy's job_scratch_root"}[choice["source"]]
         raise storage.StorageRefused(
             f"scratch: REFUSED — the configured scratch root {choice['path']} (from {where}) is unavailable: "
             + "; ".join(problems) + ". Reconnect the drive or change the scratch root; job scratch never falls "
@@ -144,8 +154,9 @@ class JobDir:
             raise ValueError("budget_gib must be positive")
         self.name = re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip("-.") or "job"
         self.budget_bytes = int(budget_gib * GIB)
-        self.choice = None if root else scratch_choice()
-        self.root = Path(root) if root else self.choice["path"]
+        self.choice = ({"path": Path(root).expanduser(), "source": "explicit", "root": None}
+                       if root else scratch_choice())
+        self.root = self.choice["path"]
         self.keep, self.override, self.quiet = keep, override, quiet
         self.path = None
         self.peak_bytes = 0
@@ -188,22 +199,25 @@ class JobDir:
             return False
 
     def open(self):
-        if self.choice is not None:
-            require_available(self.choice)
+        require_available(self.choice)
         base = self.root.resolve()
         while not base.exists():
             base = base.parent
         expected = base.stat()
         # the storage gate first: refused at a refused tier, or when the budget would leave the volume below critical
+        policy = storage.load_policy()
         self.gate = storage.gate(self.root, "scratch", need_gb=gib(self.budget_bytes), override=self.override,
-                                 quiet=self.quiet)
+                                 quiet=self.quiet, policy=policy)
+        floor = policy["tiers_gb"]["critical"] if storage.is_internal(base) else max(
+            policy["external_min_free_gb"], (self.choice["root"] or {}).get("min_free_gib", 0))
         if not base.exists() or not os.path.samestat(base.stat(), expected):
             raise storage.StorageRefused(f"scratch: volume changed before creating a job under {self.root}")
         self.root.mkdir(parents=True, exist_ok=True)
         import resource_ledger  # the budget is claimed in the shared ledger so concurrent jobs cannot all pass the gate
         try:
             self.claim = resource_ledger.reserve('job', self.name, self.budget_bytes, str(self.root), self.io_limit,
-                                                 space_override=self.override, expected_device=expected.st_dev)
+                                                 space_override=self.override, expected_device=expected.st_dev,
+                                                 floor_gib=floor)
         except ValueError as exc:
             if not self.override or self.io_limit is not None:
                 raise storage.StorageRefused(str(exc))
@@ -363,7 +377,8 @@ def cmd_run(a):
     old = {sig: signal.signal(sig, on_signal) for sig in (signal.SIGTERM, signal.SIGHUP)}
     try:
         with job_dir(a.name, a.budget_gib, a.root, a.keep, a.storage_override) as d:
-            env = dict(os.environ, SPLICE87_JOB_DIR=str(d.path))
+            temp = str(d.path)
+            env = dict(os.environ, SPLICE87_JOB_DIR=temp, TMPDIR=temp, TMP=temp, TEMP=temp)
             proc = subprocess.Popen(cmd, env=env, start_new_session=True)
             try:
                 while True:

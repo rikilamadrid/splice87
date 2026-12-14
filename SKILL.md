@@ -4,7 +4,7 @@ description: SPLICE87 (formerly Film Editor) — an autonomous creative studio (
 license: MIT
 compatibility: Designed for Claude Code and Codex on macOS. Premiere editing needs Adobe Premiere Pro with the prmcp premiere-connector MCP server and panel; analysis, music, audio and QA scripts need Python 3.11+ and ffmpeg/ffprobe; motion graphics and OCR use Swift on macOS.
 metadata:
-  version: "1.33.1"
+  version: "1.34.0"
   author: "Lamadrid Labs"
   repository: "https://github.com/rikilamadrid/splice87"
 ---
@@ -38,6 +38,7 @@ For a harness transfer or context reset, recover the named private checkpoint wi
 ## Routing
 
 - **Documentary coverage and short creative checkpoints:** when the director names missing footage or asks for a proof before a rebuild, use `references/evidence-first-checkpoint.md`. Recheck unresolved leads against current mounts and archive identities. Validate the selected windows with `scripts/coverage_checkpoint.py` and judge the actual exported story, graphics and sound before approval.
+- **Creative proofs and revision review:** before full assembly, use the rendered studies in `references/creative-review.md` to test the hardest story, music, framing and graphic decisions in the intended formats. Recheck the relevant windows in each revision against the best approved evidence.
 
 The director can enter at any stage, say "resume", or give a direct instruction ("tighten the opening", "try a warmer grade on the market scenes").
 

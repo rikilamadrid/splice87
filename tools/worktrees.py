@@ -5,16 +5,19 @@ nothing can be lost.
   python3 tools/worktrees.py list [--json]             every worktree with its lifecycle state; exits 3 over budget
   python3 tools/worktrees.py allocate NAME [--base REF] [--branch BRANCH]
                                                         new branch + worktree under the managed root, with an owner record
-  python3 tools/worktrees.py retire PATH... | --all-retireable [--bundle FILE]... [--apply]
+  python3 tools/worktrees.py complete PATH [--clear]    mark a managed worktree's current branch and HEAD complete
+  python3 tools/worktrees.py retire PATH... | --completed | --all-retireable [--bundle FILE]... [--apply]
                                                         dry run unless --apply; writes a JSON receipt
   python3 tools/worktrees.py prune [--dry-run]         forget registrations whose directory is gone
 
 Common options: --repo DIR (default: the current directory), --upstream REF (default origin/main),
 --min-age-hours N (default 24).
 
-THE REGISTRY is git's own worktree metadata (`git worktree list`). The only file this tool adds is
-`splice87-owner.json` in a worktree's private git dir (`git rev-parse --git-dir`), written by `allocate`; it is
-informational and removed by git with the worktree. Pathfinder ticket worktrees (any path under a
+THE REGISTRY is git's own worktree metadata (`git worktree list`). The owner and completion records live in each
+worktree's private git dir (`git rev-parse --git-dir`) and git removes them with the worktree. For unattended
+retirement, schedule `retire --completed --apply` from outside the worktrees. It rechecks all retirement gates
+and only considers worktrees explicitly marked complete at their current attached branch and HEAD.
+Pathfinder ticket worktrees (any path under a
 `.pathfinder/worktrees/` folder, or any `ticket/*` branch, whether or not a `refs/pathfinder/claims/<key>` ref still
 exists, and in bare repositories too) belong to Pathfinder and are always KEEP here.
 
@@ -33,7 +36,8 @@ LIFECYCLE STATES
 
 RETIREMENT GATES (all re-checked for each worktree immediately before removal; any doubt skips it)
   not the main checkout, not locked, not Pathfinder-claimed; HEAD is on a remote-tracking branch, OR every commit
-  ahead of --upstream is patch-equivalent in it (`git cherry`), OR HEAD is in a bundle given with --bundle that passes
+  ahead of --upstream is patch-equivalent in it (`git cherry`) and there are no unpublished merges, OR HEAD is in a
+  bundle given with --bundle that passes
   `git bundle verify`; no tracked or untracked changes; no ignored files other than caches; no process cwd inside
   (`lsof`; if lsof cannot run, nothing is retired); nothing modified in the last --min-age-hours.
   Removal is plain `git worktree remove` (never --force), so git itself refuses anything dirty. Branches are never
@@ -58,6 +62,7 @@ from pathlib import Path
 CACHE_PARTS = {"__pycache__", ".DS_Store", ".pytest_cache", ".mypy_cache", ".ruff_cache", "node_modules"}
 CACHE_SUFFIXES = (".pyc", ".pyo")
 OWNER_FILE = "splice87-owner.json"
+COMPLETION_FILE = "splice87-completion.json"
 DEFAULT_BUDGET = 20
 DEFAULT_MIN_AGE_HOURS = 24.0
 DEFAULT_UPSTREAM = "origin/main"
@@ -236,11 +241,12 @@ def is_cache(rel):
     return bool(set(Path(rel).parts) & CACHE_PARTS) or rel.endswith(CACHE_SUFFIXES)
 
 
-def read_owner(private):
+def read_record(private, filename):
     try:
-        return json.loads((Path(private) / OWNER_FILE).read_text())
+        record = json.loads((Path(private) / filename).read_text())
     except (OSError, ValueError, TypeError):
         return None
+    return record if isinstance(record, dict) else None
 
 
 def pathfinder_claim(path, branch, ctx):
@@ -269,8 +275,13 @@ def preservation(path, head, ctx):
         unique = sum(1 for line in out.splitlines() if line.startswith("+")) if rc == 0 else None
     if remotes:
         return f"remote branch {remotes[0]}", remotes, ahead, unique
+    if ahead == 0:
+        return f"ancestor of {ctx.upstream}", remotes, ahead, unique
     if unique == 0:
-        return f"patch-equivalent in {ctx.upstream}", remotes, ahead, unique
+        # Merge commits are omitted by git cherry and can carry unique conflict resolutions.
+        rc, merges, _ = git(path, "rev-list", "--merges", "--max-count=1", f"{ctx.upstream}..{head}")
+        if rc == 0 and not merges:
+            return f"patch-equivalent in {ctx.upstream}", remotes, ahead, unique
     for bundle, heads in ctx.bundle_heads.items():
         if head in heads or any(git(path, "merge-base", "--is-ancestor", head, h)[0] == 0 for h in heads):
             return f"bundle {bundle}", remotes, ahead, unique
@@ -288,7 +299,8 @@ def assess(entry, ctx):
         "main": path == ctx.main,
         "exists": os.path.isdir(path),
         "locked": "locked" in entry,
-        "owner": read_owner(private) if private and path != ctx.main else None,
+        "owner": read_record(private, OWNER_FILE) if private and path != ctx.main else None,
+        "completion": read_record(private, COMPLETION_FILE) if private and path != ctx.main else None,
         "tracked_changes": None, "untracked": None, "ignored_non_cache": None,
         "ahead": None, "unique": None, "on_remote": [], "preserved_by": None,
         "last_modified": None, "process_inside": None, "blockers": [],
@@ -433,11 +445,56 @@ def receipt_path(ctx, applied):
     return ctx.common / "splice87-worktrees" / "receipts" / f"retire-{stamp}-{'applied' if applied else 'dryrun'}.json"
 
 
+def worktree_identity(info):
+    return {key: info.get(key) for key in ("path", "branch", "head")}
+
+
+def cmd_complete(a, ctx):
+    target = real(a.path)
+    if target == ctx.main or not inside(target, ctx.managed):
+        raise Refusal("completion is for managed linked worktrees")
+    entry = next((e for e in ctx.refresh() if real(e["worktree"]) == target), None)
+    private = ctx.private.get(target)
+    if entry is None or private is None:
+        raise Refusal("not a registered managed worktree")
+    marker = private / COMPLETION_FILE
+    if a.clear:
+        marker.unlink(missing_ok=True)
+        print(f"cleared completion for {target}")
+        return 0
+    info = assess(entry, ctx)
+    if not info["branch"]:
+        raise Refusal("completion requires an attached branch")
+    if (not info["exists"] or info["locked"] or not info["owner"] or not info["head"]
+            or info["tracked_changes"] is None or pathfinder_claim(target, info["branch"], ctx)):
+        raise Refusal("completion requires an available, unlocked managed checkout with an owner record")
+    record = dict(worktree_identity(info), completed=iso(now()))
+    with tempfile.NamedTemporaryFile(mode="w", dir=private, delete=False) as handle:
+        temporary = Path(handle.name)
+        try:
+            handle.write(json.dumps(record, indent=2) + "\n")
+            handle.close()
+            temporary.replace(marker)
+        finally:
+            temporary.unlink(missing_ok=True)
+    print(f"marked complete {target} at {info['head']}; retire --completed will recheck eligibility")
+    return 0
+
+
 def cmd_retire(a, ctx):
-    if bool(a.paths) == bool(a.all_retireable):
-        raise Refusal("give worktree paths or --all-retireable (not both)")
-    targets = [i["path"] for i in survey(ctx) if i["state"] == "RETIREABLE"] if a.all_retireable \
-        else [real(p) for p in a.paths]
+    if sum((bool(a.paths), a.all_retireable, a.completed)) != 1:
+        raise Refusal("give exactly one of worktree paths, --completed, or --all-retireable")
+    if a.completed:
+        ctx.refresh()
+        targets = [p for p, private in ctx.private.items()
+                   if p != ctx.main and inside(p, ctx.managed) and (private / COMPLETION_FILE).is_file()]
+        if not targets and not a.receipt:
+            print("no completed worktrees queued")
+            return 0
+    elif a.all_retireable:
+        targets = [i["path"] for i in survey(ctx) if i["state"] == "RETIREABLE"]
+    else:
+        targets = [real(p) for p in a.paths]
     retired, skipped = [], []
     for target in targets:
         entries = {real(e["worktree"]): e for e in ctx.refresh()}       # fresh registry and process list per target
@@ -448,6 +505,10 @@ def cmd_retire(a, ctx):
         info = assess(entry, ctx)
         if info["state"] != "RETIREABLE":
             skipped.append({"path": target, "why": "; ".join(info["blockers"]) or info["state"]})
+            continue
+        if a.completed and (not info["branch"] or not info["owner"] or not info["completion"]
+                            or worktree_identity(info) != worktree_identity(info["completion"])):
+            skipped.append({"path": target, "why": "completion record does not match the current checkout"})
             continue
         if a.apply:
             rc, _, err = git(ctx.main or ctx.repo, "worktree", "remove", target)     # never --force
@@ -469,7 +530,7 @@ def cmd_retire(a, ctx):
     for s in skipped:
         print(f"  skip {s['path']} :: {s['why']}")
     print(f"receipt: {out}")
-    return SKIP_EXIT if skipped and not a.all_retireable else 0
+    return SKIP_EXIT if skipped and a.paths else 0
 
 
 def cmd_prune(a, ctx):
@@ -565,9 +626,13 @@ def parser():
     s = sub.add_parser("retire", parents=[common])
     s.add_argument("paths", nargs="*")
     s.add_argument("--all-retireable", action="store_true")
+    s.add_argument("--completed", action="store_true", help="consider explicitly completed managed worktrees only")
     s.add_argument("--bundle", action="append", default=[], help="verified bundle that preserves HEAD (repeatable)")
     s.add_argument("--apply", action="store_true", help="actually remove (default: dry run)")
     s.add_argument("--receipt", help="receipt path (default: <git-common-dir>/splice87-worktrees/receipts/)")
+    s = sub.add_parser("complete", parents=[common])
+    s.add_argument("path")
+    s.add_argument("--clear", action="store_true", help="clear a completion record before resuming work")
     s = sub.add_parser("prune", parents=[common])
     s.add_argument("--dry-run", action="store_true")
     s = sub.add_parser("allocate", parents=[common])
@@ -581,7 +646,8 @@ def main(argv=None):
     a = parser().parse_args(argv)
     try:
         ctx = Context(a.repo, a.upstream, a.min_age_hours, getattr(a, "bundle", ()))
-        return {"list": cmd_list, "retire": cmd_retire, "prune": cmd_prune, "allocate": cmd_allocate}[a.command](a, ctx)
+        return {"list": cmd_list, "retire": cmd_retire, "complete": cmd_complete,
+                "prune": cmd_prune, "allocate": cmd_allocate}[a.command](a, ctx)
     except Refusal as e:
         print(f"refused: {e}", file=sys.stderr)
         return 1

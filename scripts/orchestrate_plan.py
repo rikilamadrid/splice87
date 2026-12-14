@@ -62,6 +62,7 @@ DEFAULT_POLICY = {
     "heartbeat_seconds": 1200,
 }
 KINDS = {"research", "review", "implement", "test", "docs", "mechanical", "premiere"}
+MAX_RETRIES = 2
 
 
 class PlanError(Exception):
@@ -513,6 +514,13 @@ def start_item(pl, tid, worker_id=None, harness=None, *, reserve=False, retry=Fa
     expected = "failed" if retry else "pending"
     if item["status"] != expected:
         raise PlanError(f"{tid} is {item['status']}, cannot {'retry' if retry else 'start'}")
+    rid = run_id(pl["phase"], tid)
+    if retry:
+        _, _, suffix = item["run"]["id"].partition(":")
+        attempt = int(suffix or "1")
+        if attempt > MAX_RETRIES:
+            raise PlanError(f"{tid} exhausted its {MAX_RETRIES} retries. Review the recorded failures before changing the task.")
+        rid = f"{rid}:{attempt + 1}"
     if not dependencies_ready(item, state["items"]):
         raise PlanError(f"{tid} is waiting for its declared dependencies")
     delegated = item["mode"] == "delegate" and not inline
@@ -540,10 +548,6 @@ def start_item(pl, tid, worker_id=None, harness=None, *, reserve=False, retry=Fa
             "model": prior.get("requested_model") or planned["model"],
             "effort": prior.get("requested_effort") or planned["effort"],
         }
-    rid = run_id(pl["phase"], tid)
-    if retry:
-        prior = item["run"]["id"].partition(":")[2]
-        rid = f"{rid}:{int(prior or '1') + 1}"
     argv = ["--id", pl["phase"], "--run-id", rid,
             "--worker-id", worker_id or (f"reserved:{rid}" if reserve else f"{state['host']}-{tid}"),
             "--mechanism", HOSTS[state["host"]]["mechanism"] if delegated else "inline",
@@ -686,7 +690,7 @@ def main(argv=None):
             x.add_argument("--worker-id", required=n == "attach")
         if n == "start":
             x.add_argument("--reserve", action="store_true", help="reserve the output before spawning a host worker")
-            x.add_argument("--retry", action="store_true", help="start a new attempt after reconciling and failing the last run")
+            x.add_argument("--retry", action="store_true", help=f"retry a reconciled failure, up to {MAX_RETRIES} times per task")
             x.add_argument("--inline", action="store_true", help="let the orchestrator execute this ready task")
             x.add_argument("--routing", help="fresh routing snapshot for the current host")
             x.add_argument("--model")

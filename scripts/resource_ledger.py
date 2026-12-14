@@ -84,7 +84,8 @@ def _ledger():
         os.replace(tmp, path)
 
 
-def reserve(agent, production, nbytes, volume='/', io_limit=None, space_override=False, expected_device=None):
+def reserve(agent, production, nbytes, volume='/', io_limit=None, space_override=False, expected_device=None,
+            floor_gib=0):
     """Claim space on a volume before an expensive job; returns a token for release()."""
     if not (isinstance(nbytes, (int, float)) and 0 < nbytes < 1 << 50):
         raise ValueError('Reservation must be a positive number of bytes')
@@ -103,9 +104,10 @@ def reserve(agent, production, nbytes, volume='/', io_limit=None, space_override
             raise ValueError(f'The device already has {io_limit} I/O-intensive job(s) reserved')
         claimed = sum(r['bytes'] for r in on_device)
         free = shutil.disk_usage(p).free
-        if free - claimed - nbytes < sp.HEADROOM and not space_override:
+        headroom = max(sp.HEADROOM, floor_gib * sp.GiB)
+        if free - claimed - nbytes < headroom and not space_override:
             raise ValueError('Not enough room: %.1f GiB free, %.1f GiB already reserved by other jobs, %.1f GiB asked, '
-                             '%d GiB headroom kept' % (free / sp.GiB, claimed / sp.GiB, nbytes / sp.GiB, sp.HEADROOM // sp.GiB))
+                             '%.1f GiB headroom kept' % (free / sp.GiB, claimed / sp.GiB, nbytes / sp.GiB, headroom / sp.GiB))
         token = uuid.uuid4().hex
         led['rows'].append({'token': token, 'agent': agent, 'production': production, 'bytes': int(nbytes),
                             'volume': str(p), 'dev': dev, **who, 'at': time.time(),

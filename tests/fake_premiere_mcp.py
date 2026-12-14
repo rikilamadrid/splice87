@@ -13,6 +13,7 @@ Behaviour from the environment:
   FAKE_PANEL      connected (default) | disconnected | late:N (connected from the Nth get_status on)
   FAKE_PANEL_GONE_AFTER  N: the panel answers disconnected from the (N+1)th get_status on (needs FAKE_STATE)
   FAKE_HANG       a tool name that never answers (simulates a modal dialog in Premiere)
+  FAKE_EXPORT_REPLY  return a synthetic export bridge error after writing bytes, or "eof" to exit without a reply
   FAKE_EXPOSE     comma-separated extra tool names to list
   FAKE_LOG        file: every request is appended as one JSON line
   FAKE_CRASH      'init': exit before answering initialize, with a message on stderr
@@ -603,6 +604,12 @@ for line in sys.stdin:
         reply(rid, {"tools": [{"name": t, "inputSchema": {"type": "object"}} for t in available]})
     elif method == "tools/call":
         name = msg["params"]["name"]
+        if name == "export_sequence" and (export_reply := os.environ.get("FAKE_EXPORT_REPLY")):
+            Path(msg["params"]["arguments"]["outputPath"]).write_bytes(b"synthetic encode bytes")
+            if export_reply == "eof":
+                sys.exit(0)
+            reply(rid, text(export_reply, error=True))
+            continue
         if name == os.environ.get("FAKE_HANG"):
             time.sleep(3600)
         mutating = not name.startswith(("get_", "find_"))

@@ -320,6 +320,19 @@ locally: `get_project_items recursive:true`, then test every `mediaPath` exists 
    For a title's hold and exit: `scripts/title_hold.py EXPORT --box X,Y,W,H --window T0-T1 --words N [--frames]` (entrance completion, exit start, readable hold against the reading time, fade or one-frame cut).
 `queue_export`, `export_audio`, `export_fcp_xml`, AAF/OMF: unverified.
 
+For a long `export_sequence` or `export_audio`, `premiere_client.py` reports elapsed time and observed output-file
+activity to stderr every 15 seconds. The client sends one export request. It observes the output path without
+polling Premiere, so a busy panel can keep encoding while the operator checks the command log and prepares
+independent review work. A silent or unchanged output path can mean the encoder is buffering or writing elsewhere.
+Growing bytes show activity. Completion requires the connector reply and the normal export checks.
+
+An `export outcome unconfirmed` message means the connector stopped providing evidence before a final reply.
+Keep the output and the existing edit. Check the encoder and the target file's activity, wait for the encoder to
+close it, then verify the rendered file against the intended sequence and deliverable. Re-establish the correct
+project, sequence and lease before any new mutation. Record the reconciled result and exact path in the production
+checkpoint so a receiving harness can continue from the same timeline and file. Repeat an export only after its
+previous outcome is reconciled, using a fresh path. An actual Premiere export error still stops the command.
+
 ## 6b. Native builds and finishing (`scripts/native_build.py`, `scripts/native_finish.py`)
 
 A plan JSON (plus graphics package specs) becomes an editable Premiere sequence through the connector itself, not an

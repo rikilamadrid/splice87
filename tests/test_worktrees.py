@@ -216,6 +216,27 @@ class Worktrees(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertIn("patch-equivalent", receipt["retired"][0]["preserved_by"])
 
+    def test_patch_equivalence_does_not_cover_merge_only_changes(self):
+        path = self.allocate("merge-candidate")
+        side = self.allocate("side")
+        self.commit(path, "one.txt")
+        self.commit(side, "two.txt")
+        sh(self.main, "cherry-pick", "merge-candidate", "side")
+        sh(self.main, "push", "-q", "origin", "main")
+        sh(path, "merge", "--no-ff", "--no-commit", "side")
+        (path / "resolution.txt").write_text("only in the merge\n")
+        sh(path, "add", "resolution.txt")
+        sh(path, "commit", "-qm", "merge with unique resolution")
+        self.age(path)
+        info = self.state(path)
+        self.assertEqual(info["unique"], 0)
+        self.assert_skipped(path, "exist nowhere else")
+        bundle = self.tmp / "merge.bundle"
+        sh(self.main, "bundle", "create", str(bundle), "merge-candidate")
+        code, out, receipt = self.retire(str(path), "--apply", "--bundle", str(bundle))
+        self.assertEqual(code, 0, out)
+        self.assertIn("bundle", receipt["retired"][0]["preserved_by"])
+
     def test_bundle_must_verify_and_contain_head(self):
         path = self.allocate("bundled")
         self.commit(path)
@@ -277,6 +298,55 @@ class Worktrees(unittest.TestCase):
         self.assertEqual([r["path"] for r in receipt["retired"]], [str(done)])
         self.assertFalse(done.exists())
         self.assertTrue(busy.is_dir())
+
+    def test_completed_retirement_requires_explicit_mark_and_normal_gates(self):
+        complete = self.allocate("complete")
+        incomplete = self.allocate("incomplete")
+        self.assertEqual(self.run_tool("complete", str(complete))[0], 0)
+        self.age(complete)
+        self.age(incomplete)
+        with mock.patch.object(wt, "process_cwds", lambda: [str(complete)]):
+            _, out, receipt = self.retire("--completed", "--apply")
+        self.assertEqual(receipt["retired"], [])
+        self.assertIn("cwd inside", out)
+        _, _, receipt = self.retire("--completed")
+        self.assertEqual([r["path"] for r in receipt["retired"]], [str(complete)])
+        self.assertTrue(complete.is_dir())
+        self.assertEqual(self.retire("--completed", "--apply")[0], 0)
+        self.assertFalse(complete.exists())
+        self.assertTrue(incomplete.is_dir())
+
+    def test_completed_retirement_refuses_new_head_and_cleared_marker(self):
+        path = self.allocate("changed")
+        self.assertEqual(self.run_tool("complete", str(path))[0], 0)
+        self.commit(path)
+        sh(path, "push", "-q", "origin", "changed")
+        self.age(path)
+        _, out, receipt = self.retire("--completed", "--apply")
+        self.assertIn("completion record does not match", out)
+        self.assertEqual(receipt["retired"], [])
+        self.assertTrue(path.is_dir())
+        self.assertEqual(self.run_tool("complete", str(path))[0], 0)
+        self.assertEqual(self.run_tool("complete", str(path), "--clear")[0], 0)
+        self.assertEqual(self.retire("--completed", "--apply")[2]["retired"], [])
+        self.assertTrue(path.is_dir())
+
+    def test_completion_and_queued_retirement_require_attached_branch(self):
+        path = self.allocate("detach")
+        self.assertEqual(self.run_tool("complete", str(path))[0], 0)
+        sh(path, "switch", "--detach")
+        self.age(path)
+        code, _, err = self.run_tool("complete", str(path))
+        self.assertEqual(code, 1)
+        self.assertIn("attached branch", err)
+        private = Path(sh(path, "rev-parse", "--absolute-git-dir"))
+        marker = private / wt.COMPLETION_FILE
+        record = json.loads(marker.read_text())
+        record["branch"] = None
+        marker.write_text(json.dumps(record))
+        _, _, receipt = self.retire("--completed", "--apply")
+        self.assertEqual(receipt["retired"], [])
+        self.assertTrue(path.is_dir())
 
     def test_pathfinder_worktrees_kept_without_claim_ref(self):
         unclaimed = self.main / ".pathfinder" / "worktrees" / "T-2"

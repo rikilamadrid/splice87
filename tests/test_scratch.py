@@ -171,7 +171,9 @@ class JobDirs(unittest.TestCase):
 
     def test_run_cli(self):
         env = dict(os.environ, SPLICE87_SCRATCH_ROOT=str(ROOT))
-        py = "import os; open(os.path.join(os.environ['SPLICE87_JOB_DIR'], 'f'), 'wb').write(b'0' * %d)"
+        py = ("import os, tempfile; "
+              "assert tempfile.gettempdir() == os.environ['SPLICE87_JOB_DIR']; "
+              "open(os.path.join(tempfile.gettempdir(), 'f'), 'wb').write(b'0' * %d)")
         ok = subprocess.run([sys.executable, str(SKILL / "scripts" / "scratch.py"), "run", "--name", "ok",
                              "--budget-gib", "0.01", "--storage-override", "--", sys.executable, "-c", py % 1000],
                             capture_output=True, text=True, env=env)
@@ -222,6 +224,23 @@ class ConfiguredScratchRoot(unittest.TestCase):
         root.mkdir()
         self.configure(root, role="active-productions")
         self.assertEqual(SC.scratch_choice()["source"], "default")
+
+    def test_an_explicit_unmounted_volume_refuses(self):
+        standin = self.vols / "Detached" / "Jobs"
+        standin.mkdir(parents=True)
+        with self.assertRaisesRegex(S.StorageRefused, "not mounted"):
+            with SC.job_dir("stand-in", root=standin, override=True):
+                self.fail("job used an internal stand-in")
+        self.assertEqual(list(standin.iterdir()), [])
+
+    def test_a_child_symlink_cannot_escape_the_mounted_volume(self):
+        mount = self.vols / "Drive"
+        mount.mkdir()
+        link = mount / "Jobs"
+        link.symlink_to(self.base)
+        with mock.patch.object(os.path, "ismount", return_value=True):
+            self.assertIn("leaves its mounted volume", SC.scratch_problems({
+                "path": link, "source": "explicit", "root": None})[0])
 
     def test_a_missing_scratch_drive_refuses_instead_of_falling_back(self):
         root = self.base / "Gone Drive" / "Scratch"

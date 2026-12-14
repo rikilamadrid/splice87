@@ -50,6 +50,69 @@ class ConnectorIdentity(unittest.TestCase):
                 self.assertTrue(premiere_client.simulated_connector(client))
 
 
+class ExportProgress(unittest.TestCase):
+    def setUp(self):
+        sys.path.insert(0, str(SKILL / "scripts"))
+        import premiere_client
+        self.client = premiere_client
+
+    def test_activity_is_sampled_without_calling_the_panel_or_claiming_completion(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(self.client.time, "monotonic", return_value=0) as clock:
+            out = Path(tmp) / "render.mov"
+            out.write_bytes(b"old")
+            observation = self.client.ExportObservation("export_sequence", str(out))
+            with contextlib.redirect_stderr(io.StringIO()) as log:
+                clock.return_value = self.client.EXPORT_OBSERVE_INTERVAL
+                observation.sample()
+                self.assertIn("output change unobserved", log.getvalue())
+                out.write_bytes(b"new output")
+                clock.return_value += self.client.EXPORT_OBSERVE_INTERVAL
+                observation.sample()
+            self.assertIn("output 10 bytes", log.getvalue())
+            error = observation.unconfirmed("no reply", 4)
+            self.assertIn("export outcome unconfirmed", str(error))
+            self.assertIn("may still be encoding", str(error))
+
+    def test_fake_export_transport_errors_keep_bytes_and_send_the_export_once(self):
+        for reply, code in (
+            ("Premiere Pro did not answer within 60s (exportSequence).", 4),
+            ("The Premiere Pro panel disconnected", 5),
+            ("eof", 5),
+            ("The export preset is invalid", 2),
+        ):
+            with self.subTest(reply=reply), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                out = root / "render.mov"
+                log = root / "mcp.jsonl"
+                env = {"FAKE_EXPORT_REPLY": reply, "FAKE_LOG": str(log), "FILM_EDITOR_HOME": str(root)}
+                with mock.patch.dict(os.environ, env, clear=True):
+                    with self.client.Client(sys.executable, FAKE, denied=set(), project=root) as connector:
+                        with self.assertRaises(self.client.ClientError) as caught:
+                            connector.call_json("export_sequence", outputPath=str(out))
+                self.assertEqual(caught.exception.code, code)
+                self.assertEqual(out.read_bytes(), b"synthetic encode bytes")
+                calls = [json.loads(row) for row in log.read_text().splitlines()]
+                self.assertEqual([x["params"]["name"] for x in calls if x["method"] == "tools/call"], ["export_sequence"])
+                if code == 2:
+                    self.assertIn(reply, str(caught.exception))
+                    self.assertNotIn("unconfirmed", str(caught.exception))
+                else:
+                    self.assertIn("export outcome unconfirmed", str(caught.exception))
+                    self.assertIn("output 22 bytes", str(caught.exception))
+
+    def test_local_deadline_without_output_does_not_diagnose_an_export_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            connector = self.client.Client(sys.executable, FAKE, denied=set(), project=root)
+            with mock.patch.object(connector, "_send"), mock.patch.object(connector, "_storage"):
+                with self.assertRaises(self.client.ClientError) as caught:
+                    connector.call_json("export_sequence", _timeout=0.01, outputPath=str(root / "render.mov"))
+            self.assertEqual(caught.exception.code, 4)
+            self.assertIn("export outcome unconfirmed", str(caught.exception))
+            self.assertIn("output change unobserved", str(caught.exception))
+            self.assertNotIn("modal dialog", str(caught.exception))
+
+
 class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="fe-prc-"))

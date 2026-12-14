@@ -443,6 +443,18 @@ class Recorded(unittest.TestCase):
         self.assertEqual(self.runs()["run1.a:2"]["mechanism"], "inline")
         self.assertEqual(self.runs()["run1.a:2"]["status"], "done")
 
+    def test_failed_task_cannot_allocate_a_third_retry(self):
+        self.dispatch()
+        self.st("start", "a", "--inline")
+        for _ in range(2):
+            self.st("fail", "a", "--summary", "attempt exited without an output")
+            self.st("start", "a", "--retry", "--inline")
+        self.st("fail", "a", "--summary", "attempt exited without an output")
+        self.assertIn("exhausted its 2 retries", self.st("start", "a", "--retry", "--inline", ok=2))
+        runs = self.runs()
+        self.assertEqual(list(runs), ["run1.a", "run1.a:2", "run1.a:3"])
+        self.assertTrue(all(run["status"] == "failed" for run in runs.values()))
+
     def test_thresholds_disable_new_workers_and_handoff_keeps_existing_evidence(self):
         from session_checkpoint import allowance, snapshot, location
         self.dispatch()

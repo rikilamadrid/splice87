@@ -26,8 +26,10 @@ Exit codes: 0 ok, 1 usage, 2 refused (denied tool) or tool error, 3 connector no
 import argparse
 import fnmatch
 import json
+import math
 import os
 import queue
+import stat
 import subprocess
 import sys
 import threading
@@ -42,6 +44,8 @@ SERVER_NAME = "premiere-connector"
 PREFIX = f"mcp__{SERVER_NAME}__"
 PROTOCOL = "2024-11-05"
 INIT_TIMEOUT = 20.0
+EXPORT_OBSERVE_INTERVAL = 15.0
+BLOCKING_EXPORTS = frozenset({"export_sequence", "export_audio"})
 
 TIMEOUT_DIAGNOSIS = (
     "Premiere did not answer {tool} within {secs:g}s. Possible causes include a modal dialog (save, offline media, "
@@ -61,6 +65,59 @@ class ClientError(Exception):
     def __init__(self, message, code):
         super().__init__(message)
         self.code = code
+
+
+class ExportObservation:
+    """Observe the requested output while the single blocking export RPC is in flight."""
+
+    def __init__(self, tool, output):
+        self.tool = tool
+        self.output = Path(output) if isinstance(output, str) and os.path.isabs(output) else None
+        self.started = time.monotonic()
+        self.next_sample = self.started + EXPORT_OBSERVE_INTERVAL
+        self.last_change = None
+        self.previous = self.signature()
+
+    def signature(self):
+        if self.output is None:
+            return None
+        try:
+            info = self.output.lstat()
+        except OSError:
+            return None
+        if stat.S_ISREG(info.st_mode):
+            return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+        return None
+
+    def evidence(self, now):
+        current = self.signature()
+        if current is not None and current != self.previous:
+            self.last_change = now
+        self.previous = current
+        if current is not None and self.last_change is not None:
+            return f"output {current[2]:,} bytes, last observed file change {now - self.last_change:.0f}s ago"
+        return "output change unobserved (the encoder may buffer or use a temporary file)"
+
+    def sample(self):
+        now = time.monotonic()
+        if now >= self.next_sample:
+            self.next_sample = now + EXPORT_OBSERVE_INTERVAL
+            print(f"{self.tool}: waiting for Premiere ({now - self.started:.0f}s elapsed), {self.evidence(now)}",
+                  file=sys.stderr, flush=True)
+
+    def unconfirmed(self, reason, code):
+        return ClientError(f"{self.tool}: export outcome unconfirmed ({reason}). {self.evidence(time.monotonic())}. "
+                           "Premiere may still be encoding or may have completed. Inspect the encoder and verify "
+                           "the rendered file after it closes. Do not retry the export or restart Premiere on "
+                           "connector evidence alone.", code)
+
+    def check_connector_error(self, message):
+        # prmcp's bridge can report its own timeout or an in-flight socket disconnect before our RPC deadline.
+        msg = message.lower()
+        if "premiere pro did not answer within " in msg:
+            raise self.unconfirmed("Premiere bridge timed out", 4)
+        if "premiere pro panel disconnected" in msg:
+            raise self.unconfirmed("Premiere panel disconnected", 5)
 
 
 def is_storage_sensitive(tool):
@@ -258,26 +315,37 @@ class Client:
     def _request(self, method, params, timeout, label, tool):
         self.next_id += 1
         rid = self.next_id
+        secs = self.timeout if timeout is None else timeout
+        export = None
         if method == "tools/call":
             if is_storage_sensitive(tool):
                 require_storage_ready(self.project, tool)
             self._storage("save" if tool == "save_project" else "send")
+            if tool in BLOCKING_EXPORTS:
+                if not math.isfinite(secs) or secs <= 0:
+                    raise ClientError("export connector deadline must be positive and finite", 1)
+                export = ExportObservation(tool, ((params or {}).get("arguments") or {}).get("outputPath"))
         self._send({"jsonrpc": "2.0", "id": rid, "method": method, **({"params": params} if params is not None else {})})
         if method == "tools/call":
             self.sent_calls += 1
-        secs = self.timeout if timeout is None else timeout
         end = time.monotonic() + secs
         while True:
             self._storage()
             left = end - time.monotonic()
             if left <= 0:
+                if export:
+                    raise export.unconfirmed(f"no connector reply within {secs:g}s", 4)
                 raise ClientError(TIMEOUT_DIAGNOSIS.format(tool=label or method, secs=secs), 4)
+            if export:
+                export.sample()
             try:
                 line = self.lines.get(timeout=min(left, 1.0))
             except queue.Empty:
                 continue
             self._storage()
             if line is None:
+                if export:
+                    raise export.unconfirmed("connector server exited before replying", 5)
                 raise ClientError("the connector server exited" + self._tail(), 5)
             try:
                 msg = json.loads(line)
@@ -287,8 +355,15 @@ class Client:
                 continue                     # server notifications and stale replies
             if "error" in msg:
                 err = msg["error"]
+                if export:
+                    export.check_connector_error(str(err.get("message", "")))
                 raise ClientError(f"{label or method}: server error {err.get('code')}: {err.get('message')}", 2)
-            return msg.get("result", {})
+            result = msg.get("result", {})
+            if export and result.get("isError"):
+                for content in result.get("content", []):
+                    if content.get("type") == "text":
+                        export.check_connector_error(content.get("text", ""))
+            return result
 
     def list_tools(self):
         return [t["name"] for t in self.request("tools/list", label="tools/list").get("tools", [])]
