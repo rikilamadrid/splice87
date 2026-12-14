@@ -69,7 +69,8 @@ def scratch_choice(policy=None, roots_file=None):
         return {"path": Path(roots[0]["path"]), "source": "storage-roots", "root": roots[0]}
     if policy is None:
         try:
-            except SystemExit:
+            policy = storage.load_policy()
+        except SystemExit:
             policy = {}
     configured = (policy or {}).get("job_scratch_root")
     if configured:
