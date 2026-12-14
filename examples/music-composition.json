@@ -1,0 +1,16 @@
+{
+  "size": [320, 180],
+  "fps": 24,
+  "music": "master.wav",
+  "beats": [0, 1, 2, 3],
+  "views": {
+    "wide": {"file": "camera-a.mp4"},
+    "detail": {"file": "camera-a.mp4", "center": [0.72, 0.42], "zoom": 2},
+    "angle": {"file": "camera-b.mp4", "offset": 0.18}
+  },
+  "cuts": [
+    {"beat": 0, "views": ["wide"], "color_beats": [0, 1]},
+    {"beat": 1, "views": ["detail", "angle"], "point": [0.68, 0.33]},
+    {"beat": 2, "views": ["wide"], "type_mask": "title.pgm", "waveform": true}
+  ]
+}
