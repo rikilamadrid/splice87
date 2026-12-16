@@ -15,6 +15,10 @@ imports and renders, after export + QA, at handoff). See references/storage.md.
   storage.py relocate-plan  --project ROOT [--project ROOT ...] [--out FILE]   vault-first placement (storage_relocate.py)
   storage.py relocate-apply --plan FILE --yes [--limit N]
   storage.py status   --project ROOT [--need-gb N]
+  storage.py authorise-override --project ROOT --basis "the owner's words" [--by NAME] [--ledger-id R42]
+                      [--scope internal-reserve] [--expires YYYY-MM-DD]     record the owner's storage authorisation
+  storage.py revoke-override --project ROOT --reason "..." [--by NAME]     the owner lifted it (kept in history)
+  storage.py show-override   --project ROOT [--json]                      the record, free space and the OS floor
   storage.py estimate --project ROOT --minutes M --res 1920x1080|1080x1920 [--prores [hq|422|4444]] [--copies N]
   storage.py audit    --project ROOT [--extra PATH ...] [--json]
   storage.py verify-export MASTER EXPORT
@@ -35,6 +39,15 @@ Policy: FILM_EDITOR_STORAGE_POLICY, else FILM_EDITOR_HOME/storage-policy.json, e
 (tiers healthy >= 80 GB, warning < 60, restricted < 40, critical < 25 GB free on the internal volume; disk-intensive
 jobs are refused at restricted and critical unless --override is given). Free space is read with statvfs (what the
 filesystem can allocate), never summed with du.
+
+Owner-authorised override (references/storage.md, "Owner-authorised storage override"): when the owner explicitly
+authorises a production to continue below the internal reserve, `authorise-override` writes
+<production>/.film-editor/storage-override.json (cross-referenced to a hard `other` requirement in the production's
+ledger, editing/brief.json). From then on `gate`, `gate_or_exit`, `watch`, `preflight` and every tool built on them
+apply it automatically to any job whose target, project or $SPLICE87_PRODUCTION lies in that production and report
+OVERRIDE (authorised by ...), never BLOCKED. The OS floor (`os_floor_gb`, default 30 GB internal) is never
+overridable: any override is refused below it, or when the job's estimated need exceeds free space minus the floor.
+Productions without a record behave exactly as before.
 
 Exit codes: 0 ok, 2 refused (tier, gate, vault identity, plan/apply), 1 usage/internal error.
 """
@@ -79,6 +92,7 @@ DEFAULT_POLICY = {
     "hygiene_age_days": 1,
     "job_scratch_root": None,                         # scratch.py job folders; None: $TMPDIR/splice87-jobs
     "per_device_io_jobs": 1,                          # adopted I/O-intensive jobs sharing one filesystem device
+    "os_floor_gb": 30,                                # internal free space no override ever goes below (OS safeguard)
 }
 DISK_JOBS = {"export", "render", "package", "import", "extract", "download", "scratch"}   # scratch: scratch.py job dirs
 IN_USE_SECONDS = 3600
@@ -172,10 +186,204 @@ class StorageRefused(Exception):
     pass
 
 
-def gate(target, job, need_gb=0.0, override=False, policy=None, internal=None, quiet=False):
+# ---------------------------------------------------------------- owner-authorised override (per production)
+OVERRIDE_FILE = "storage-override.json"
+OVERRIDE_SCOPES = ("internal-reserve",)     # what an owner's authorisation lifts: the internal reserve, nothing else
+PRODUCTION_ENV = "SPLICE87_PRODUCTION"      # the production a worker acts for (heavy_queue sets it for its jobs)
+DEFAULT_OS_FLOOR_GB = 30.0
+_POSITIVE = re.compile(r"\b(authori[sz]e[sd]?|authori[sz]ation|override|overrid(e|ing)|continu(e|ing)|proceed|go ahead|"
+                       r"carry on|keep going|resume|allow(ed)?|approve[sd]?|permission|you (may|can)|ok to|okay to|"
+                       r"fine to|sigue|continúa|continua|adelante|autorizo|autoriza)\b", re.I)
+_STORAGE = re.compile(r"\b(reserve|storage|disk|disc|space|free|gib|gb|ssd|internal|almacenamiento|espacio|disco|"
+                      r"reserva)\b", re.I)
+_NEGATED = re.compile(r"\b(do not|don't|dont|never|not|no)\s+(\w+\s+){0,2}(authori[sz]e|override|continue|proceed|"
+                      r"go ahead|resume|allow)\b|\bno\s+(continúes|sigas)\b", re.I)
+
+
+def os_floor_gb(pol=None):
+    """The internal free space below which nothing is ever overridden (the operating system needs it)."""
+    try:
+        return max(0.0, float((pol or {}).get("os_floor_gb", DEFAULT_OS_FLOOR_GB)))
+    except (TypeError, ValueError):
+        return DEFAULT_OS_FLOOR_GB
+
+
+def recognise_authorisation(text):
+    """Does TEXT read as the owner's explicit authorisation to continue below the storage reserve? Returns
+    {'explicit': bool, 'why': str}. It needs an authorising word and a storage word, and no negation of the
+    authorisation ("do not continue"). A heuristic for recording, never a substitute for the owner's words."""
+    t = " ".join(str(text or "").split())
+    if len(t) < 8:
+        return {"explicit": False, "why": "no words quoted"}
+    if _NEGATED.search(t):
+        return {"explicit": False, "why": f"the words negate the authorisation ({_NEGATED.search(t).group(0)!r})"}
+    pos, sto = _POSITIVE.search(t), _STORAGE.search(t)
+    if not pos:
+        return {"explicit": False, "why": "no authorising word (authorise, override, continue, proceed, go ahead ...)"}
+    if not sto:
+        return {"explicit": False, "why": "the words do not mention storage (reserve, disk, space, GiB ...)"}
+    return {"explicit": True, "why": f"authorises ({pos.group(0)!r}) and names storage ({sto.group(0)!r})"}
+
+
+def production_of(path):
+    """The production folder holding PATH: the nearest existing ancestor with a real `.film-editor` folder (never
+    the home folder, whose ~/.film-editor is the data home). None outside every production."""
+    if not path:
+        return None
+    try:
+        p = Path(path).expanduser().absolute()
+    except (OSError, RuntimeError):
+        return None
+    home = Path.home()
+    for cand in [p, *p.parents]:
+        if cand == home or cand == cand.parent:
+            continue
+        meta = cand / ".film-editor"
+        try:
+            if meta.is_dir() and not meta.is_symlink():
+                return cand
+        except OSError:
+            continue
+    return None
+
+
+def override_path(root):
+    return Path(root) / ".film-editor" / OVERRIDE_FILE
+
+
+def _expiry(value):
+    """ISO date (valid through the end of that day, local time) or ISO datetime -> aware datetime."""
+    if value in (None, ""):
+        return None
+    s = str(value).strip()
+    try:
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", s):
+            d = dt.date.fromisoformat(s)
+            return dt.datetime.combine(d, dt.time(23, 59, 59)).astimezone()
+        x = dt.datetime.fromisoformat(s)
+        return x if x.tzinfo else x.astimezone()
+    except ValueError:
+        raise ValueError(f"expiry {value!r} is not an ISO date (YYYY-MM-DD) or datetime")
+
+
+def read_override(root, now=None):
+    """The production's override record with its state: active | revoked | expired | invalid | absent."""
+    root = Path(root)
+    f = override_path(root)
+    if not f.is_file():
+        return {"state": "absent", "path": str(f)}
+    try:
+        rec = json.loads(f.read_text())
+        if not isinstance(rec, dict):
+            raise ValueError("not an object")
+    except (OSError, ValueError) as e:
+        return {"state": "invalid", "path": str(f), "why": f"unreadable ({e})"}
+    out = dict(rec, path=str(f))
+    problems = []
+    if rec.get("kind") != "storage-override":
+        problems.append("kind is not storage-override")
+    if rec.get("scope") not in OVERRIDE_SCOPES:
+        problems.append(f"scope {rec.get('scope')!r} is not one of {', '.join(OVERRIDE_SCOPES)}")
+    if not str(rec.get("authorised_by") or "").strip() or not str(rec.get("basis") or "").strip():
+        problems.append("authorised_by and basis (the owner's words) are required")
+    try:
+        same = os.path.realpath(str(rec.get("production") or "")) == os.path.realpath(root)
+    except (OSError, ValueError):
+        same = False
+    if not same:
+        problems.append(f"recorded for {rec.get('production')!r}, not this production (a copied record is not valid)")
+    if problems:
+        out.update(state="invalid", why="; ".join(problems))
+        return out
+    if rec.get("status") == "revoked":
+        out["state"] = "revoked"
+        return out
+    try:
+        exp = _expiry(rec.get("expires"))
+    except ValueError as e:
+        out.update(state="invalid", why=str(e))
+        return out
+    if exp and (now or dt.datetime.now().astimezone()) > exp:
+        out.update(state="expired", why=f"expired {rec.get('expires')}")
+        return out
+    out["state"] = "active" if rec.get("status", "active") == "active" else "invalid"
+    if out["state"] == "invalid":
+        out["why"] = f"status {rec.get('status')!r}"
+    elif rec.get("ledger_id"):
+        item = _ledger_item(root, rec["ledger_id"])
+        if item is False:
+            out.update(state="withdrawn", why=f"its ledger entry {rec['ledger_id']} is no longer in the ledger")
+        elif item is not None and str(item.get("status") or "active").lower() != "active":
+            out.update(state="withdrawn", why=f"its ledger entry {rec['ledger_id']} is {item.get('status')}")
+    return out
+
+
+def _ledger_item(root, item_id):
+    """The production ledger's entry ITEM_ID; False when the readable ledger no longer has it; None when the brief
+    cannot be read (an unreadable brief never silently ends the owner's authorisation)."""
+    try:
+        doc = json.loads((Path(root) / "editing" / "brief.json").read_text())
+        items = (doc.get("requirements") or {}).get("items") if isinstance(doc, dict) else None
+        items = items if isinstance(items, list) else (doc.get("requirements") if isinstance(doc.get("requirements"), list) else [])
+        return next((i for i in items if isinstance(i, dict) and i.get("id") == item_id), False)
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def override_label(rec):
+    """'OVERRIDE (authorised by <owner>, 2026-12-16, ledger R42)'."""
+    bits = [str(rec.get("authorised_by") or "the owner"), str(rec.get("at") or "")[:10]]
+    if rec.get("ledger_id"):
+        bits.append(f"ledger {rec['ledger_id']}")
+    if rec.get("expires"):
+        bits.append(f"until {rec['expires']}")
+    return "OVERRIDE (authorised by " + ", ".join(b for b in bits if b) + ")"
+
+
+def override_for(target=None, project=None, env=None):
+    """The active owner override that applies to a job, or None. A target inside a production is ruled by that
+    production alone (another production's record never leaks onto it); a target outside every production (job
+    scratch, caches, a staging folder) takes the record of the job's project, else of $SPLICE87_PRODUCTION."""
+    env = os.environ if env is None else env
+    owner = production_of(target) if target else None
+    if owner is None and project:        # the job names its production: that production alone decides
+        owner = production_of(project) or Path(project)
+    if owner is None and env.get(PRODUCTION_ENV):
+        owner = production_of(env[PRODUCTION_ENV]) or Path(env[PRODUCTION_ENV])
+    if owner is None:
+        return None
+    rec = read_override(owner)
+    return rec if rec["state"] == "active" else None
+
+
+def floor_problem(free_gb, need_gb, floor_gb):
+    """Why the OS floor refuses (never overridable), or None."""
+    if free_gb < floor_gb:
+        return (f"the internal volume has {free_gb:.1f} GiB free, below the OS floor ({floor_gb:g} GiB): the operating "
+                "system needs it")
+    if need_gb and need_gb > free_gb - floor_gb:
+        return (f"the job needs {need_gb:.1f} GiB but only {max(0.0, free_gb - floor_gb):.1f} GiB is free above the OS "
+                f"floor ({free_gb:.1f} GiB free, floor {floor_gb:g} GiB)")
+    return None
+
+
+def override_state(root, pol=None, internal_free_gb=None):
+    """For status lines: {'active', 'record', 'label', 'internal_free_gb', 'floor_gb', 'above_floor'}."""
+    pol = pol or load_policy()
+    rec = read_override(root) if root else {"state": "absent"}
+    free = internal_free_gb if internal_free_gb is not None else disk(internal_volume())["free_gb"]
+    floor = os_floor_gb(pol)
+    return {"active": rec["state"] == "active", "state": rec["state"], "record": rec,
+            "label": override_label(rec) if rec["state"] == "active" else None,
+            "internal_free_gb": round(free, 1), "floor_gb": floor, "above_floor": free >= floor}
+
+
+def gate(target, job, need_gb=0.0, override=False, policy=None, internal=None, quiet=False, project=None):
     """Refuse a disk-intensive job (export, render, package, import, extract, download) that would write to a
     volume in a refused tier, or leave it below critical. Returns the measurement; raises StorageRefused.
-    `override` (the director's explicit word) lets the job run and says so."""
+    `override` (the director's explicit word) lets the job run and says so. An active owner record for the job's
+    production (override_for: the target's production, else `project`, else $SPLICE87_PRODUCTION) lifts the
+    internal reserve the same way, without a flag. No override ever goes below the OS floor (os_floor_gb)."""
     if job not in DISK_JOBS:
         raise ValueError(f"unknown job {job!r}; one of {sorted(DISK_JOBS)}")
     pol = policy or load_policy()
@@ -194,12 +402,13 @@ def gate(target, job, need_gb=0.0, override=False, policy=None, internal=None, q
     t = pol["tiers_gb"]
     tier = tier_of(d["free_gb"], t) if internal_target else "external"
     after = d["free_gb"] - (need_gb or 0)
-    why = None
+    why, reserve = None, False
     if internal_target and tier in pol["refuse_at"]:
-        why = (f"the internal volume is {tier.upper()} ({d['free_gb']:.1f} GB free; {tier} < "
-               f"{t[tier]} GB): no {job} until space is recovered")
+        why, reserve = (f"the internal volume is {tier.upper()} ({d['free_gb']:.1f} GB free; {tier} < "
+                        f"{t[tier]} GB): no {job} until space is recovered"), True
     elif internal_target and need_gb and after < t["critical"]:
-        why = f"{job} needs {need_gb:.1f} GB and would leave {after:.1f} GB, below critical ({t['critical']} GB)"
+        why, reserve = (f"{job} needs {need_gb:.1f} GB and would leave {after:.1f} GB, below critical "
+                        f"({t['critical']} GB)"), True
     elif w["root"] is not None and need_gb and after < w["root"]["min_free_gib"]:
         why = (f"{job} needs {need_gb:.1f} GB on {p} and would leave {after:.1f} GB, below the production root's "
                f"floor ({w['root']['min_free_gib']:g} GiB)")
@@ -208,12 +417,34 @@ def gate(target, job, need_gb=0.0, override=False, policy=None, internal=None, q
                f"({pol['external_min_free_gb']} GB)")
     root_floor = w["root"]["min_free_gib"] if w["root"] is not None else 0
     floor = max(root_floor, t["critical"] if internal_target else pol["external_min_free_gb"])
+    os_floor = os_floor_gb(pol)
+    record = override_for(p, project) if (why and reserve and not override) else None
     res = {"floor_gib": floor, "job": job, "target": str(p), "device": d["device"], "internal": internal_target, "tier": tier, "free_gb": round(d["free_gb"], 1),
-           "need_gb": need_gb or 0, "refused": bool(why), "why": why, "override": bool(why and override)}
-    if why and not override:
+           "need_gb": need_gb or 0, "refused": bool(why), "why": why, "override": bool(why and (override or record)),
+           "os_floor_gib": os_floor, "authorised_by": None, "override_record": None}
+    if why and not (override or record):
         raise StorageRefused(f"storage: REFUSED — {why}. Recover space (`storage.py relocate-plan`, `plan`, "
-                             "`hygiene`), or pass --storage-override if the director explicitly says to run it anyway.")
-    if why and not quiet:
+                             "`hygiene`), or, when the owner explicitly authorises this production to continue below "
+                             "the reserve, record it once with `storage.py authorise-override` (or pass "
+                             "--storage-override for this one job).")
+    if why and internal_target:              # the OS floor: never overridable, by a flag or by the owner's record
+        hard = floor_problem(d["free_gb"], need_gb or 0, os_floor)
+        if hard:
+            raise StorageRefused(f"storage: REFUSED — {hard}. Not overridable, even with the owner's authorisation: "
+                                 "recover space (`storage.py relocate-plan`, `plan`, `hygiene`).")
+        res["floor_gib"] = max(root_floor, os_floor)      # what the shared ledger must still keep free
+    if record and w["root"] is not None and need_gb and after < w["root"]["min_free_gib"]:
+        raise StorageRefused(f"storage: REFUSED — {job} needs {need_gb:.1f} GB on {p} and would leave {after:.1f} GB, "
+                             f"below the production root's floor ({w['root']['min_free_gib']:g} GiB); the owner's "
+                             "override lifts only the internal reserve")
+    if record:
+        res.update(authorised_by=record.get("authorised_by"), override_record=record["path"],
+                   label=override_label(record))
+        if not quiet:
+            print(f"storage: {override_label(record)} — {why}; running under the owner's authorisation for "
+                  f"{Path(record['path']).parents[1].name}; OS floor {os_floor:g} GiB kept "
+                  f"({d['free_gb']:.1f} GiB free)", file=sys.stderr)
+    elif why and not quiet:
         print(f"storage: OVERRIDE — {why}; running because the override was given", file=sys.stderr)
     return res
 
@@ -234,12 +465,13 @@ def vault_first(target, job, override=False, internal=None):
     return why
 
 
-def gate_or_exit(target, job, need_gb=0.0, override=False):
+def gate_or_exit(target, job, need_gb=0.0, override=False, project=None):
     """For entry points: the tier gate (and vault-first placement for extraction and downloads); a refusal is
-    printed and exits 2."""
+    printed and exits 2. `project` names the production the job works for when the target lies outside it, so the
+    owner's override record (if any) applies."""
     try:
         vault_first(target, job, override)
-        return gate(target, job, need_gb, override)
+        return gate(target, job, need_gb, override, project=project)
     except StorageRefused as e:
         print(str(e), file=sys.stderr)
         sys.exit(2)
@@ -247,7 +479,9 @@ def gate_or_exit(target, job, need_gb=0.0, override=False):
 
 def add_override(parser):
     parser.add_argument("--storage-override", action="store_true",
-                        help="run although the storage gate refuses (only on the director's explicit word)")
+                        help="run this one job although the storage gate refuses (only on the director's explicit "
+                             "word; a standing owner authorisation is `storage.py authorise-override`); never below "
+                             "the OS floor")
 
 
 ACTIONS = {
@@ -266,12 +500,26 @@ def cmd_status(a):
     tr = tier_of(d["free_gb"], t)
     print(f"volume      : {d['free_gb']:.1f} GB free of {d['total_gb']:.0f} GB ({100 * d['used_gb'] / d['total_gb']:.0f}% used)")
     print(f"tiers (GB)  : healthy ≥{t['healthy']} · warning <{t['warning']} · restricted <{t['restricted']} · critical <{t['critical']}")
-    print(f"storage tier: {tr.upper()} — {ACTIONS[tr]}")
-    rc = 2 if tr in load_policy()["refuse_at"] else 0
+    pol = load_policy()
+    ov = override_state(root, pol)
+    refused = tr in pol["refuse_at"]
+    if refused and ov["active"] and ov["above_floor"]:
+        print(f"storage tier: {tr.upper()} — {ov['label']}: the owner authorised this production below the reserve; "
+              f"OS floor {ov['floor_gb']:g} GiB kept ({ov['internal_free_gb']:.1f} GiB free internally)")
+        refused = False
+    else:
+        print(f"storage tier: {tr.upper()} — {ACTIONS[tr]}")
+    rc = 2 if refused else 0
     if a.need_gb:
         after = d["free_gb"] - a.need_gb
-        ok = after >= t["critical"]
-        print(f"render gate : need {a.need_gb:.1f} GB → {after:.1f} GB left → {'OK' if ok else 'REFUSE (would end below critical)'}")
+        if ov["active"] and is_internal(root):
+            hard = floor_problem(d["free_gb"], a.need_gb, ov["floor_gb"])
+            ok = hard is None
+            print(f"render gate : need {a.need_gb:.1f} GB → {after:.1f} GB left → "
+                  + ("OK (owner override; OS floor kept)" if ok else f"REFUSE ({hard})"))
+        else:
+            ok = after >= t["critical"]
+            print(f"render gate : need {a.need_gb:.1f} GB → {after:.1f} GB left → {'OK' if ok else 'REFUSE (would end below critical)'}")
         rc = max(rc, 0 if ok else 2)
     return rc
 
@@ -1074,7 +1322,23 @@ def preflight(root, pol, extra_productions=(), minutes=None, res="1920x1080", va
             notes.append(f"{m['prproj']}: {m['missing']} of {m['references']} references offline"
                          + (f" ({m['relocated_unmounted']} relocated to an unmounted vault)" if m["relocated_unmounted"] else "")
                          + " — fine when those files were cleaned deliberately; relink only what the edit still needs")
-    if tier in pol["refuse_at"]:
+    ov = override_state(root, pol, internal["free_gb"])
+    override = None
+    if ov["state"] in ("invalid", "expired", "revoked"):
+        notes.append(f"owner storage override {ov['state']}: {ov['record'].get('why') or ov['record']['path']} — "
+                     "the default reserve applies")
+    if tier in pol["refuse_at"] and ov["active"]:
+        override = {"label": ov["label"], "authorised_by": ov["record"].get("authorised_by"),
+                    "basis": ov["record"].get("basis"), "ledger_id": ov["record"].get("ledger_id"),
+                    "record": ov["record"]["path"], "internal_free_gb": ov["internal_free_gb"],
+                    "floor_gb": ov["floor_gb"], "above_floor": ov["above_floor"]}
+        if ov["above_floor"]:
+            notes.append(f"internal volume {tier.upper()} ({internal['free_gb']:.1f} GB free), below the reserve: "
+                         f"{ov['label']} — production continues; the OS floor ({ov['floor_gb']:g} GiB) is still enforced")
+        else:
+            blockers.append(f"internal volume {internal['free_gb']:.1f} GiB free, below the OS floor ({ov['floor_gb']:g} "
+                            "GiB): not overridable, even with the owner's authorisation — recover space")
+    elif tier in pol["refuse_at"]:
         blockers.append(f"internal volume {tier.upper()}: {internal['free_gb']:.1f} GB free — renders, exports, graphics "
                         "packages, imports and archive extraction are refused until space is recovered")
     elif tier == "warning":
@@ -1087,9 +1351,10 @@ def preflight(root, pol, extra_productions=(), minutes=None, res="1920x1080", va
         notes.append(f"Film Vault not connected ({v['why']}): connect it before relocation, extraction or downloads")
     elif v["state"] == "not-registered":
         notes.append("no Film Vault registered (vault.py register): vault-first placement is unavailable")
-    target_free = v["free_gb"] if vroot else (internal["free_gb"] - t["critical"])
+    above = "the OS floor" if override else "critical"
+    target_free = v["free_gb"] if vroot else (internal["free_gb"] - (ov["floor_gb"] if override else t["critical"]))
     if est["total_gb"] > target_free:
-        notes.append(f"estimated need {est['total_gb']:.1f} GB exceeds what {'the vault' if vroot else 'the internal volume above critical'} "
+        notes.append(f"estimated need {est['total_gb']:.1f} GB exceeds what {'the vault' if vroot else 'the internal volume above ' + above} "
                      f"can take ({target_free:.1f} GB)")
     for g in dups[:20]:
         notes.append(f"duplicate {g['waste_gb']:.2f} GB recoverable: " + " = ".join(g["paths"][:3]))
@@ -1105,7 +1370,8 @@ def preflight(root, pol, extra_productions=(), minutes=None, res="1920x1080", va
             "project_volume": {"free_gb": round(project_disk["free_gb"], 1),
                                "internal": project_disk["device"] == internal["device"]},
             "tiers_gb": t, "vault": v, "estimate": est, "duplicates": dups, "paths": paths, "offline_references": offline,
-            "lifecycle": lifecycle, "blockers": blockers, "notes": notes, "ready": not blockers}
+            "lifecycle": lifecycle, "blockers": blockers, "notes": notes, "ready": not blockers,
+            "override": override, "os_floor_gb": ov["floor_gb"]}
 
 
 def cmd_preflight(a):
@@ -1143,7 +1409,12 @@ def cmd_preflight(a):
         print(f"NOTE: {n}")
     for b in r["blockers"]:
         print(f"BLOCKED: {b}")
-    print("storage     : " + ("READY" if r["ready"] else "RESTRICTED — no disk-intensive jobs (see BLOCKED)"))
+    o = r.get("override")
+    if o and r["ready"]:
+        print(f"storage     : {o['label'].replace('OVERRIDE (authorised', 'OVERRIDE (owner-authorised')} — internal "
+              f"{o['internal_free_gb']:.1f} GiB, floor {o['floor_gb']:g} GiB")
+    else:
+        print("storage     : " + ("READY" if r["ready"] else "RESTRICTED — no disk-intensive jobs (see BLOCKED)"))
     return 0 if r["ready"] else 2
 
 
@@ -1170,14 +1441,152 @@ def cmd_watch(a):
     return 0 if w["ok"] else 2
 
 
-def cmd_gate(a):
+def _write_json_atomic(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + f".{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(data, indent=1, ensure_ascii=False) + "\n")
+    os.replace(tmp, path)
+
+
+def authorise_override(root, basis, by="the owner", scope="internal-reserve", expires=None, ledger_id=None,
+                       explicit=False, pol=None):
+    """Record the owner's authorisation for this production (see the module notes). Writes the ledger entry (a hard
+    `other` requirement in editing/brief.json, through intent.py) unless `ledger_id` names an existing active one,
+    then <root>/.film-editor/storage-override.json cross-referenced to it. Returns the record."""
+    root = Path(root).resolve()
+    if scope not in OVERRIDE_SCOPES:
+        raise StorageRefused(f"scope must be one of {', '.join(OVERRIDE_SCOPES)}")
+    words = recognise_authorisation(basis)
+    if not words["explicit"] and not explicit:
+        raise StorageRefused(f"storage: not recorded — the quoted words do not read as an explicit authorisation "
+                             f"({words['why']}). Quote the owner's own words; pass --explicit only if they do "
+                             "authorise continuing below the reserve")
+    exp = _expiry(expires)          # validates; kept as given
+    if exp and exp < dt.datetime.now().astimezone():
+        raise StorageRefused(f"storage: not recorded — the expiry {expires} is in the past")
+    floor = os_floor_gb(pol or load_policy())
+    rel = f".film-editor/{OVERRIDE_FILE}"
+    import intent
+    note = None
+    if ledger_id:
+        try:
+            items = {i["id"]: i for i in intent.load_items(root, include_all=True)}
+        except SystemExit as e:
+            raise StorageRefused(f"storage: the production ledger cannot be read ({e})")
+        if ledger_id not in items:
+            raise StorageRefused(f"storage: {ledger_id} is not in this production's ledger (intent.py list)")
+        if items[ledger_id]["status"] != "active":
+            raise StorageRefused(f"storage: {ledger_id} is {items[ledger_id]['status']}, not active")
+        it = items[ledger_id]
+        tgt = it.get("target") if isinstance(it.get("target"), dict) else {}
+        if not (it.get("kind") == "other" and it.get("strength") == "hard"
+                and (isinstance(tgt.get("storage_override"), dict) or recognise_authorisation(it.get("text"))["explicit"])):
+            raise StorageRefused(f"storage: {ledger_id} is not a storage authorisation (a hard `other` entry with "
+                                 "the owner's storage words); it would be exempted from the film check")
+    else:
+        try:
+            ledger_id = intent.record_storage_override(root, basis, by, scope, floor, rel, expires)
+        except SystemExit as e:          # no brief yet: the record still holds; say where the ledger entry is missing
+            ledger_id, note = None, f"ledger entry not written ({e}); add it with intent.py once the brief exists"
+    old = read_override(root)
+    history = list(old.get("history") or []) if old["state"] not in ("absent", "invalid") else []
+    if old["state"] not in ("absent", "invalid"):
+        history.append({"at": dt.datetime.now().astimezone().isoformat(timespec="seconds"), "event": "replaced",
+                        "previous": {k: old.get(k) for k in ("authorised_by", "basis", "at", "status", "ledger_id",
+                                                              "expires")}})
+    rec = {"format": 1, "kind": "storage-override", "scope": scope, "status": "active", "production": str(root),
+           "authorised_by": by, "basis": basis, "at": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
+           "expires": expires or None, "ledger_id": ledger_id, "os_floor_gb": floor,
+           "recognised": words, "applies_to": ["storage.py gate/gate_or_exit/watch/preflight/status", "scratch.py",
+                                                "heavy_queue.py admission", "native_build.py", "native_finish.py",
+                                                "orchestration worker briefs", "splice.py run/resume"],
+           "history": history + [{"at": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
+                                  "event": "authorised", "by": by, "basis": basis}]}
+    if note:
+        rec["note"] = note
+    _write_json_atomic(override_path(root), rec)
+    return rec
+
+
+def revoke_override(root, reason, by="the owner"):
+    """The owner lifted the authorisation: the record stays (status revoked, history kept) and its ledger entry is
+    withdrawn. The default reserve applies again at once."""
+    root = Path(root).resolve()
+    rec = read_override(root)
+    if rec["state"] == "absent":
+        raise StorageRefused("storage: no owner override is recorded for this production")
+    rec = {k: v for k, v in rec.items() if k not in ("state", "path", "why")}
+    stamp = dt.datetime.now().astimezone().isoformat(timespec="seconds")
+    rec.update(status="revoked", revoked={"at": stamp, "by": by, "reason": reason})
+    rec.setdefault("history", []).append({"at": stamp, "event": "revoked", "by": by, "reason": reason})
+    if rec.get("ledger_id"):
+        import intent
+        try:
+            intent.withdraw_item(root, rec["ledger_id"], f"storage override revoked: {reason}", by)
+        except SystemExit as e:
+            rec["note"] = f"ledger entry {rec['ledger_id']} not withdrawn ({e})"
+    _write_json_atomic(override_path(root), rec)
+    return rec
+
+
+def cmd_authorise_override(a):
+    root = project_root(a.project)
     try:
-        r = gate(a.target, a.job, a.need_gb or 0, a.override)
+        rec = authorise_override(root, a.basis, a.by, a.scope, a.expires, a.ledger_id, a.explicit)
+    except (StorageRefused, ValueError) as e:
+        print(str(e))
+        return 2
+    print(f"storage: {override_label(rec)} recorded for {root.name}: “{rec['basis']}”")
+    print(f"record      : {override_path(root)}" + (f" (ledger {rec['ledger_id']})" if rec.get("ledger_id") else ""))
+    if rec.get("note"):
+        print(f"NOTE: {rec['note']}")
+    print(f"applies     : every gate, preflight, scratch job, heavy_queue admission, native build/finish and worker "
+          f"brief for this production, automatically; OS floor {rec['os_floor_gb']:g} GiB still enforced")
+    print("next        : resume production now; do not ask again, wait for storage recovery or start watchers")
+    return 0
+
+
+def cmd_revoke_override(a):
+    root = project_root(a.project)
+    try:
+        rec = revoke_override(root, a.reason, a.by)
     except StorageRefused as e:
         print(str(e))
         return 2
-    print(f"storage: {'OVERRIDE' if r['override'] else 'OK'} — {a.job} to {r['target']} "
-          f"({'internal ' + r['tier'] if r['internal'] else 'external'}, {r['free_gb']:.1f} GB free)")
+    print(f"storage: owner override for {root.name} revoked by {rec['revoked']['by']} ({a.reason}); the default "
+          "reserve applies again" + (f"; ledger {rec['ledger_id']} withdrawn" if rec.get("ledger_id") else ""))
+    if rec.get("note"):
+        print(f"NOTE: {rec['note']}")
+    return 0
+
+
+def cmd_show_override(a):
+    root = project_root(a.project)
+    ov = override_state(root)
+    if a.json:
+        print(json.dumps(ov, indent=1, default=str))
+        return 0
+    rec = ov["record"]
+    if ov["active"]:
+        print(f"storage     : {ov['label']} — “{rec.get('basis')}”")
+    else:
+        print(f"storage     : no active owner override ({ov['state']}"
+              + (f": {rec.get('why')}" if rec.get("why") else "") + ") — the default reserve applies")
+    print(f"internal    : {ov['internal_free_gb']:.1f} GiB free; OS floor {ov['floor_gb']:g} GiB (never overridable)"
+          + ("" if ov["above_floor"] else " — BELOW THE FLOOR: refused even with the owner's authorisation"))
+    return 0
+
+
+def cmd_gate(a):
+    try:
+        r = gate(a.target, a.job, a.need_gb or 0, a.override, project=a.project, quiet=True)
+    except StorageRefused as e:
+        print(str(e))
+        return 2
+    state = r.get("label") or ("OVERRIDE" if r["override"] else "OK")
+    print(f"storage: {state} — {a.job} to {r['target']} "
+          f"({'internal ' + r['tier'] if r['internal'] else 'external'}, {r['free_gb']:.1f} GB free"
+          + (f", OS floor {r['os_floor_gib']:g} GiB kept" if r["override"] and r["internal"] else "") + ")")
     return 0
 
 
@@ -1495,7 +1904,21 @@ def main():
     s.add_argument("--need-gb", type=float, help="also check this much room is left (the render gate)")
     s = sub.add_parser("gate", help="refuse a disk-intensive job at a refused tier")
     s.add_argument("--job", required=True, choices=sorted(DISK_JOBS)); s.add_argument("--target", required=True)
-    s.add_argument("--need-gb", type=float); s.add_argument("--override", action="store_true")
+    s.add_argument("--need-gb", type=float); s.add_argument("--override", "--storage-override", action="store_true")
+    s.add_argument("--project", help="the production the job works for (its owner override applies)")
+    s = sub.add_parser("authorise-override", aliases=["authorize-override"],
+                       help="record the owner's explicit authorisation to continue below the internal reserve")
+    s.add_argument("--project", required=True); s.add_argument("--basis", required=True, help="the owner's words, quoted")
+    s.add_argument("--by", default="the owner", help="who authorised it (the owner)")
+    s.add_argument("--scope", default="internal-reserve", choices=OVERRIDE_SCOPES)
+    s.add_argument("--expires", help="YYYY-MM-DD (through that day) or an ISO datetime; default: until revoked")
+    s.add_argument("--ledger-id", help="an existing active ledger entry (e.g. R42) instead of a new one")
+    s.add_argument("--explicit", action="store_true", help="the words authorise it although the recogniser is unsure")
+    s = sub.add_parser("revoke-override", help="the owner lifted the authorisation (history kept)")
+    s.add_argument("--project", required=True); s.add_argument("--reason", required=True)
+    s.add_argument("--by", default="the owner")
+    s = sub.add_parser("show-override", help="the production's owner override, free space and the OS floor")
+    s.add_argument("--project", required=True); s.add_argument("--json", action="store_true")
     s = sub.add_parser("inventory"); s.add_argument("--project", action="append")
     s.add_argument("--min-mb", type=float, default=200); s.add_argument("--json", action="store_true")
     s = sub.add_parser("duplicates"); s.add_argument("--project", action="append", required=True)
@@ -1516,7 +1939,9 @@ def main():
           "verify-export": cmd_verify, "apply": cmd_apply, "preflight": cmd_preflight, "gate": cmd_gate,
           "inventory": cmd_inventory, "duplicates": cmd_duplicates, "hygiene": cmd_hygiene,
           "relocate-plan": cmd_relocate_plan, "archive-dirs": cmd_archive_dirs, "relocate-apply": cmd_relocate_apply,
-          "watch": cmd_watch}[a.cmd]
+          "watch": cmd_watch, "authorise-override": cmd_authorise_override,
+          "authorize-override": cmd_authorise_override, "revoke-override": cmd_revoke_override,
+          "show-override": cmd_show_override}[a.cmd]
     sys.exit(fn(a))
 
 

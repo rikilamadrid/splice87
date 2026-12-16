@@ -261,14 +261,31 @@ def run_id(phase, tid):
     return f"{phase}.{tid}"
 
 
-def worker_prompt(t, a, pol, output):
+def storage_brief(project):
+    """The sentence every worker of a production with an owner-authorised storage override receives (or None)."""
+    if not project:
+        return None
+    try:
+        import storage
+        rec = storage.read_override(project)
+    except Exception:                      # noqa: BLE001 - no record readable: the default reserve applies
+        return None
+    if rec.get("state") != "active":
+        return None
+    return (f"Storage: {storage.override_label(rec)} for this production, below the internal reserve. Do not ask "
+            "for it again, do not wait for storage recovery and do not start storage watchers: the storage gates "
+            "apply it automatically. The OS floor still refuses; report only a new technical risk.")
+
+
+def worker_prompt(t, a, pol, output, storage=None):
     model = prompt_route(a["model"], a["effort"])
     return (f"Task {t['id']}: {t.get('title') or t['id']}. Read at most {pol['worker_files_max']} files. Return a "
             "conclusion (what you found or changed, files touched, anything blocked), not a transcript. Do not touch "
             "Premiere, a .prproj, a lease or a live Adobe application. Do not merge, release or install. "
             f"Write your conclusion to {output}: it is the one output you own. "
             "Notify the coordinator as each named deliverable is usable. If an external process starts, report its "
-            f"PID and progress path, then complete any independent part of your assignment. {model}").strip()
+            f"PID and progress path, then complete any independent part of your assignment. "
+            + (f"{storage} " if storage else "") + f"{model}").strip()
 
 
 def prompt_route(model, effort):
@@ -283,9 +300,11 @@ def refresh_prompt(item, model, effort):
     item.update(model=model, effort=effort)
 
 
-def dispatch(tasks, host="auto", ws=None, pol=None, env=None, route=None, phase=DEFAULT_PHASE):
-    """Pure planning: the run's items. Nothing is recorded here; the CLI records workers through session.py."""
+def dispatch(tasks, host="auto", ws=None, pol=None, env=None, route=None, phase=DEFAULT_PHASE, project=None):
+    """Pure planning: the run's items. Nothing is recorded here; the CLI records workers through session.py.
+    With `project`, an owner-authorised storage override of that production goes into every worker brief."""
     pol = pol or policy_with()
+    storage = storage_brief(project)
     host = detect_host(env) if host == "auto" else host
     if host not in HOSTS:
         raise PlanError(f"unknown host {host!r}")
@@ -306,13 +325,14 @@ def dispatch(tasks, host="auto", ws=None, pol=None, env=None, route=None, phase=
                               why=a["why"], depends_on=res["dependencies"][tid], status="pending",
                               needs_premiere=a["tier"] == "inline-premiere", watch=by_id[tid].get("watch"),
                               progress_seconds=int(by_id[tid].get("progress_seconds", 120)), output=output, tokens=int(by_id[tid].get("tokens") or 0) or None,
-                              prompt=worker_prompt(by_id[tid], a, pol, output) if mode == "delegate" else None)
+                              prompt=worker_prompt(by_id[tid], a, pol, output, storage) if mode == "delegate" else None)
     if any(i["progress_seconds"] < 30 for i in items.values()):
         raise PlanError("progress_seconds must be at least 30")
     return dict(schema=SCHEMA, host=host, host_call=HOSTS[host],
                 fallback=("delegation is unavailable here: every task runs inline in dependency order, one at a time"
                           if sequential else None),
                 max_concurrent=1 if sequential else max(1, res["max_concurrent_workers"]),
+                **({"storage": storage} if storage else {}),
                 skipped=res["skipped"], waiting=res["waiting"], items=items)
 
 
@@ -720,9 +740,10 @@ def main(argv=None):
             routing = str(Path(a.routing).resolve()) if a.routing else None
             digest = hashlib.sha256(Path(routing).read_bytes()).hexdigest() if routing else None
             route = make_route(routing, a.harness, a.model, a.effort, digest)
-            st = dispatch(json.loads(Path(a.tasks).read_text()), a.host, pol=pol, route=route, phase=a.phase)
             guard = session_module()
             project = str(guard.project_dir(a.project))
+            st = dispatch(json.loads(Path(a.tasks).read_text()), a.host, pol=pol, route=route, phase=a.phase,
+                          project=project)
             env = guard.environment(a.harness)
             if not guard.require_authorised(env) or guard.lease_state(guard.lease_path(project), env)[0] != "mine":
                 raise PlanError("plan dispatch requires the current project lease")

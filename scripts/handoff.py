@@ -1196,7 +1196,8 @@ def act_preflight(ctx):
     add("tools", all(tools.values()), "ffmpeg and ffprobe found" if all(tools.values())
         else "missing " + ", ".join(t for t, p in tools.items() if not p))
     res = s.resources_of(ctx.root)
-    add("storage", not res.get("blocks"), f"{res.get('free_gb', '?')} GB free ({res['tier']})")
+    add("storage", not res.get("blocks"), f"{res.get('free_gb', '?')} GB free ({res['tier']})"
+        + (f"; {res['override']}" if res.get("override") else ""))
     held = [b for b in s.blockers_of(ctx.root) if "held by another session" in b]
     add("leases", not held, "no other session holds this production" if not held else held[0])
     want = getattr(ctx.opts, "backend", None)

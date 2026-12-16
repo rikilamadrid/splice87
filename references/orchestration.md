@@ -25,7 +25,10 @@ Block an operation only for a genuine dependency:
   the vault operation lock), or a step needs an approval not yet given.
 - **Resource:** a storage tier is restricted (`storage.py preflight`), or a long verification or render saturates a
   drive. Then schedule light work (metadata discovery, web research, planning, writing) instead of waiting, and
-  defer heavy reads or renders on that drive.
+  defer heavy reads or renders on that drive. A production with an owner-authorised storage override
+  (`storage.md`, "Owner-authorised storage override") is not restricted: preflight says OVERRIDE, `dispatch --project`
+  puts the authorisation into every worker brief, and `heavy_queue.py` jobs that declare `project` are admitted
+  under it (OS floor kept). Do not ask for it again or wait for storage recovery.
 
 Isolate concurrent work: each production has its own root, scratch jobs and leases; engineering happens in its own
 worktree and branch; no two workers write the same files. Say which jobs run concurrently and why each blocked step

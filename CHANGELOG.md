@@ -6,6 +6,38 @@ All notable changes to SPLICE87 (formerly Film Editor), by Lamadrid Labs. The fo
 - **MINOR**: new backward-compatible capabilities and integrations.
 - **MAJOR**: breaking changes, with migration instructions.
 
+## 1.35.0 — 2026-12-16
+
+Release notes: [docs/releases/1.35.0.md](docs/releases/1.35.0.md).
+
+### Added
+
+- Owner-authorised storage override. When the owner explicitly authorises a production to continue below the
+  internal reserve, `storage.py authorise-override --project ROOT --by OWNER --basis "their words"` records it once:
+  a hard `other` requirement in the production ledger (or `--ledger-id` for an existing one) and
+  `<root>/.film-editor/storage-override.json`, cross-referenced. Every gate (`storage.py gate`, `gate_or_exit`,
+  `watch`, `status`), storage preflight, `scratch.py`, `heavy_queue.py` admission, `native_build.py`,
+  `native_finish.py`, `session.py` status and startup, orchestration worker briefs and `splice.py run`/`resume` apply
+  it automatically to that production and report `OVERRIDE (authorised by ...)` instead of BLOCKED. `show-override`
+  and `revoke-override` (history kept, ledger entry withdrawn) complete it; an optional expiry ends it. Productions
+  without a record behave as before.
+- A never-overridable OS floor (`os_floor_gb`, default 30 GiB internal): no override, the owner's record or the
+  per-job `--storage-override` flag, runs below it or admits a job whose estimated need exceeds free space minus it.
+- `heavy_queue.py` storage admission: a job that declares `project`, `need_gb` or `target` passes the storage gate and
+  the OS floor when it starts (a refusal is recorded, never waited on) and runs with `$SPLICE87_PRODUCTION` set.
+
+### Fixed
+
+- A mounted external scratch or production drive that is slow to answer `diskutil info` (busy with a render) no
+  longer refuses the job with "Reconnect the drive". The UUID check retries with backoff, then confirms the volume by
+  the mount fingerprint recorded when its UUID was last read (job scratch alone may also continue on its mount, with
+  the UUID reported unverified); a remounted drive without a fresh UUID, a same-name twin or a different UUID is still
+  refused.
+
+### Changed
+
+- The per-job `--storage-override` flag no longer goes below the OS floor (30 GiB free on the internal volume).
+
 ## 1.34.0 — 2026-12-14
 
 Release notes: [docs/releases/1.34.0.md](docs/releases/1.34.0.md).

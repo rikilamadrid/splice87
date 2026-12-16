@@ -43,7 +43,7 @@ Checked by searching the scripts, not assumed:
 
 | Tool | Called by | Enforced? |
 |---|---|---|
-| `storage.py` gate | `native_build`, `native_finish`, `remaster`, `plan_preview`, `motion_kit`, `takeout_*`, `yt_acquire`, `geodata`, `scratch.job_dir` | Yes: the script refuses at a restricted tier, unless the director's explicit `--storage-override` is given |
+| `storage.py` gate | `native_build`, `native_finish`, `remaster`, `plan_preview`, `motion_kit`, `takeout_*`, `yt_acquire`, `geodata`, `scratch.job_dir`, `heavy_queue` (jobs that declare `project`, `need_gb` or `target`) | Yes: the script refuses at a restricted tier, unless the director's explicit `--storage-override` is given or the production carries an owner-authorised override record (`storage.py authorise-override`); neither goes below the 30 GiB OS floor |
 | `storage.py preflight`, scratch summary | `session.py startup` and `status` | Informational: reported, never blocks |
 | `storage_plan` workload requirement | `adobe_common.run_script` (After Effects and Photoshop scripts) and the After Effects render | Yes. The Media Encoder adapter, delivery journal and demo still use the older flat 60 GiB check (`storage_check`) |
 | `resource_ledger.claim` | `motion_kit` render (reserves the render's estimated space, with margin, while it runs) and `scratch.job_dir`; claims are per disk (device), not per folder | Yes for those two |

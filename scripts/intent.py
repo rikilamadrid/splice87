@@ -252,6 +252,54 @@ def cmd_withdraw(a):
     return 0
 
 
+def record_storage_override(root, basis, by, scope, floor_gb, record, expires=None):
+    """The ledger side of an owner-authorised storage override (storage.py authorise-override): a hard `other`
+    requirement whose target names the override record. Returns its ID. `check` treats it as operational."""
+    sp = _splice()
+    out = {}
+
+    def change(doc):
+        items = ledger(doc)["items"]
+        it = {"id": _next_id(items), "kind": "other", "strength": "hard", "scope": "film", "status": "active",
+              "text": (f"Storage override (owner-authorised): continue this production below the internal storage "
+                       f"reserve; the OS floor ({floor_gb:g} GiB) stays. Basis: \u201c{basis}\u201d"
+                       + (f" Until {expires}." if expires else "")),
+              "target": {"storage_override": {"scope": scope, "record": record}},
+              "provenance": {"said_by": by, "at": now(), "source": "storage.py authorise-override"}, "history": []}
+        items.append(it)
+        out.update(it)
+
+    sp.update_brief(Path(root).resolve(), change)
+    return out["id"]
+
+
+def withdraw_item(root, item_id, reason, said_by="director"):
+    """Withdraw one active requirement (kept in history); a no-op when it is already withdrawn or superseded."""
+    sp = _splice()
+
+    def change(doc):
+        it = next((x for x in ledger(doc)["items"] if x.get("id") == item_id), None)
+        if it is None:
+            raise SystemExit(f"{item_id}: no such requirement")
+        if it.get("status", "active") != "active":
+            return
+        it["status"] = "withdrawn"
+        it.setdefault("history", []).append({"at": now(), "event": "withdrawn", "reason": reason, "said_by": said_by})
+
+    sp.update_brief(Path(root).resolve(), change)
+
+
+def storage_override_ids(root):
+    """Ledger IDs that record an owner storage override (by target, or named by the production's override record):
+    operational authorisations, never something to find in the picture."""
+    try:
+        import storage
+        rec = storage.read_override(root)
+    except Exception:                       # noqa: BLE001 - an unreadable record only loses the cross-reference
+        return set()
+    return {rec["ledger_id"]} if rec.get("ledger_id") and rec.get("state") == "active" else set()
+
+
 def load_items(root, include_all=False):
     sp = _splice()
     doc = sp.load_brief(root) or {}
@@ -554,10 +602,17 @@ def check(root, uses, items, hashes, participants, level="planned"):
             else:
                 u["heard"] = u.get("source_audio") in ("included", "ducked")
     results = []
+    operational = storage_override_ids(root)
     for it in items:
         r = {"id": it["id"], "kind": it["kind"], "strength": it["strength"], "text": it["text"], "level": level,
              "locations": [], "uncertain": []}
         tgt = it.get("target") if isinstance(it.get("target"), dict) else {}
+        if isinstance(tgt.get("storage_override"), dict) or (it["id"] in operational and it["kind"] == "other"):
+            r.update(status="satisfied", operational="storage-override")
+            r["uncertain"].append("an operational storage authorisation (storage.py show-override), not judged in "
+                                  "the film")
+            results.append(r)
+            continue
         malformed_target = (
             ("target" in it and not isinstance(it["target"], dict))
             or ("media" in tgt and not isinstance(tgt["media"], dict))

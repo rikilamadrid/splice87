@@ -9,6 +9,13 @@ unlimited simultaneous execution:
 - Pressure gate: before a job starts, the macOS memory-pressure free percentage must be at least `--min-free` and
   free swap at least `--min-swap-mb`; otherwise the job waits (no polling faster than `--poll` seconds).
 - Measured: each job runs under /usr/bin/time -l; its wall time and peak resident memory are recorded.
+- Storage admission: a job that declares "project" (its production), "need_gb" (what it will write) or "target" (where)
+  is admitted only through the storage gate (storage.py gate on its target, default its project, as a "render" or the
+  job's "storage_job"), and only while the internal volume keeps the OS floor (storage policy `os_floor_gb`, default
+  30 GiB) plus its need. An owner-authorised override for the production (storage.py authorise-override) is applied
+  automatically and logged as OVERRIDE (authorised by ...); the job runs with $SPLICE87_PRODUCTION set so the tools
+  it starts apply it too. A refusal is final for that run (recorded as failed with exit 2 and the reason), never a
+  wait for storage recovery. Jobs that declare none of these are admitted exactly as before.
 - Resumable: finished jobs are checkpointed in the state file and skipped when the queue is run again, so an
   interrupted queue resumes where it stopped instead of starting over. A failed job stays failed until rerun.
 - Disk I/O classes: a job with "class": "background" (a long verification, a bulk copy, an index build) runs under
@@ -25,7 +32,9 @@ Usage:
   heavy_queue.py background --pid PID [--undo]
 
 jobs.json: {"jobs": [{"name": "O1", "cmd": ["python3", "exp.py", "O1"], "cwd": "/path", "env": {"K": "V"},
-                       "class": "foreground" | "background"}]}
+                       "class": "foreground" | "background",
+                       "project": "/path/to/production", "need_gb": 12.0, "target": "/path/written",
+                       "storage_job": "render"}]}
 """
 import argparse
 import contextlib
@@ -116,6 +125,39 @@ def slot(slots, home=None, poll=5.0, sleep=time.sleep, pool="heavy"):
         sleep(poll)
 
 
+def declares_storage(job):
+    return any(job.get(k) not in (None, "") for k in ("project", "need_gb", "target"))
+
+
+def storage_admission(job):
+    """(ok, reason, info) for a job that declares its storage (declares_storage). The storage gate on the job's
+    target (its production's owner override applies automatically), then the OS floor on the internal volume, which
+    nothing overrides. Jobs that declare nothing are admitted without a disk check, as before."""
+    if not declares_storage(job):
+        return True, "no storage declared", {}
+    import storage
+    try:
+        pol = storage.load_policy()
+        need = float(job.get("need_gb") or 0)
+        target = job.get("target") or job.get("project") or job.get("cwd") or os.getcwd()
+        kind = job.get("storage_job") or "render"
+        res = storage.gate(target, kind, need, policy=pol, quiet=True, project=job.get("project"))
+        floor = storage.os_floor_gb(pol)
+        free = storage.disk(storage.internal_volume())["free_gb"]
+        hard = storage.floor_problem(free, need if res["internal"] else 0, floor)
+        if hard:
+            return False, f"storage: REFUSED — {hard} (OS floor, not overridable)", res
+    except storage.StorageRefused as e:
+        return False, str(e), {}
+    except (OSError, ValueError, SystemExit) as e:
+        return False, f"storage: REFUSED — the storage check could not run ({e})", {}
+    if res.get("label"):
+        return True, f"storage: {res['label']} — {res['why']}; OS floor {floor:g} GiB kept ({free:.1f} GiB free)", res
+    if res.get("override"):
+        return True, f"storage: OVERRIDE — {res['why']}", res
+    return True, f"storage: OK ({res['free_gb']:.1f} GB free on the target; internal {free:.1f} GiB, floor {floor:g} GiB)", res
+
+
 DEFAULT_JOB_TIMEOUT_S = 6 * 3600     # a hung job must not hold a machine-wide slot forever (CONTRIBUTING)
 
 
@@ -152,6 +194,8 @@ def run_job(job):
     cmd = list(job["cmd"])
     timed = Path("/usr/bin/time").exists() and sys.platform == "darwin"
     env = dict(os.environ, **{k: str(v) for k, v in (job.get("env") or {}).items()})
+    if job.get("project") and "SPLICE87_PRODUCTION" not in (job.get("env") or {}):
+        env["SPLICE87_PRODUCTION"] = str(job["project"])   # the job's own production, never an inherited one
     timeout = float(job.get("timeout_s") or DEFAULT_JOB_TIMEOUT_S)
     log_path = Path(job["log"]) if job.get("log") else None
     t0 = time.time()
@@ -179,7 +223,7 @@ def run_job(job):
 
 
 def run(queue, state_path, slots=1, min_free=35, min_swap_mb=512, poll=30.0, home=None,
-        runner=run_job, gate=gate_ok, sleep=time.sleep, log=print, bg_slots=1):
+        runner=run_job, gate=gate_ok, sleep=time.sleep, log=print, bg_slots=1, admit=storage_admission):
     jobs = queue["jobs"]
     names = [j["name"] for j in jobs]
     if len(set(names)) != len(names):
@@ -208,7 +252,13 @@ def run(queue, state_path, slots=1, min_free=35, min_swap_mb=512, poll=30.0, hom
                     log(f"wait {n}: {why}")
                 sleep(poll)
                 waited += poll
-            rec = runner(job)
+            ok, why, _info = admit(job)          # after the memory wait: free space is measured when the job starts
+            if not ok:
+                rec = {"exit": 2, "seconds": 0.0, "peak_rss_mb": None, "refused": why, "tail": why}
+            else:
+                if declares_storage(job):
+                    log(f"admit {n}: {why}")
+                rec = runner(job)
         rec["waited_s"] = waited
         if rec["exit"] == 0:
             st["done"][n] = rec
@@ -216,7 +266,10 @@ def run(queue, state_path, slots=1, min_free=35, min_swap_mb=512, poll=30.0, hom
         else:
             st["failed"][n] = rec
         save()
-        log(f"{n}: exit {rec['exit']}, {rec['seconds']} s, peak {rec['peak_rss_mb']} MB")
+        if rec.get("refused"):
+            log(f"{n}: REFUSED by storage admission — {rec['refused']}")
+        else:
+            log(f"{n}: exit {rec['exit']}, {rec['seconds']} s, peak {rec['peak_rss_mb']} MB")
     return st
 
 
@@ -246,7 +299,7 @@ def main(argv=None):
         for n, rec in st["done"].items():
             print(f"done   {n}: {rec['seconds']} s, peak {rec['peak_rss_mb']} MB")
         for n, rec in st["failed"].items():
-            print(f"FAILED {n}: exit {rec['exit']}")
+            print(f"FAILED {n}: exit {rec['exit']}" + (f" ({rec['refused']})" if rec.get("refused") else ""))
         return 0
     st = run(json.loads(Path(a.queue).read_text()), a.state, a.slots, a.min_free, a.min_swap_mb, a.poll,
              log=lambda m: print(m, flush=True), bg_slots=a.bg_slots)

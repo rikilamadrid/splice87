@@ -38,8 +38,8 @@ def healthy(path):
     return {"total_gb": 460.0, "free_gb": 200.0, "used_gb": 260.0, "device": 1}
 
 
-def tight(path):
-    return {"total_gb": 460.0, "free_gb": 30.0, "used_gb": 430.0, "device": 1}
+def tight(path):       # below the reserve (restricted < 40), above the OS floor (30) with a 2 GiB budget
+    return {"total_gb": 460.0, "free_gb": 36.0, "used_gb": 424.0, "device": 1}
 
 
 def write(path, n):

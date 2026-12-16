@@ -239,7 +239,7 @@ def main(argv=None):
             raise BuildError(f"would overwrite {', '.join(clash)}: exports are never overwritten; bump the version")
         prc.require_storage_ready(a.project, "export_sequence")
         music_notes = music_check(a)
-        storage.gate_or_exit(out.parent, "export", override=a.storage_override)
+        storage.gate_or_exit(out.parent, "export", override=a.storage_override, project=a.project)
         out.parent.mkdir(parents=True, exist_ok=True)
         generation = a.generation if a.generation is not None else read_generation(a.project)
         lease = assumed_lease(a.assume_lease) if a.assume_lease else (lambda: check_lease(a.project, generation))

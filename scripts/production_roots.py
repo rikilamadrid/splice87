@@ -165,10 +165,11 @@ def roots(pol=None, path=None, probe=None):
 class Probe:
     """What the operating system says. Tests replace it; nothing here writes."""
 
-    def identity(self, path):
+    def identity(self, path, timeout=None):
         """{'mount_point', 'volume_uuid'} of the volume holding an existing path (vault.py's check)."""
         import vault as V
-        return V.volume_identity(self.mount_point(path) if sys.platform == "darwin" else path)
+        where = self.mount_point(path) if sys.platform == "darwin" else path
+        return V.volume_identity(where) if timeout is None else V.volume_identity(where, timeout=timeout)
 
     def is_internal(self, path):
         p = Path(path)
@@ -236,6 +237,124 @@ def twins(path, probe):
     return [f"/Volumes/{v}" for v in probe.volumes() if v != name and re.fullmatch(re.escape(base) + r"( \d+)?", v)]
 
 
+# ---------------------------------------------------------------- volume identity under load
+# `diskutil info` can take tens of seconds to answer for a USB drive that is busy (a render reading it). A slow answer
+# is not a missing drive: retry with backoff, then confirm the volume by its mount instead of refusing.
+IDENTITY_TIMEOUTS_S = (15, 30)          # per attempt
+IDENTITY_BACKOFF_S = 2.0                # sleep before attempt n+1: n x this
+IDENTITY_CACHE = "volume-identity.json"   # in FILM_EDITOR_HOME/state: fingerprints of volumes whose UUID was read
+_IDENTITY_MEMO = {}
+
+
+def _identity_cache_path():
+    return data_home() / "state" / IDENTITY_CACHE
+
+
+def is_identity_timeout(exc):
+    import vault as V
+    return isinstance(exc, (subprocess.TimeoutExpired, V.IdentityTimeout))
+
+
+def mount_fingerprint(path, probe=None):
+    """statvfs and mount-point facts that identify one mounted volume without diskutil: the mount point that really
+    holds PATH, its device number (new at every mount), its size, and the filesystem ID where Python exposes it."""
+    probe = probe or Probe()
+    mp = Path(probe.mount_point(path))
+    st, sv = os.stat(mp), os.statvfs(mp)
+    return {"mount_point": str(mp), "st_dev": st.st_dev, "total_bytes": sv.f_blocks * sv.f_frsize,
+            "fsid": getattr(sv, "f_fsid", None), "is_mount": os.path.ismount(mp),
+            "root_ino": st.st_ino, "root_birthtime": getattr(st, "st_birthtime", None)}   # differ between drives
+
+
+def remember_identity(uuid, fingerprint):
+    """After diskutil confirmed UUID: keep the mount's fingerprint (in memory, and best effort on disk)."""
+    rec = dict(fingerprint, volume_uuid=uuid.lower(), verified_at=dt.datetime.now().astimezone().isoformat(timespec="seconds"))
+    _IDENTITY_MEMO[uuid.lower()] = rec
+    try:
+        f = _identity_cache_path()
+        data = json.loads(f.read_text()) if f.is_file() else {}
+        data = data if isinstance(data, dict) else {}
+        data[uuid.lower()] = rec
+        f.parent.mkdir(parents=True, exist_ok=True)
+        tmp = f.with_name(f.name + f".{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(data, indent=1))
+        os.replace(tmp, f)
+    except (OSError, ValueError):
+        pass                                     # a read-only home only loses the cache across processes
+
+
+def recall_identity(uuid):
+    hit = _IDENTITY_MEMO.get(uuid.lower())
+    if hit:
+        return hit
+    try:
+        data = json.loads(_identity_cache_path().read_text())
+        return data.get(uuid.lower()) if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def _ask_identity(probe, path, timeout):
+    import inspect
+    try:
+        takes_timeout = "timeout" in inspect.signature(probe.identity).parameters
+    except (TypeError, ValueError):
+        takes_timeout = False
+    return probe.identity(path, timeout=timeout) if takes_timeout else probe.identity(path)
+
+
+def verified_identity(path, want, probe=None, sleep=time.sleep, expected_mount=None):
+    """(identity, note): the volume UUID of PATH, read with retries and backoff when diskutil times out. When every
+    attempt times out, the volume is confirmed without diskutil: by the fingerprint recorded the last time its UUID
+    was read (same mount point, same device number, same size), or, with no such record, by its mount alone (a real
+    mount at the configured mount point, not the internal disk, no same-name twin). `note` says which. Any other
+    failure, and a timeout that no fallback can settle, raises as before."""
+    probe = probe or Probe()
+    want = (want or "").lower()
+    last = None
+    for n, timeout in enumerate(IDENTITY_TIMEOUTS_S):
+        try:
+            ident = _ask_identity(probe, path, timeout)
+        except Exception as e:                  # noqa: BLE001 - only a timeout is retried
+            if not is_identity_timeout(e):
+                raise
+            last = e
+            if n + 1 < len(IDENTITY_TIMEOUTS_S):
+                sleep(IDENTITY_BACKOFF_S * (n + 1))
+            continue
+        if want and (ident.get("volume_uuid") or "").lower() == want:
+            try:
+                remember_identity(want, mount_fingerprint(path, probe))
+            except OSError:
+                pass
+        return ident, None
+    tries = len(IDENTITY_TIMEOUTS_S)
+    try:
+        fp = mount_fingerprint(path, probe)
+    except OSError:
+        raise last
+    if not fp["is_mount"] or probe.is_internal(fp["mount_point"]) or twins(path, probe):
+        raise last
+    if expected_mount and os.path.abspath(expected_mount) != fp["mount_point"]:
+        raise last
+    seen = recall_identity(want) if want else None
+    if seen:
+        same = (seen.get("mount_point") == fp["mount_point"] and seen.get("st_dev") == fp["st_dev"]
+                and seen.get("total_bytes") == fp["total_bytes"]
+                and all(seen.get(k) is None or fp[k] is None or seen.get(k) == fp[k]
+                        for k in ("fsid", "root_ino", "root_birthtime")))
+        if not same:
+            raise last                          # remounted or another drive since the UUID was read: need diskutil
+        return ({"volume_uuid": want, "mount_point": fp["mount_point"], "fallback": "fingerprint"},
+                f"diskutil timed out {tries} times (drive busy); identity confirmed by the mount fingerprint recorded "
+                f"when UUID {want} was read at {seen.get('verified_at')}")
+    # no verified fingerprint: the UUID is NOT confirmed (never invented); callers decide what an unverified mount may do
+    return ({"volume_uuid": None, "mount_point": fp["mount_point"], "fallback": "mount-point"},
+            f"diskutil timed out {tries} times (drive busy); UUID unverified — the volume at {fp['mount_point']} is a "
+            "real mount (statvfs readable, not the internal disk, no same-name twin); its UUID is re-read when "
+            "diskutil answers")
+
+
 # ---------------------------------------------------------------- availability
 
 def check(root, probe=None, *, require_writable=True):
@@ -271,9 +390,18 @@ def check(root, probe=None, *, require_writable=True):
         return st
     if root.get("volume_uuid") and not st["problems"]:
         try:
-            ident = probe.identity(p)
-            st["uuid_ok"] = (ident.get("volume_uuid") or "").lower() == root["volume_uuid"]
-            if not st["uuid_ok"]:
+            ident, note = verified_identity(p, root["volume_uuid"], probe, expected_mount=st["mount_point"])
+            if note:
+                st["warnings"].append(note)
+                st["identity_fallback"] = ident.get("fallback")
+            if ident.get("fallback") == "mount-point":
+                st["uuid_ok"] = None
+                if root.get("role") != "scratch":   # only disposable, self-deleting job scratch may use it unverified
+                    st["problems"].append("cannot establish the volume UUID (diskutil timed out and no verified "
+                                          "fingerprint is recorded); refusing until diskutil answers")
+            else:
+                st["uuid_ok"] = (ident.get("volume_uuid") or "").lower() == root["volume_uuid"]
+            if st["uuid_ok"] is False:
                 st["problems"].append(f"volume UUID {ident.get('volume_uuid')} is not the configured "
                                       f"{root['volume_uuid']} (another drive with the same name?)")
         except Exception as e:                      # noqa: BLE001 - no identity, no access
@@ -542,8 +670,8 @@ class MountedStorage:
             raise Unavailable(f"{path}: {exc}") from exc
 
     def _verify_uuid(self, path, want):
-        try:
-            got = (self.probe.identity(path).get("volume_uuid") or "").lower()
+        try:                                            # a busy drive: retried, then confirmed by its mount
+            got = (verified_identity(path, want, self.probe)[0].get("volume_uuid") or "").lower()
         except Exception as exc:                        # noqa: BLE001 - no identity: the volume is not there
             raise Unavailable(f"{path}: cannot re-read the volume UUID ({exc})") from exc
         if got != want:

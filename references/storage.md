@@ -189,9 +189,13 @@ and merged over the defaults:
   "paths": {"media_cache": "/Volumes/Vault/Cache", "scratch": "/Volumes/Vault/Scratch", "staging": "/Volumes/Vault/Staging"},
   "intermediate_max_age_days": 14,
   "hygiene_age_days": 1,
-  "job_scratch_root": "/Volumes/Vault/Jobs"
+  "job_scratch_root": "/Volumes/Vault/Jobs",
+  "os_floor_gb": 30
 }
 ```
+
+`os_floor_gb` (default 30) is the internal free space that no override ever goes below (see "Owner-authorised
+storage override"). Set the tiers to your reserve: a 100 GiB internal reserve is `restricted` and `critical` at 100.
 
 | Tier (internal volume) | Free | Action |
 |---|---|---|
@@ -212,7 +216,50 @@ downloads (`yt_acquire.py fetch`) and archive extraction (`takeout_import.py imp
 On the internal volume the job is refused at `refuse_at` tiers, or when `--need-gb` would leave less than critical;
 on an external volume, when it would leave less than `external_min_free_gb`. The refusal says how to recover. Every
 entry point accepts `--storage-override`, used only when the director explicitly says to run anyway; the run then
-says it was overridden.
+says it was overridden. No override (the flag or the owner's record below) ever takes the internal volume below the
+OS floor (`os_floor_gb`, default 30 GiB) or admits a job whose `--need-gb` exceeds free space minus that floor.
+
+## Owner-authorised storage override
+
+The reserve (the `restricted`/`critical` tiers) is the default operating policy for every production. The owner can
+lift it for one production. When the owner explicitly authorises a production to continue below the reserve
+("continue this film below the 100 GiB reserve", "go ahead, ignore the storage reserve for this film"), record it once
+and resume production:
+
+```sh
+python3 scripts/storage.py authorise-override --project <root> --by "<owner>" --basis "<the owner's words, quoted>" \
+    [--ledger-id R42] [--expires YYYY-MM-DD]
+python3 scripts/storage.py show-override   --project <root>          # the record, free space and the floor
+python3 scripts/storage.py revoke-override --project <root> --reason "..." --by "<owner>"
+```
+
+- **Recognition.** The words must authorise (authorise, override, continue, proceed, go ahead, keep going ...) and
+  name storage (reserve, disk, space, GiB ...) without negating it. Words that do not read that way are not recorded
+  unless you pass `--explicit` because they do authorise it. Never infer an authorisation the owner did not give.
+- **Ledger.** It writes a hard `other` requirement to the production ledger (`editing/brief.json`, through
+  `intent.py`) whose target names the record, or cross-references an existing entry with `--ledger-id` (as R42 in a
+  production that recorded the words by hand). `intent.py check` reports it as operational, never as something to
+  find in the picture. Then it writes `<root>/.film-editor/storage-override.json` (scope `internal-reserve`, who,
+  the quoted basis, when, optional expiry, ledger ID, history).
+- **Scope.** It applies automatically, with no flag, to every job whose target lies in that production, or whose
+  target lies outside every production and whose project (or `$SPLICE87_PRODUCTION`) is that production:
+  `storage.py gate`/`gate_or_exit`/`watch`/`status`/`preflight`, `scratch.py` (`--project`), `heavy_queue.py`
+  admission, `native_build.py`, `native_finish.py`, `session.py status` and `startup`, the orchestration plan and
+  its worker briefs, and `splice.py run`/`resume`. A target inside another production follows that production's
+  own record or the reserve; a record copied into another production is invalid. It lifts only the internal reserve:
+  an external volume's minimum and a production root's floor still apply.
+- **Reporting.** The gate prints `storage: OVERRIDE (authorised by <owner>, <date>, ledger R42) — ...`; preflight prints
+  `storage     : OVERRIDE (owner-authorised by ...) — internal X GiB, floor 30 GiB` and exits 0. An authorised
+  exception is not a failure and not BLOCKED.
+- **Behaviour.** Once recorded, agents resume: they do not ask for the same authorisation again, wait for storage
+  recovery, start watchers or invent administrative blockers. Free space is still measured on every gate; the OS floor
+  still refuses (`os_floor_gb`), and so does a job whose estimated need exceeds free space minus the floor. Escalate
+  only a genuine new technical risk (the floor reached, a drive lost, a write failing).
+- **The floor and the tiers.** The OS floor applies only to overridden jobs; a job under the default policy is
+  already held back by the reserve. With the shipped default tiers (critical 25 GB) that means an overridden job
+  stops at 30 GiB while the default policy allows down to 25: set your tiers above the floor.
+- **End.** `revoke-override` (or the expiry) restores the default at once; the record keeps its history and the ledger
+  entry is withdrawn. Productions without a record behave exactly as before.
 
 **Vault-first placement.** With a Film Vault registered, Takeout downloads and archive extraction, and YouTube
 acquisitions (`extract`, `download`) onto the internal volume are refused, also while the vault is unplugged
@@ -284,6 +331,16 @@ removed when the job ends, never loose into a session scratchpad. A mix simulati
   configured scratch root that is unavailable (drive not mounted, another UUID, folder missing) refuses the job
   (exit 2, not overridable); scratch never falls back to the internal disk in its place. `scratch.py root` prints
   the root and where it comes from.
+- A drive that is mounted but slow is not unavailable. When `diskutil info` times out on a busy USB drive (a render
+  reading it), the volume UUID check retries with backoff (15 s, then 30 s), then confirms the volume without
+  diskutil: by the mount fingerprint recorded the last time its UUID was read (mount point, device number, size;
+  `FILM_EDITOR_HOME/state/volume-identity.json`; also the volume root's inode and creation time). With no such record,
+  only a job scratch root (disposable, self-deleting folders) may continue on its mount alone (a real mount at the
+  configured mount point, not the internal disk, no same-name twin), with its UUID reported as unverified, never
+  assumed; a production root is refused until diskutil answers. A remounted drive with no fresh UUID, a twin, or a
+  different UUID is still refused.
+- `scratch.py run --project <root>` (or `$SPLICE87_PRODUCTION`) applies that production's owner override to a job
+  folder on the internal disk; the OS floor still refuses.
 
 ## When to check
 

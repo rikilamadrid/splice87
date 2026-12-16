@@ -168,6 +168,7 @@ jobs:
       - name: Storage policy, gate, relocation, hygiene, production roots and job scratch (synthetic files)
         run: |
           python3 splice87/tests/test_storage_policy.py
+          python3 splice87/tests/test_storage_override.py
           python3 splice87/tests/test_production_roots.py
           python3 splice87/tests/test_production_migrate.py
           python3 splice87/tests/test_scratch.py

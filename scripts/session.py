@@ -974,7 +974,11 @@ def cmd_status(a):
         _t = _st.tiers(_d["total_gb"])
         _tier = _st.tier_of(_d["free_gb"], _t)
         print(f"storage     : {_tier} — {_d['free_gb']:.1f} GB free of {_d['total_gb']:.0f} GB ({_st.ACTIONS[_tier]})")
-        if _tier in ("restricted", "critical"):
+        _ov = _st.override_state(project) if _tier in ("restricted", "critical") else None
+        if _ov and _ov["active"] and _ov["above_floor"]:
+            notes.append(f"storage tier {_tier}: {_ov['label']} — continue this production below the reserve; the "
+                         f"OS floor ({_ov['floor_gb']:g} GiB) is still enforced")
+        elif _tier in ("restricted", "critical"):
             notes.append(f"storage tier {_tier}: disk-intensive jobs are refused; run `storage.py preflight` and "
                          "`storage.py relocate-plan --project <root>` (references/storage.md)")
     except Exception as _e:
@@ -2710,7 +2714,11 @@ def cmd_startup(a):
             print(f"STORAGE: {b}")
         for w in r.get("lifecycle") or []:      # finished productions still on local storage (lifecycle.py)
             print(f"LIFECYCLE: {w}")
-        storage_line = ("storage READY" if r["ready"] else
+        if r.get("override") and r["ready"]:
+            print(f"storage     : {r['override']['label']} — internal {r['override']['internal_free_gb']:.1f} GiB, "
+                  f"floor {r['override']['floor_gb']:g} GiB")
+        storage_line = (f"storage {r['override']['label']}" if r.get("override") and r["ready"] else
+                        "storage READY" if r["ready"] else
                         "storage RESTRICTED: renders, exports, packages, imports and extraction are refused")
     except (Exception, SystemExit) as e:          # storage never blocks editing; it gates disk-intensive jobs itself
         print(f"storage     : unavailable ({e})")

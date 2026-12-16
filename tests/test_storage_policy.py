@@ -113,8 +113,10 @@ class Gate(unittest.TestCase):
             self.gate(70, need_gb=50)
 
     def test_override_runs_and_says_so(self):
-        r = self.gate(10, override=True, quiet=True)
+        r = self.gate(35, override=True, quiet=True)            # below the reserve, above the OS floor (30)
         self.assertTrue(r["refused"] and r["override"])
+        with self.assertRaisesRegex(S.StorageRefused, "OS floor"):   # the floor holds even for the explicit flag
+            self.gate(10, override=True, quiet=True)
 
     def test_external_target_keeps_its_minimum(self):
         with mock.patch.object(S, "disk", fake_disk(30, device=2)), mock.patch.object(S, "is_internal", lambda p, i=None: False):

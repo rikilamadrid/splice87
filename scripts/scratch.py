@@ -21,7 +21,11 @@ a job folder that has a size budget and is removed when the job ends, also when 
 Scratch root: $SPLICE87_SCRATCH_ROOT, else the first `scratch` role root in storage-roots.json (production_roots.py),
 else the storage policy's `job_scratch_root`, else $TMPDIR/splice87-jobs (the internal disk: `splice.py doctor` warns).
 A configured scratch root that is unavailable (its drive is not mounted, swapped, or the folder is missing) refuses
-the job (exit 2); job scratch never falls back to the internal disk in its place. `root` also says where it comes from.
+the job (exit 2); job scratch never falls back to the internal disk in its place. A drive that is only slow to answer
+`diskutil` (busy with a render) is not unavailable: the UUID check retries with backoff, then confirms the volume by
+its recorded mount fingerprint, or for job scratch by its mount with the UUID unverified (production_roots.verified_identity). `root` also says where it comes from.
+An owner-authorised storage override (storage.py authorise-override) applies to a job of that production: give
+--project ROOT (or run with $SPLICE87_PRODUCTION set); the OS floor still refuses.
 Exit codes: 0 ok, 2 refused by the storage gate, 3 budget exceeded, 1 usage or internal error. See
 references/storage.md ("Job scratch") and references/orchestration.md.
 """
@@ -149,7 +153,7 @@ class JobDir:
     """A budgeted temp folder. Use through job_dir(); `d / "name"` and os.fspath(d) give paths inside it."""
 
     def __init__(self, name, budget_gib=DEFAULT_BUDGET_GIB, root=None, keep=False, override=False, quiet=False,
-                 io_limit=None):
+                 io_limit=None, project=None):
         if budget_gib is None or budget_gib <= 0:
             raise ValueError("budget_gib must be positive")
         self.name = re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip("-.") or "job"
@@ -163,6 +167,7 @@ class JobDir:
         self.gate = None
         self.claim = None
         self.io_limit = io_limit
+        self.project = project
         self.directory = None
         self.owner = uuid.uuid4().hex
 
@@ -206,7 +211,7 @@ class JobDir:
         expected = base.stat()
         # the storage gate first: refused at a refused tier, or when the budget would leave the volume below critical
         self.gate = storage.gate(self.root, "scratch", need_gb=gib(self.budget_bytes), override=self.override,
-                                 quiet=self.quiet)
+                                 quiet=self.quiet, project=self.project)
         if not base.exists() or not os.path.samestat(base.stat(), expected):
             raise storage.StorageRefused(f"scratch: volume changed before creating a job under {self.root}")
         self.root.mkdir(parents=True, exist_ok=True)
@@ -254,9 +259,10 @@ class JobDir:
 
 
 @contextlib.contextmanager
-def job_dir(name, budget_gib=DEFAULT_BUDGET_GIB, root=None, keep=False, override=False, quiet=False, io_limit=None):
+def job_dir(name, budget_gib=DEFAULT_BUDGET_GIB, root=None, keep=False, override=False, quiet=False, io_limit=None,
+            project=None):
     """with job_dir("sim", budget_gib=2) as d: ... — gated, budgeted, removed on exit (also on exceptions)."""
-    job = JobDir(name, budget_gib, root, keep, override, quiet, io_limit).open()
+    job = JobDir(name, budget_gib, root, keep, override, quiet, io_limit, project).open()
     try:
         yield job
     finally:
@@ -373,7 +379,7 @@ def cmd_run(a):
 
     old = {sig: signal.signal(sig, on_signal) for sig in (signal.SIGTERM, signal.SIGHUP)}
     try:
-        with job_dir(a.name, a.budget_gib, a.root, a.keep, a.storage_override) as d:
+        with job_dir(a.name, a.budget_gib, a.root, a.keep, a.storage_override, project=a.project) as d:
             temp = str(d.path.absolute())
             env = dict(os.environ, SPLICE87_JOB_DIR=temp, TMPDIR=temp, TMP=temp, TEMP=temp)
             proc = subprocess.Popen(cmd, env=env, start_new_session=True)
@@ -421,6 +427,7 @@ def main(argv=None):
     s.add_argument("--name", required=True); s.add_argument("--budget-gib", type=float, default=DEFAULT_BUDGET_GIB)
     s.add_argument("--root"); s.add_argument("--keep", action="store_true"); s.add_argument("--poll", type=float, default=1.0)
     storage.add_override(s)
+    s.add_argument("--project", help="the production the job works for (its owner storage override applies)")
     s.add_argument("command", nargs=argparse.REMAINDER)
     sub.add_parser("root", help="print the scratch root")
     a = p.parse_args(argv)

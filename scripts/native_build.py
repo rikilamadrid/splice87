@@ -3126,7 +3126,7 @@ def main(argv=None):
             note = verify_storage_pause(a.project, input_paths, pauses, volumes)
             print(f"native_build: storage verified ({note}); the storage pause is cleared", file=sys.stderr)
         if a.pkg or any(v.get("still") for v in vids):     # imports graphics packages and writes stills
-            storage.gate_or_exit(a.project, "import", override=a.storage_override)
+            storage.gate_or_exit(a.project, "import", override=a.storage_override, project=a.project)
         director_intent_preflight(a, vids, auds, hashes=hashes)   # before any connector call: rejected material never reaches Premiere
         volumes.check()
         hard_exclusions = any(i["strength"] == "hard" and i["kind"] == "exclusion"

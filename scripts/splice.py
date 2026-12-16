@@ -1210,10 +1210,21 @@ def blockers_of(root):
 def resources_of(root):
     try:
         import storage as S
+        pol = S.load_policy()
         d = S.disk(root)
-        tier = S.tier_of(d["free_gb"], S.tiers(policy=S.load_policy()))
-        return {"free_gb": round(d["free_gb"], 1), "tier": tier, "advice": S.ACTIONS[tier],
-                "blocks": tier in ("restricted", "critical")}
+        tier = S.tier_of(d["free_gb"], S.tiers(policy=pol))
+        out = {"free_gb": round(d["free_gb"], 1), "tier": tier, "advice": S.ACTIONS[tier],
+               "blocks": tier in ("restricted", "critical")}
+        if out["blocks"]:                    # the owner's standing authorisation for this production (OS floor kept)
+            ov = S.override_state(root, pol)
+            if ov["active"] and ov["above_floor"]:
+                out.update(blocks=False, override=ov["label"],
+                           advice=(f"{ov['label']}: continue below the reserve; OS floor {ov['floor_gb']:g} GiB "
+                                   f"kept ({ov['internal_free_gb']:.1f} GiB free internally)"))
+            elif ov["active"]:
+                out["advice"] = (f"below the OS floor ({ov['internal_free_gb']:.1f} GiB free, floor {ov['floor_gb']:g} "
+                                 "GiB): not overridable, even with the owner's authorisation")
+        return out
     except Exception as e:                                   # noqa: BLE001
         return {"tier": "unknown", "advice": str(e), "blocks": False}
 
@@ -1491,7 +1502,7 @@ def cmd_status(a):
     if d.get("backend"):
         b = d["backend"]
         print(f"backend: {b['backend']} (selected {b.get('selected_at', '?')}: {b.get('reason', '')})")
-    print(f"resources: {r.get('free_gb', '?')} GB free ({r['tier']})")
+    print(f"resources: {r.get('free_gb', '?')} GB free ({r['tier']})" + (f" — {r['advice']}" if r.get("override") else ""))
     ret = d.get("retention") or {}
     if ret.get("available") and ret["candidates"]:
         print(f"retention: {ret['candidates']} superseded edition(s), {ret['bytes'] / 1e9:.1f} GB, beyond the latest "
@@ -1539,6 +1550,7 @@ def cmd_resume(a):
     d = dashboard(root_of(a))
     if a.json:
         print(json.dumps({"skip": [p for p in d.get("phases", []) if p["done"]], "next": d["next"],
+                          "storage": d.get("resources"),
                           "requirements": d.get("requirements", []),
                           "production": d["production"], "orchestration": d.get("orchestration", [])}, indent=1))
         return 0
@@ -1568,6 +1580,8 @@ def cmd_resume(a):
             print(f"  note: {p['note']}")
     for n in d.get("lease_notes", []):
         print(f"note: {n}")
+    if (d.get("resources") or {}).get("override"):
+        print(f"storage: {d['resources']['advice']}")
     for b in d["blockers"]:
         print(f"BLOCKED: {b}")
     print(f"Next: {d['next']}")

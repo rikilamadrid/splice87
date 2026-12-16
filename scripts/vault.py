@@ -134,19 +134,24 @@ class HashJournal:
         return {'journal': str(self.path), 'reused': self.reused, 'hashed': self.hashed, 'max_age_s': self.max_age_s}
 
 
-def volume_identity(path):
+class IdentityTimeout(VaultError):
+    """diskutil or findmnt did not answer in time (a busy USB drive can keep diskutil waiting): retry, do not
+    conclude the drive is gone."""
+
+
+def volume_identity(path, timeout=30):
     """Inspect a real OS mount. Unknown UUIDs are blocked, never approximated by disk names."""
     path = Path(path).resolve(strict=True)
     try:
         if sys.platform == 'darwin':
-            p = subprocess.run(['diskutil', 'info', '-plist', str(path)], capture_output=True, timeout=30)
+            p = subprocess.run(['diskutil', 'info', '-plist', str(path)], capture_output=True, timeout=timeout)
             if p.returncode:
                 raise VaultError('diskutil could not inspect the volume')
             data = plistlib.loads(p.stdout)
             mount, ident = data.get('MountPoint'), data.get('VolumeUUID')
         elif sys.platform.startswith('linux'):
             p = subprocess.run(['findmnt', '--json', '--target', str(path), '--output', 'TARGET,UUID'],
-                               capture_output=True, text=True, timeout=30)
+                               capture_output=True, text=True, timeout=timeout)
             if p.returncode:
                 raise VaultError('findmnt could not inspect the volume')
             data = json.loads(p.stdout)['filesystems'][0]
@@ -159,7 +164,9 @@ def volume_identity(path):
         if not os.path.ismount(mounted) or not path.is_relative_to(mounted):
             raise VaultError('volume is not mounted at its reported mount point')
         return {'mount_point': str(mounted), 'volume_uuid': str(ident).lower()}
-    except (OSError, KeyError, IndexError, ValueError, subprocess.TimeoutExpired) as e:
+    except subprocess.TimeoutExpired as e:
+        raise IdentityTimeout(f'cannot establish volume identity: {e}') from e
+    except (OSError, KeyError, IndexError, ValueError) as e:
         if isinstance(e, VaultError):
             raise
         raise VaultError(f'cannot establish volume identity: {e}') from e
