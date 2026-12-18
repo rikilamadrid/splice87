@@ -108,13 +108,21 @@ def policy_with(overrides=None):
 
 def workstation(sample=None, cpus=None):
     """{pressure, swap_gb, cpus}; `sample` is a host_memory sample (tests inject one)."""
+    rate = None
     if sample is None:
         try:
             import host_memory
+            import time as _time
+            first = host_memory.sample_host()
+            _time.sleep(1.0)
             sample = host_memory.sample_host()
+            if first.get("swapouts") is not None and sample.get("swapouts") is not None and sample.get("page_size"):
+                rate = max(0, sample["swapouts"] - first["swapouts"]) * sample["page_size"] / 1048576.0 / \
+                    max(0.1, sample["t"] - first["t"])
         except Exception:
             sample = {}
     return dict(pressure=sample.get("pressure"), swap_gb=(sample.get("swap_used_mb") or 0) / 1024.0,
+                swapout_mb_s=sample.get("swapout_mb_s", rate),
                 cpus=cpus or os.cpu_count() or 2, observed=sample.get("pressure") is not None)
 
 
@@ -127,8 +135,12 @@ def concurrency(ws, pol):
     p = ws.get("pressure")
     if p is not None and p >= 4:
         return 0, why + ["memory pressure is critical: no workers beyond the orchestrator"]
-    if ws["swap_gb"] >= 4:
-        return 0, why + [f"swap use {ws['swap_gb']:.1f} GB: no workers beyond the orchestrator"]
+    out = ws.get("swapout_mb_s")
+    if out is not None and out >= 96:
+        return 0, why + [f"the host is actively swapping out {out:.0f} MB/s: no workers beyond the orchestrator"]
+    if out is not None and out >= 16:
+        n = max(0, n - 1)
+        why.append(f"the host is swapping out {out:.0f} MB/s: one fewer worker")
     if p is not None and p >= 2:
         n = max(0, n - 1)
         why.append("memory pressure is at warning: one fewer worker")

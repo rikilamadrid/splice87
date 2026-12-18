@@ -1321,8 +1321,8 @@ def resolve_mode(root, flag="auto"):
 
 
 def at_checkpoint(client, project, expect_project, mode, lease=None, protect=(), keep=2, film=None, max_ops=25,
-                  storage_override=False, trigger="checkpoint", max_files=100, swap_stop_gb=4.0, memory_stop_gb=None,
-                  growth_mb_per_op=None):
+                  storage_override=False, trigger="checkpoint", max_files=100, swap_stop_gb=None, memory_stop_gb=None,
+                  growth_mb_per_op=None, swap_growth_stop_gb=2.0):
     """The automatic step at a validated checkpoint (a build that passed readback and was saved, or a review export that
     passed QA), with a client the caller already holds. Native sequences first, then, only if that step ended clean, the
     superseded files (retention.checkpoint: the same mode, bounded to `max_files`). The caller's own result stays
@@ -1332,7 +1332,8 @@ def at_checkpoint(client, project, expect_project, mode, lease=None, protect=(),
     import retention as R
     ns = argparse.Namespace(project=str(project), expect_project=expect_project, apply=(mode == "apply"), keep=keep,
                             film=film, protect=list(protect), max_ops=max_ops, lease=lease,
-                            storage_override=storage_override, gate=_gate(swap_stop_gb, memory_stop_gb, growth_mb_per_op),
+                            storage_override=storage_override, gate=_gate(swap_stop_gb, memory_stop_gb, growth_mb_per_op,
+                                                                           swap_growth_stop_gb),
                             trigger=trigger,
                             after=lambda rep: R.checkpoint(Path(project).resolve(), mode == "apply", film=film, limit=max_files))
     try:
@@ -1345,11 +1346,13 @@ def at_checkpoint(client, project, expect_project, mode, lease=None, protect=(),
     return out
 
 
-def _gate(swap_stop_gb=4.0, memory_stop_gb=None, growth_mb_per_op=None):
-    """The memory gate of this step, from the same limits as the build that triggers it."""
+def _gate(swap_stop_gb=None, memory_stop_gb=None, growth_mb_per_op=None, swap_growth_stop_gb=2.0):
+    """The memory gate of this step, from the same limits as the build that triggers it. Residual swap is not a stop
+    unless the caller sets an explicit ceiling."""
     return host_memory.MemoryGate(host_memory.Policy(
-        app_stop_mb=memory_stop_gb * 1024 if memory_stop_gb else None, swap_stop_mb=swap_stop_gb * 1024,
-        swap_growth_stop_mb=swap_stop_gb * 512, growth_mb_per_op=growth_mb_per_op))
+        app_stop_mb=memory_stop_gb * 1024 if memory_stop_gb else None,
+        swap_stop_mb=swap_stop_gb * 1024 if swap_stop_gb else None,
+        swap_growth_stop_mb=swap_growth_stop_gb * 1024 if swap_growth_stop_gb else None, growth_mb_per_op=growth_mb_per_op))
 
 
 def last_run(root):
@@ -1382,7 +1385,8 @@ def main(argv=None):
     ap.add_argument("--protect", action="append", default=[], metavar="NAME", help="a sequence never to remove (repeatable)")
     ap.add_argument("--max-ops", type=int, default=0, metavar="N", help="remove at most N sequences this run, then verify, "
                     "save and stop with exit 8; run again for the next batch (0 = all)")
-    ap.add_argument("--swap-stop-gb", type=float, default=4.0)
+    ap.add_argument("--swap-stop-gb", type=float, default=None,
+                    help="optional absolute swap ceiling (off by default: residual swap is not memory pressure)")
     ap.add_argument("--timeout", type=float, help="seconds per connector call")
     ap.add_argument("--generation", type=int, help="project-lease generation printed by `session.py claim`")
     ap.add_argument("--json", action="store_true")

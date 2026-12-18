@@ -99,7 +99,9 @@ class Concurrency(unittest.TestCase):
     def test_the_workstation_shrinks_it(self):
         self.assertEqual(self.n(pressure=2)[0], 2)
         self.assertEqual(self.n(pressure=4)[0], 0)
-        self.assertEqual(self.n(swap_gb=5.0)[0], 0)
+        self.assertEqual(self.n(swap_gb=12.0)[0], 3)            # residual swap alone is not pressure
+        self.assertEqual(self.n(swapout_mb_s=200.0)[0], 0)
+        self.assertEqual(self.n(swapout_mb_s=30.0)[0], 2)
         self.assertEqual(self.n(cpus=4)[0], 2)
         self.assertEqual(self.n(observed=False, pressure=None)[0], 1)
 
