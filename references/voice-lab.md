@@ -1,0 +1,170 @@
+# Voice Lab: authorised narration voices
+
+Voice Lab turns a real person's consented recordings into a reusable narration voice, then narrates approved scripts
+with it, scene by scene, for the edit. It is a permanent SPLICE87 capability, not tied to any production. Casting
+designed or performed voices for animated characters is a different job: `references/voice-casting-direction.md`.
+
+One command does everything: `python3 scripts/voice_lab.py <verb>` (stdlib + ffmpeg). The speech engines run in
+their own pinned environment through a worker process (`assets/voice-lab/worker_mlx.py`); callers never configure
+an engine. Whisper transcription reuses `scripts/whisper_local.py`; profile records reuse the voice identity
+registry (`scripts/voice_identity.py`); take measurements reuse `scripts/voice_screen.py`.
+
+## Rules that do not bend
+
+- **Consent first.** A voice is registered only with its owner's explicit consent statement (`register --consent
+  self` for your own voice; `--consent written --consent-record REF` for anyone else). Never clone a voice from
+  public audio, a film, an interview or a dataset. Never imitate a real person who has not consented.
+- **Private stays private.** Recordings, transcripts, consent records, reference clips, profiles and generated
+  audio live only in the configured library and session folders (production and archive drives). Nothing goes into
+  this repository (`init` refuses a path inside it) or to any online service. Engines load models offline.
+- **A human approves a voice, after listening.** WER, loudness and speed are proxies. `approve` records the owner's
+  or director's decision, bound to the exact reference bytes; nothing approves itself.
+- **Say what is real.** Do not claim a clone works until its audio was generated and heard. Narration from an
+  unapproved profile is an audition, not a deliverable. Exports carry `synthetic_voice: true` in their metadata.
+
+## Engine selection (checked 2026-12-18)
+
+| Engine | Role | Licences (code / weights) | Languages | Clone input | Style control | Fine-tune here |
+|---|---|---|---|---|---|---|
+| Qwen3-TTS 1.7B Base via MLX Audio | **primary** | Apache-2.0 + MIT / Apache-2.0 | en, es (+8) | reference clip + exact transcript | reference performance only | no (CUDA-only upstream) |
+| Qwen3-TTS 0.6B Base via MLX Audio | speed benchmark | Apache-2.0 + MIT / Apache-2.0 | en, es (+8) | reference clip + exact transcript | reference performance only | no |
+| Chatterbox Multilingual V3 via MLX Audio | challenger | MIT (retired upstream) / MIT | en, es (+21) | reference clip | `exaggeration`, `cfg_weight` | no |
+| Voicebox (jamiepine) | not used | MIT source, GPL-3.0 binaries | — | — | — | — |
+
+Why: Qwen3-TTS Base clones from a short reference with its transcript, speaks English and Spanish in one model,
+has permissive code and weight licences, and runs natively on Apple Silicon through MLX Audio (maintained,
+v0.6.12). Chatterbox is a different architecture with real expressiveness controls on cloned voices, so it is a
+useful A/B, but its upstream is retired. Voicebox is a desktop app wrapping these same engines; Voice Lab drives
+them directly. The Qwen fine-tuning scripts target CUDA with flash-attn, so `train` is refused on this host until a
+benchmark on suitable hardware shows fine-tuning clearly beats zero-shot. Exact model repositories, immutable
+revisions, sizes, memory and capabilities: `assets/voice-lab/engines.json`; the tested environment:
+`assets/voice-lab/requirements-mlx.lock.txt`. Sources: [Qwen3-TTS](https://github.com/QwenLM/Qwen3-TTS),
+[MLX Audio](https://github.com/Blaizzy/mlx-audio), [Chatterbox](https://github.com/resemble-ai/chatterbox),
+[Voicebox](https://github.com/jamiepine/voicebox).
+
+Known engine behaviour: Qwen3-TTS quality drops on long single generations (skips, drift), so Voice Lab sends
+sentence groups of at most about 38 words and joins them with natural gaps. Base models take no style instruction:
+the register comes from the reference clip, which is why the recording kit records each register.
+
+## Storage
+
+| What | Where | Why |
+|---|---|---|
+| Engine environment and model weights | APFS volume (`init --engine-home`), models in the shared Hugging Face cache | venvs need symlinks; exFAT AppleDouble files break model loading; one cache means no duplicate downloads |
+| Voice library (sources, clean takes, segments, references, profiles, consent, lexicon) | production drive (`init --library`) | private working data |
+| Narration sessions, auditions | production folder or `init --sessions` | renders |
+| Approved voice backups | archive drive (`init --archive`, `archive --id`) | copy-first, SHA-256 verified |
+
+Admission runs before every write: an internal path keeps 8 GiB free after the job and reports when the internal
+disk is under the 100 GiB preventive mark; an external path keeps its storage root's floor (`storage-roots.json`,
+otherwise 25 GiB). A path on an unmounted volume is refused, never created. Voice data on the internal disk is
+refused unless the configuration allows it.
+
+## Resources
+
+One engine process at a time across every agent (a lock in the engine home), started with `nice`, admitted only
+when the system reports enough free memory for the model (macOS `memory_pressure`; Qwen 1.7B peaked at about
+9.2 GB on a 24 GB M5, Qwen 0.6B about 7 GB, Chatterbox about 4.9 GB). The worker exits after each job, which
+returns the model memory. Measured on that machine with synthetic reference voices (`docs/evidence/voice-lab.json`):
+cold loads of 50–117 s from the external cache, generation at 1.75–2.8 s of wall time per second of audio.
+
+## Workflow
+
+```bash
+# once per machine
+python3 scripts/voice_lab.py init --library "<production drive>/Voice Lab/Library" \
+    --engine-home "<APFS volume>/voice-lab" --sessions "<production drive>/Voice Lab/Sessions" \
+    --archive "<archive drive>/Voice Lab"
+python3 scripts/voice_lab.py doctor
+python3 scripts/voice_lab.py setup --engines qwen3-1.7b,chatterbox-mtl          # dry run: sizes and space
+python3 scripts/voice_lab.py setup --engines qwen3-1.7b,chatterbox-mtl --yes    # environment + pinned models
+
+# once per voice
+python3 scripts/voice_lab.py register --id NARRATOR-001 --owner "<name>" --consent self \
+    --consent-statement "<the owner's own words>" --languages en,es
+python3 scripts/voice_lab.py ingest --id NARRATOR-001 takes/en_documentary_*.wav --lang en --register documentary
+python3 scripts/voice_lab.py clone --id NARRATOR-001 --profile documentary --lang en          # primary engine
+python3 scripts/voice_lab.py clone --id NARRATOR-001 --profile documentary --lang en --engine chatterbox-mtl
+python3 scripts/voice_lab.py audition --id NARRATOR-001 --profiles documentary,reflective \
+    --engines qwen3-1.7b,chatterbox-mtl --lang en --takes 2
+#   -> the owner listens blind (index.html), writes notes, then:
+python3 scripts/voice_lab.py approve --id NARRATOR-001 --profile documentary --lang en \
+    --by "<owner>" --scope "narration, all productions"
+python3 scripts/voice_lab.py archive --id NARRATOR-001
+
+# per production
+python3 scripts/voice_lab.py narrate --id NARRATOR-001 --profile documentary --script script.md \
+    --out "<production>/audio/narration/v01" --takes 2 [--lexicon pronunciations.json]
+python3 scripts/voice_lab.py regenerate --session "<...>/v01" --para S03.P2 --takes 3
+python3 scripts/voice_lab.py regenerate --session "<...>/v01" --para S03.P2 --select t2
+python3 scripts/voice_lab.py export --session "<...>/v01" --to "<production>/audio/narration/premiere-v01"
+```
+
+`ingest` validates each recording (length, sample rate, clipping, room noise as speech-to-noise, level; lossy
+sources are warned), rejects what would damage the voice, copies the original, makes a gently cleaned 48 kHz 24-bit
+copy (70 Hz high-pass and one static gain; light FFT denoise only with `--denoise light`; never compression or
+gating), transcribes it locally with whisper.cpp and cuts 4–14 second utterances at sentence boundaries. `clone`
+picks a 5–14 s segment in the profile's register (falling back to natural and saying so), stores it as the
+profile's reference with its transcript, and registers the profile with engine, model revision, licence,
+parameters and consent pointer. `list` shows recorded minutes per language and register and each profile's
+approval state.
+
+## Performance profiles
+
+natural, documentary, reflective, energetic, intimate, dramatic, curious. A profile is a reference performance in
+that register plus engine parameters (`assets/voice-lab/engines.json`, `profiles`): the reference carries the
+register for every engine; Chatterbox also gets `exaggeration` and `cfg_weight`; Qwen gets only sampling
+temperature. A script paragraph whose `direction` names a profile the voice has (for example `[direction:
+reflective]`) is generated with that profile; directions without a profile fall back to the session's profile, and
+`narrate` lists them.
+
+## Scripts
+
+Markdown: `## S01 Title` starts a scene, blank lines separate paragraphs, and a line `[direction: reflective]` or
+`[pause: 1.5]` right after a paragraph applies to it; `language: es` before the first scene sets the language.
+JSON: `{"title", "language", "scenes": [{"id", "title", "paragraphs": [{"id", "text", "direction",
+"pause_after_s"}]}]}`. Paragraph ids (`S03.P2`) are stable: they name takes, files, transcript lines and the
+`regenerate` target. Example: `assets/templates/narration-script.md`.
+
+## Pronunciation
+
+Consistent names come from a lexicon of respellings applied only to the text sent to the engine (subtitles and
+transcripts keep the script's spelling): the voice's own (`lexicon --id ID --lang en --set "Reykjavík=RAKE-ya-veek"`)
+overlaid by a production's (`narrate --lexicon F`, `{"en": {"Term": "respelling"}}`). Check names in the audition
+sides and fix them in the lexicon, not in the script.
+
+## Outputs of a narration session
+
+```
+session.json                       every chunk, take, seed, profile, reference hash, engine/model/revision, runs, QA
+takes/raw/<chunk>.<take>.wav       engine output as generated (24 kHz)
+takes/processed/<chunk>.<take>.wav 60 Hz high-pass, edges trimmed to the signal (80 ms kept, breaths stay), 48 kHz
+paragraphs/{raw,processed}/<P>.wav
+scenes/{raw,processed}/<S>.wav     processed: one static gain to -20 LUFS, true peak <= -2 dBTP; plus <S>.srt/.vtt
+master/<name>_narration_{processed,raw}.wav, <name>_narration.{srt,vtt}
+transcript.json / transcript.txt   chunk times in the processed master
+```
+
+`export` copies scene WAVs, the master, raw versions, subtitles, transcript and metadata into a delivery folder,
+verifies every WAV is PCM 24-bit 48 kHz mono, and writes `PREMIERE-IMPORT.md`. Levels are dialogue-stem levels for
+the edit; the final mix sets programme loudness (`references/sound-mixing.md`).
+
+QA after each run: `voice_screen` measurements per paragraph and, with whisper.cpp present, the word error rate of a
+local transcription against the script; flagged paragraphs are the first to listen to. Listen to every paragraph
+before delivery anyway.
+
+## Auditions and engine comparison
+
+`audition` generates the same original sides (`assets/voice-lab/audition-sides.json`: explanation, real question,
+pause, warmth, difficult names; English and Spanish) for every engine and profile, level-matches them, hides real
+recordings of the voice among them as controls, shuffles everything under neutral letters and writes `index.html`
+(play, note, score, save notes), `metrics.json` (load time, real-time factor, peak memory per engine) and
+`screen.json`; the key is in `.key.json`. Judge speaker similarity, naturalness, accent, emotion, pronunciation and
+consistency by ear, blind, then unblind. For long-form consistency, narrate a 2–3 minute script with each finalist.
+
+## Agent use
+
+Another SPLICE87 agent that needs narration calls, in order: `list --json` (is there an approved profile for this
+language?), `narrate` with that profile, `export` into the production. If no approved profile exists, it stops and
+asks for the voice owner's recordings and approval; it never substitutes another voice under the owner's name.
+Temporary narration for an animatic is labelled as temporary and kept apart from Voice Lab sessions.
