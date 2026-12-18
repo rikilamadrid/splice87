@@ -211,6 +211,19 @@ class VoiceLab(unittest.TestCase):
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         self.assertIn("name the file", r.stderr)
 
+    def test_ingest_rejects_an_export_with_an_empty_stretch_and_names_a_missing_file(self):
+        gap = self.tmp / "en_natural_09.wav"
+        speech = self.tmp / "speech-part.wav"
+        speechlike(speech, secs=6)
+        ffmpeg("-f", "lavfi", "-t", "4", "-i", "anullsrc=r=48000:cl=mono", "-i", speech, "-filter_complex",
+               "[0][1]concat=n=2:v=0:a=1", "-c:a", "pcm_s24le", gap)
+        r = self.cli("ingest", "--id", "TEST-001", gap, "--transcript", "a take after an empty stretch")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("digital silence", r.stdout)
+        r = self.cli("ingest", "--id", "TEST-001", self.tmp / "en_natural_01..wav")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("no such recording", r.stderr)
+
     def test_notes_keep_identity_and_reviews_private_and_reach_the_audition_page(self):
         self.run_ok("note", "--id", "TEST-001", "--kind", "identity", "--lang", "en", "--text",
                     "Test accent, softened over time")

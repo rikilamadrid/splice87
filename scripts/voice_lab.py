@@ -526,13 +526,18 @@ def validate_recording(path):
     info = probe(path)
     info.update(loudness(path))
     info.update(peak_stats(path))
-    lv = window_levels(path)
+    lv_all = window_levels(path)
+    lv = [x for x in lv_all if x > -100]  # digital silence (an empty stretch of the project) is not room noise
+    gap_s = (len(lv_all) - len(lv)) * 0.05
     info["noise_floor_db"] = round(pct(lv, 10), 1) if lv else None
     info["speech_level_db"] = round(pct(lv, 95), 1) if lv else None
     info["snr_db"] = round(info["speech_level_db"] - info["noise_floor_db"], 1) if lv else None
     errors, warnings = [], []
     if info["duration"] < 3:
         errors.append("shorter than 3 s")
+    if gap_s >= 1.0:
+        errors.append(f"{gap_s:.1f} s of digital silence: the export holds an empty stretch, often an earlier take's "
+                      "place in a reused project; export an empty project per take, or trim it")
     if info["sample_rate"] and info["sample_rate"] < 22050:
         errors.append(f"sample rate {info['sample_rate']} Hz (needs 22.05 kHz or more; 48 kHz recommended)")
     if info["codec"] in ("mp3", "aac", "opus", "vorbis"):
@@ -700,6 +705,9 @@ def cmd_ingest(a):
     vd = voice_dir(cfg, a.id)
     voice = read_json(vd / "voice.json")
     files = [Path(f) for f in a.files]
+    missing = [f.name for f in files if not f.is_file()]
+    if missing:
+        raise LabError(f"no such recording: {', '.join(missing)} (check the exported name, e.g. a doubled dot)")
     plan = {f: lang_register_for(f, a) for f in files}
     for f, (lang, _) in plan.items():
         if lang not in voice["languages"]:
