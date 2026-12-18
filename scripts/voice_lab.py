@@ -980,7 +980,9 @@ def cmd_mic_check(a):
                            "(name the device as System Settings > Sound lists it; allow microphone access)")
         lv = window_levels(cap)
         res = {"at": now(), "device": a.device, "mode": a.mode, "seconds": a.seconds,
-               "bands": {name: band_rms(cap, f) for name, f in BANDS}, "peak_db": round(peak_stats(cap).get("peak_db") or -120.0, 1)}
+               "bands": {name: band_rms(cap, f) for name, f in BANDS}, "peak_db": None}
+        pk = peak_stats(cap)["peak_db"]
+        res["peak_db"] = round(pk, 1) if pk is not None else None
         if a.mode == "quiet":
             res["noise_floor_db"] = round(pct(lv, 50), 1)
         else:
@@ -1002,7 +1004,9 @@ def cmd_mic_check(a):
         if quiet and quiet.get("device") == a.device:
             res["snr_db"] = round(res["speech_level_db"] - quiet["noise_floor_db"], 1)
         pk = res["peak_db"]
-        if pk is not None and pk > -3:
+        if pk is not None and pk > -0.5:
+            advice.append(f"CLIPPING (peaks at {pk} dBFS): turn the gain down about a third, or move back a little")
+        elif pk is not None and pk > -3:
             advice.append(f"peaks at {pk} dBFS: lower the gain a little (aim for -12 to -6)")
         elif pk is not None and pk < -18:
             advice.append(f"peaks at {pk} dBFS: raise the gain or move closer (aim for -12 to -6)")
