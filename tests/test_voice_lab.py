@@ -199,6 +199,29 @@ class VoiceLab(unittest.TestCase):
         status = {p["id"]: p["status"] for p in out["profiles"]}
         self.assertEqual(status["TEST-001.natural.en.fake"], "approved")
 
+    def test_ingest_reads_language_and_register_from_kit_file_names(self):
+        named = self.tmp / "en_reflective_07.wav"
+        speechlike(named, secs=7)
+        r = self.run_ok("ingest", "--id", "TEST-001", named, "--transcript", "a reflective line")
+        out = json.loads(self.run_ok("list", "--json", "--id", "TEST-001").stdout)[0]
+        self.assertIn("en/reflective", out["recorded_minutes"])
+        odd = self.tmp / "take seven.wav"
+        speechlike(odd, secs=6)
+        r = self.cli("ingest", "--id", "TEST-001", odd, "--transcript", "x")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("name the file", r.stderr)
+
+    def test_notes_keep_identity_and_reviews_private_and_reach_the_audition_page(self):
+        self.run_ok("note", "--id", "TEST-001", "--kind", "identity", "--lang", "en", "--text",
+                    "Test accent, softened over time")
+        self.run_ok("note", "--id", "TEST-001", "--kind", "review", "--lang", "en", "--engine", "fake",
+                    "--verdict", "close", "--text", "close to the real voice")
+        out = json.loads(self.run_ok("list", "--json", "--id", "TEST-001").stdout)[0]
+        self.assertEqual(out["linguistic_identity"]["en"], "Test accent, softened over time")
+        self.assertGreaterEqual(out["reviews"], 1)
+        r = self.cli("note", "--id", "TEST-001", "--kind", "review", "--lang", "fr", "--text", "x")
+        self.assertNotEqual(r.returncode, 0)
+
     # ---------------------------------------------------------------- narration
     def sess(self):
         return json.loads((self.session / "session.json").read_text())

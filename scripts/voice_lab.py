@@ -10,7 +10,7 @@ separate worker process (assets/voice-lab/). Guidance: references/voice-lab.md.
   voice_lab.py setup [--engines E1,E2] [--yes]         create the engine environment and fetch pinned models (once)
   voice_lab.py register --id ID --owner NAME --consent self|written --consent-statement TEXT|--consent-file F
                         --languages en,es [--consent-record REF]
-  voice_lab.py ingest --id ID FILE [FILE ...] --lang en|es --register natural|documentary|... [--transcript TEXT]
+  voice_lab.py ingest --id ID FILE [FILE ...] [--lang en|es] [--register natural|...] [--transcript TEXT]
                         [--denoise off|light] [--force] [--accept-rejected]
   voice_lab.py clone --id ID --profile P --lang L [--engine E] [--segment SEG_ID] [--replace]
   voice_lab.py train --id ID [--engine E]              refused unless the engine can fine-tune on this host
@@ -22,6 +22,8 @@ separate worker process (assets/voice-lab/). Guidance: references/voice-lab.md.
   voice_lab.py lexicon --id ID --lang L [--set "TERM=respelling" ...] [--remove TERM ...]
   voice_lab.py approve --id ID --profile P --lang L [--engine E] --by NAME --scope TEXT
   voice_lab.py archive --id ID [--to DIR]
+  voice_lab.py note --id ID --kind identity|review [--lang L] [--engine E] [--verdict V] [--session DIR] --text TEXT
+  voice_lab.py mic-check --mode quiet|speech [--device NAME] [--seconds N] [--json]   live room and level check (macOS)
 
 Private data (recordings, transcripts, consent, references, generated audio) lives only in the library and session
 folders configured with init (by default on the production drive), never in this repository; nothing is uploaded.
@@ -677,25 +679,43 @@ def load_segments(vd):
     return read_json(p) if p.exists() else {"schema": "splice87.voice-segments/1", "takes": [], "segments": []}
 
 
+NAME_RE = re.compile(r"^(?P<lang>[a-z]{2})_(?P<register>[a-z]+)_")
+
+
+def lang_register_for(path, a):
+    """Language and register from the options, or else from a kit-style file name: en_documentary_01.wav."""
+    m = NAME_RE.match(Path(path).name)
+    lang = a.lang or (m and m["lang"])
+    register = a.register or (m and m["register"] in REGISTERS and m["register"]) or None
+    if not lang:
+        raise LabError(f"{Path(path).name}: pass --lang, or name the file <lang>_<register>_<nn>.wav")
+    if lang not in LANGS:
+        raise LabError(f"{Path(path).name}: unknown language '{lang}' (one of {', '.join(LANGS)})")
+    return lang, register or "natural"
+
+
 def cmd_ingest(a):
     need_ffmpeg()
     cfg = load_config()
     vd = voice_dir(cfg, a.id)
     voice = read_json(vd / "voice.json")
-    if a.lang not in voice["languages"]:
-        raise Refused(f"{a.id} is registered for {voice['languages']}, not {a.lang}")
     files = [Path(f) for f in a.files]
+    plan = {f: lang_register_for(f, a) for f in files}
+    for f, (lang, _) in plan.items():
+        if lang not in voice["languages"]:
+            raise Refused(f"{a.id} is registered for {voice['languages']}, not {lang} ({f.name})")
     admit(vd, sum(f.stat().st_size for f in files) * 4, cfg, "ingest")
     data = load_segments(vd)
     known = {t["sha256"] for t in data["takes"]}
     report = []
     for f in files:
+        lang, register = plan[f]
         digest = sha256(f)
         if digest in known and not a.force:
             print(f"skip   {f.name}: already ingested")
             continue
         meas = validate_recording(f)
-        rec = {"source": f.name, "sha256": digest, "lang": a.lang, "register": a.register, "at": now(),
+        rec = {"source": f.name, "sha256": digest, "lang": lang, "register": register, "at": now(),
                "measurements": {k: meas[k] for k in ("codec", "sample_rate", "channels", "duration",
                                                        "integrated_lufs", "true_peak_db", "peak_db", "noise_floor_db",
                                                        "snr_db")},
@@ -724,7 +744,7 @@ def cmd_ingest(a):
                 raise LabError(f"{f.name}: --transcript is only for a single utterance of 20 s or less; longer "
                                "recordings are transcribed and segmented with whisper.cpp")
         else:
-            asr = transcribe(clean, a.lang)
+            asr = transcribe(clean, lang)
             if asr is None:
                 raise LabError("whisper.cpp or its model is missing (whisper_local.py shows the paths); pass "
                                "--transcript for a short single-utterance clip")
@@ -734,7 +754,7 @@ def cmd_ingest(a):
             sid = f"{take}-{i:03d}"
             out = vd / "segments" / f"{sid}.wav"
             cut(clean, out, s["start"], s["end"])
-            data["segments"].append({"id": sid, "take": take, "lang": a.lang, "register": a.register,
+            data["segments"].append({"id": sid, "take": take, "lang": lang, "register": register,
                                      "start": s["start"], "end": s["end"], "duration": round(s["end"] - s["start"], 3),
                                      "text": s["text"], "file": f"segments/{sid}.wav", "sha256": sha256(out)})
         rec.update(take=take, stored=str(stored.relative_to(vd)), clean=str(clean.relative_to(vd)),
@@ -744,7 +764,7 @@ def cmd_ingest(a):
         print(f"         {len(segs)} segment(s) transcribed and stored")
     mins = {}
     for t in data["takes"]:
-        key = f"{t['lang']}/{t['register']}"
+        key = f"{t['lang']}/{t['register']}" + (" (draft: failed checks)" if t.get("errors") else "")
         mins[key] = mins.get(key, 0) + t["measurements"]["duration"] / 60
     print("library:", ", ".join(f"{k} {v:.1f} min" for k, v in sorted(mins.items())) or "empty")
     return 1 if any(r["errors"] for r in report) and not a.accept_rejected else 0
@@ -865,7 +885,7 @@ def cmd_list(a):
         data = load_segments(vd)
         mins = {}
         for t in data["takes"]:
-            k = f"{t['lang']}/{t['register']}"
+            k = f"{t['lang']}/{t['register']}" + (" draft" if t.get("errors") else "")
             mins[k] = round(mins.get(k, 0) + t["measurements"]["duration"] / 60, 1)
         profiles = []
         if identities(vd).exists():
@@ -873,7 +893,9 @@ def cmd_list(a):
                 profiles.append({"id": e["id"], "engine": e.get("engine"), "status": profile_status(e),
                                  "reference_sha256": e["reference"]["sha256"][:12]})
         out.append({"id": v["id"], "owner": v["owner"], "languages": v["languages"], "consent": v["consent"]["kind"],
-                    "recorded_minutes": mins, "segments": len(data["segments"]), "profiles": profiles})
+                    "recorded_minutes": mins, "segments": len(data["segments"]), "profiles": profiles,
+                    "linguistic_identity": {k: e["text"] for k, e in (v.get("linguistic_identity") or {}).items()},
+                    "reviews": len(v.get("reviews") or [])})
     if a.json:
         print(json.dumps(out, indent=2, ensure_ascii=False))
         return 0
@@ -883,9 +905,121 @@ def cmd_list(a):
         print(f"{v['id']}  owner {v['owner']}  consent {v['consent']}  languages {','.join(v['languages'])}  "
               f"segments {v['segments']}")
         for k, m in sorted(v["recorded_minutes"].items()):
-            print(f"    recorded {k:18} {m} min")
+            print(f"    recorded {k:24} {m} min")
         for p in v["profiles"]:
             print(f"    profile  {p['id']:48} {p['status']}")
+        for k, t in sorted(v["linguistic_identity"].items()):
+            print(f"    identity {k:4} {t[:100]}")
+        if v["reviews"]:
+            print(f"    reviews  {v['reviews']} listening note(s) in voice.json")
+    return 0
+
+
+# ------------------------------------------------------------------ listening notes and room checks
+
+VERDICTS = ("preferred", "close", "less-like", "rejected", "note")
+
+
+def cmd_note(a):
+    """Keep what a listener heard, and who the voice is, in the voice's private record (never in the repository).
+    identity: how the person speaks in a language (accent, origin, cadence) -- the yardstick every audition and
+    pronunciation choice is judged against. review: a listening verdict on an engine, profile or session."""
+    cfg = load_config()
+    vd = voice_dir(cfg, a.id)
+    v = read_json(vd / "voice.json")
+    if a.lang and a.lang not in v["languages"]:
+        raise Refused(f"{a.id} is registered for {v['languages']}, not {a.lang}")
+    entry = {"at": now(), "text": a.text.strip()}
+    if a.kind == "identity":
+        key = a.lang or "all"
+        ident = v.setdefault("linguistic_identity", {})
+        if key in ident:
+            v.setdefault("linguistic_identity_history", []).append({"lang": key, **ident[key]})
+        ident[key] = entry
+        print(f"{a.id}: linguistic identity ({key}) recorded")
+    else:
+        entry.update({k: getattr(a, k) for k in ("lang", "engine", "verdict", "session") if getattr(a, k)})
+        v.setdefault("reviews", []).append(entry)
+        print(f"{a.id}: review #{len(v['reviews'])} recorded" + (f" ({a.verdict})" if a.verdict else ""))
+    write_json(vd / "voice.json", v)
+    return 0
+
+
+def identity_for(v, lang):
+    ident = v.get("linguistic_identity") or {}
+    return [ident[k]["text"] for k in ("all", lang) if k in ident]
+
+
+BANDS = (("rumble (below 150 Hz)", "lowpass=f=150"), ("voice band (150 Hz-4 kHz)", "highpass=f=150,lowpass=f=4000"),
+         ("hiss (above 4 kHz)", "highpass=f=4000"))
+
+
+def band_rms(path, flt):
+    r = run(["ffmpeg", "-hide_banner", "-nostats", "-nostdin", "-i", path, "-af",
+             f"{flt},astats=measure_perchannel=none", "-f", "null", "-"], check=False)
+    m = re.findall(r"RMS level dB: (-?[0-9.]+|-inf)", r.stderr)
+    return round(float(m[-1]), 1) if m and m[-1] != "-inf" else None
+
+
+def cmd_mic_check(a):
+    """Measure the room or the speaking level live from an input device for a few seconds; the capture is deleted
+    at once. quiet: noise by band, to find rumble, hum or hiss before a session. speech: peaks and level, and the
+    speech-to-noise margin the ingest check will see, measured against the last quiet run."""
+    need_ffmpeg()
+    if platform.system() != "Darwin":
+        raise LabError("mic-check captures through AVFoundation (macOS); elsewhere record a test file and ingest it")
+    cfg = load_config()
+    state_file = Path(cfg["engine_home"]) / "mic-check.json"
+    state = read_json(state_file) if state_file.exists() else {}
+    with tempfile.TemporaryDirectory() as td:
+        cap = Path(td) / "check.wav"
+        r = run(["ffmpeg", "-v", "error", "-nostdin", "-y", "-f", "avfoundation", "-i", f":{a.device}", "-t",
+                 str(a.seconds), "-ac", "1", "-ar", "48000", "-c:a", "pcm_s24le", cap], check=False)
+        if r.returncode or not cap.exists():
+            raise LabError(f"could not capture from input '{a.device}': {r.stderr.strip()[-300:]} "
+                           "(name the device as System Settings > Sound lists it; allow microphone access)")
+        lv = window_levels(cap)
+        res = {"at": now(), "device": a.device, "mode": a.mode, "seconds": a.seconds,
+               "bands": {name: band_rms(cap, f) for name, f in BANDS}, "peak_db": round(peak_stats(cap).get("peak_db") or -120.0, 1)}
+        if a.mode == "quiet":
+            res["noise_floor_db"] = round(pct(lv, 50), 1)
+        else:
+            res["speech_level_db"] = round(pct(lv, 95), 1)
+    advice = []
+    if a.mode == "quiet":
+        b = res["bands"]
+        rum, voice, hiss = b[BANDS[0][0]], b[BANDS[1][0]], b[BANDS[2][0]]
+        if rum is not None and voice is not None and rum > voice + 4:
+            advice.append("steady low rumble dominates: a spinning drive, fan, air conditioning or desk vibration; "
+                          "move drives off the desk, isolate the mic stand, switch off what you can")
+        if voice is not None and voice > -60:
+            advice.append(f"noise in the voice band is {voice} dB (aim for -60 or lower)")
+        if hiss is not None and hiss > -70:
+            advice.append("audible hiss: the gain may be too high, or the interface is noisy")
+        state["quiet"] = res
+    else:
+        quiet = state.get("quiet")
+        if quiet and quiet.get("device") == a.device:
+            res["snr_db"] = round(res["speech_level_db"] - quiet["noise_floor_db"], 1)
+        pk = res["peak_db"]
+        if pk is not None and pk > -3:
+            advice.append(f"peaks at {pk} dBFS: lower the gain a little (aim for -12 to -6)")
+        elif pk is not None and pk < -18:
+            advice.append(f"peaks at {pk} dBFS: raise the gain or move closer (aim for -12 to -6)")
+        if res.get("snr_db") is not None and res["snr_db"] < 30:
+            advice.append(f"speech is about {res['snr_db']} dB above the room (ingest rejects below 20; aim for 30+)")
+        state["speech"] = res
+    res["advice"] = advice
+    write_json(state_file, state)
+    if a.json:
+        print(json.dumps(res, indent=2))
+        return 0
+    print(f"{a.mode} check, {a.seconds} s from '{a.device}' (capture discarded)")
+    for name, val in res["bands"].items():
+        print(f"  {name:28} {val} dB")
+    print(f"  peak {res['peak_db']} dBFS" + (f", speech level {res['speech_level_db']} dB" if "speech_level_db" in res else
+          f", noise floor {res['noise_floor_db']} dB") + (f", speech-to-noise {res['snr_db']} dB" if "snr_db" in res else ""))
+    print("\n".join(f"  - {x}" for x in advice) or "  ready")
     return 0
 
 
@@ -1694,14 +1828,14 @@ def cmd_audition(a):
         except Exception as ex:      # noqa: BLE001
             screen[e["label"]] = {"error": str(ex)}
     write_json(out / "screen.json", screen)
-    write_audition_page(out, entries, sides, lang, a.id)
+    write_audition_page(out, entries, sides, lang, a.id, identity_for(read_json(vd / "voice.json"), lang))
     print(f"audition package: {out / 'index.html'}  ({len(entries)} clips, blind labels; key in .key.json)")
     for eng, m in metrics.items():
         print(f"  {eng}: load {m['load_s']} s, mean RTF {m['mean_rtf']}, peak {m['peak_memory_gb']} GB")
     return 0
 
 
-def write_audition_page(out, entries, sides, lang, vid):
+def write_audition_page(out, entries, sides, lang, vid, identity=()):
     by_side = {}
     for e in sorted(entries, key=lambda e: e["label"]):
         by_side.setdefault(e["side"], []).append(e)
@@ -1729,6 +1863,7 @@ control. All clips are level-matched to -20 LUFS. Listen with headphones, write 
 press <i>Save notes</i>. The key (<code>.key.json</code>) and measurements (<code>screen.json</code>,
 <code>metrics.json</code>) are next to this page: open them only after your notes. A voice is approved only by
 you, after listening.</p>
+{''.join(f'<p class=note><b>Judge against how this person speaks:</b> {html.escape(t)}</p>' for t in identity)}
 {''.join(rows)}
 <button onclick="save()">Save notes</button>
 <script>
@@ -1771,8 +1906,8 @@ def main(argv=None):
     p = sub.add_parser("ingest")
     p.add_argument("--id", required=True)
     p.add_argument("files", nargs="+")
-    p.add_argument("--lang", required=True, choices=LANGS)
-    p.add_argument("--register", default="natural", choices=REGISTERS)
+    p.add_argument("--lang", choices=LANGS, help="default: from the file name (en_documentary_01.wav)")
+    p.add_argument("--register", choices=REGISTERS, help="default: from the file name, else natural")
     p.add_argument("--transcript")
     p.add_argument("--denoise", default="off", choices=("off", "light"))
     p.add_argument("--force", action="store_true", help="re-ingest a recording already in the library")
@@ -1839,6 +1974,19 @@ def main(argv=None):
     p.add_argument("--by", required=True)
     p.add_argument("--scope", required=True)
     p.add_argument("--note")
+    p = sub.add_parser("note")
+    p.add_argument("--id", required=True)
+    p.add_argument("--kind", required=True, choices=("identity", "review"))
+    p.add_argument("--lang", choices=LANGS)
+    p.add_argument("--engine")
+    p.add_argument("--verdict", choices=VERDICTS)
+    p.add_argument("--session")
+    p.add_argument("--text", required=True)
+    p = sub.add_parser("mic-check")
+    p.add_argument("--mode", required=True, choices=("quiet", "speech"))
+    p.add_argument("--device", default="default")
+    p.add_argument("--seconds", type=int, default=15)
+    p.add_argument("--json", action="store_true")
     p = sub.add_parser("archive")
     p.add_argument("--id", required=True)
     p.add_argument("--to")
@@ -1848,7 +1996,8 @@ def main(argv=None):
     handlers = {"init": cmd_init, "doctor": cmd_doctor, "setup": cmd_setup, "register": cmd_register,
                 "ingest": cmd_ingest, "clone": cmd_clone, "train": cmd_train, "list": cmd_list,
                 "audition": cmd_audition, "narrate": cmd_narrate, "regenerate": cmd_regenerate, "export": cmd_export,
-                "approve": cmd_approve, "lexicon": cmd_lexicon, "archive": cmd_archive}
+                "approve": cmd_approve, "lexicon": cmd_lexicon, "archive": cmd_archive, "note": cmd_note,
+                "mic-check": cmd_mic_check}
     try:
         return handlers[a.cmd](a)
     except Refused as e:

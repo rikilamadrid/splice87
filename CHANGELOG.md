@@ -28,6 +28,11 @@ All notable changes to SPLICE87 (formerly Film Editor), by Lamadrid Labs. The fo
   (`assets/voice-lab/engines.json`, `requirements-mlx.lock.txt`). Models share the Hugging Face cache, so nothing
   downloads twice.
 - Recording kit with original English and Spanish scripts in three tiers (`references/voice-lab-recording-kit.md`).
+- `voice_lab.py note` keeps listening verdicts and the speaker's linguistic identity (accent, origin, cadence) in
+  the private voice record; audition pages show the identity so listeners judge against the person.
+- `voice_lab.py mic-check` measures the room by band and the speaking level live before a session (capture deleted).
+- `ingest` reads language and register from kit file names; `--force` only re-ingests, and a rejected recording
+  is stored only with `--accept-rejected`, as a draft whose profiles cannot be approved.
 
 ## 1.35.0 — 2026-12-16
 

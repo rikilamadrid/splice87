@@ -113,6 +113,26 @@ profile's reference with its transcript, and registers the profile with engine, 
 parameters and consent pointer. `list` shows recorded minutes per language and register and each profile's
 approval state.
 
+## Room, accent and listening notes
+
+- **Room check before a session.** `voice_lab.py mic-check --mode quiet --device "<input name>"` measures 15 s of
+  silence by band (rumble below 150 Hz, voice band, hiss); `--mode speech` measures peaks and the speech-to-noise
+  margin ingest will see, against the last quiet run. The capture is deleted at once. Go when speech-to-noise is
+  30 dB or more and peaks sit between -12 and -6 dBFS. A steady rumble usually means a spinning drive, a fan or
+  desk vibration; fix the source, because filtering it away is not enough (ingest measures the whole band).
+- **Identity is the yardstick.** `voice_lab.py note --kind identity [--lang L] --text "..."` records how the person
+  actually speaks (origin, accent, cadence) in the private voice record. Audition pages show it at the top, so
+  listeners judge against the person and not against a neutral accent. Never normalise a regional accent:
+  references are chosen from that person's natural speech, unscripted takes weigh most, transcripts keep what was
+  said, and the lexicon is for names, not for "correcting" pronunciation.
+- **Listening verdicts are data.** `voice_lab.py note --kind review --lang L --engine E --verdict
+  preferred|close|less-like|rejected --session DIR --text "..."` keeps each listening judgement with the voice.
+  Keep the first audition folder unchanged as the baseline for every later comparison.
+- **Storytelling sessions.** For a narrator, record by register (conversational, documentary, curious questions,
+  humour, reflective, intimate, dramatic) plus unscripted speech in each language, one file per block named
+  `<lang>_<register>_<nn>.wav` (ingest reads language and register from the name). Count only takes that pass the
+  checks; about 20 clean minutes per language is enough for a zero-shot comparison, 30+ before any fine-tuning pilot.
+
 ## Performance profiles
 
 natural, documentary, reflective, energetic, intimate, dramatic, curious. A profile is a reference performance in
