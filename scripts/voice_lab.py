@@ -301,9 +301,9 @@ def sweep_scratch(root):
         return removed
     for d in root.iterdir():
         marker = d / ".owner.json"
-        if not d.is_dir() or not marker.exists():
-            continue
-        try:
+        try:  # folders of other users or programs may not even be readable: never ours, skip them
+            if not d.is_dir() or not marker.exists():
+                continue
             owner = json.loads(marker.read_text())
         except (OSError, ValueError):
             continue

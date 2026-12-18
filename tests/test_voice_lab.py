@@ -44,7 +44,7 @@ def test_root():
                 root = str(Path(sc) / "tests")
         except (OSError, ValueError, KeyError):
             pass
-    root = Path(root or tempfile.gettempdir())
+    root = Path(root or Path(tempfile.gettempdir()) / "s87-voicelab-tests")  # its own folder: never sweep all of /tmp
     root.mkdir(parents=True, exist_ok=True)
     internal = os.stat(root).st_dev == os.stat(Path.home()).st_dev
     if internal and not os.environ.get("CI"):
