@@ -982,7 +982,8 @@ def cmd_mic_check(a):
     with tempfile.TemporaryDirectory() as td:
         cap = Path(td) / "check.wav"
         r = run(["ffmpeg", "-v", "error", "-nostdin", "-y", "-f", "avfoundation", "-i", f":{a.device}", "-t",
-                 str(a.seconds), "-ac", "1", "-ar", "48000", "-c:a", "pcm_s24le", cap], check=False)
+                 str(a.seconds), "-ac", "1", "-ar", "48000", "-c:a", "pcm_s24le", "-fs", "64M", cap], check=False,
+                timeout=a.seconds + 30)
         if r.returncode or not cap.exists():
             raise LabError(f"could not capture from input '{a.device}': {r.stderr.strip()[-300:]} "
                            "(name the device as System Settings > Sound lists it; allow microphone access)")
@@ -1997,7 +1998,7 @@ def main(argv=None):
     p = sub.add_parser("mic-check")
     p.add_argument("--mode", required=True, choices=("quiet", "speech"))
     p.add_argument("--device", default="default")
-    p.add_argument("--seconds", type=int, default=15)
+    p.add_argument("--seconds", type=int, default=15, choices=range(3, 121), metavar="3-120")
     p.add_argument("--json", action="store_true")
     p = sub.add_parser("archive")
     p.add_argument("--id", required=True)

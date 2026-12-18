@@ -39,7 +39,10 @@ A question? And an answer.
 
 
 def ffmpeg(*args):
-    subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-y", *map(str, args)], check=True)
+    """Fixtures are seconds long: every output is capped at 50 MB and every call at 120 s, so a mistake in a
+    generator (an endless lavfi source) fails the test instead of filling the disk."""
+    *opts, out = map(str, args)
+    subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-y", *opts, "-fs", "50M", out], check=True, timeout=120)
 
 
 def speechlike(path, secs=8, volume=0.3, noise=0.003):
