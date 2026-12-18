@@ -53,6 +53,7 @@ jobs:
           skills-ref validate splice87
           skills-ref validate splice87/compat/film-editor
           skills-ref validate splice87/compat/splice
+          skills-ref validate splice87/compat/voice-lab
       - name: Commit identities (owner noreply / GitHub only)
         if: github.event_name == 'pull_request'
         run: python3 tools/identity_guard.py "${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}"
@@ -133,6 +134,7 @@ jobs:
         run: |
           python3 splice87/tests/test_voice_identity.py
           python3 splice87/tests/test_voice_screen.py
+          python3 splice87/tests/test_voice_lab.py
           python3 splice87/tests/test_dialogue_assemble.py
           python3 splice87/tests/test_spoken_citations.py
           python3 splice87/tests/test_plate_registration.py

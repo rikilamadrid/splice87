@@ -1,0 +1,22 @@
+{
+  "id": "voice-lab",
+  "section": "sound",
+  "title": "Voice Lab: narration in a consenting person's own voice (local cloning)",
+  "app": "none",
+  "status": "experimental",
+  "summary": "Register an authorised voice, ingest and clean its recordings, build zero-shot performance profiles per register (Qwen3-TTS 1.7B primary, Chatterbox Multilingual V3 challenger, via MLX Audio, offline), audition engines blind, narrate an approved script by scene and paragraph, regenerate one paragraph, export verified 48 kHz PCM WAV with subtitles and transcripts for Premiere. Consent first; nothing leaves the machine; a human approves a voice after listening.",
+  "requires": [
+    "macOS on Apple Silicon (MLX) for generation",
+    "ffmpeg/ffprobe",
+    "whisper.cpp for transcription",
+    "uv and about 10 GB on an APFS volume for the engine environment and models"
+  ],
+  "command": "python3 scripts/voice_lab.py doctor && python3 scripts/voice_lab.py narrate --id NARRATOR-001 --profile documentary --script script.md --out OUT",
+  "evidence": "docs/evidence/voice-lab.json: real runs on an Apple M5 (24 GB) with macOS stock synthetic voices as references (English and Spanish): three engines generated the same audition sides, measured for speed, peak memory and transcript match; a two-scene narration was generated, assembled, regenerated and exported. Not yet heard or approved by a voice owner, so experimental. Tests: tests/test_voice_lab.py (test tone engine, no model).",
+  "preview": {
+    "kind": "none",
+    "generate": "",
+    "path": ""
+  },
+  "editable_source": null
+}

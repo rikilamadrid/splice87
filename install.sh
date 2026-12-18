@@ -9,6 +9,8 @@
 #              New film-editor links are installed only with --legacy.
 #              Commands: ~/.agents/skills/splice and ~/.claude/skills/splice -> compat/splice, a stub that runs
 #              scripts/splice.py, so /splice <verb> (Claude Code) and $splice <verb> (Codex) work.
+#              Voice Lab: ~/.agents/skills/voice-lab and ~/.claude/skills/voice-lab -> compat/voice-lab, a stub that
+#              routes to references/voice-lab.md and scripts/voice_lab.py, so agents find narration voices by name.
 #   update     git pull --ff-only in this repository, then re-check the links
 #   uninstall  remove only links that resolve to this repository or to its compat stub; nothing else is touched
 #   status     show each target and what it points to
@@ -25,7 +27,7 @@
 #   --no-claude          do not link into any Claude Code folder
 #   --legacy             install the optional film-editor compatibility links
 #   --no-legacy          skip film-editor links on install/update (uninstall still removes owned links)
-#   --no-alias           do not create the splice command alias links
+#   --no-alias           do not create the splice and voice-lab alias links
 #   --agents-dir DIR     the shared Agent Skills folder (default ~/.agents/skills)
 #   --replace-existing   if a target is a real folder or a link to somewhere else, move it aside to
 #                        <data home>/backups/ (FILM_EDITOR_HOME, SPLICE87_HOME, ~/.splice87 or ~/.film-editor)
@@ -42,6 +44,8 @@ COMPAT="$REPO/compat/$LEGACY"
 LEGACY_MODE=keep
 ALIAS=splice
 ALIAS_DIR="$REPO/compat/$ALIAS"
+VOICE=voice-lab
+VOICE_DIR="$REPO/compat/$VOICE"
 NO_ALIAS=0
 ACTION=install
 AGENTS_DIR="$HOME/.agents/skills"
@@ -69,7 +73,7 @@ $2"; shift 2 ;;
     --agents-dir) AGENTS_DIR=$2; shift 2 ;;
     --replace-existing) REPLACE=1; shift ;;
     --dry-run) DRY=1; shift ;;
-    -h|--help) sed -n '2,36p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,37p' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 1 ;;
   esac
 done
@@ -79,6 +83,7 @@ done
 [ -f "$REPO/SKILL.md" ] || { echo "no SKILL.md next to install.sh" >&2; exit 1; }
 [ "$LEGACY_MODE" = skip ] || [ -f "$COMPAT/SKILL.md" ] || { echo "no compat/$LEGACY/SKILL.md (use --no-legacy)" >&2; exit 1; }
 [ "$NO_ALIAS" = 1 ] || [ -f "$ALIAS_DIR/SKILL.md" ] || { echo "no compat/$ALIAS/SKILL.md (use --no-alias)" >&2; exit 1; }
+[ "$NO_ALIAS" = 1 ] || [ -f "$VOICE_DIR/SKILL.md" ] || { echo "no compat/$VOICE/SKILL.md (use --no-alias)" >&2; exit 1; }
 
 run() { if [ "$DRY" = 1 ]; then echo "would: $*"; else "$@"; fi; }
 real() { (cd "$1" 2>/dev/null && pwd -P) || echo ""; }    # resolved folder, or empty
@@ -86,6 +91,7 @@ real() { (cd "$1" 2>/dev/null && pwd -P) || echo ""; }    # resolved folder, or 
 PRIMARY="$AGENTS_DIR/$NAME"
 LEGACY_PRIMARY="$AGENTS_DIR/$LEGACY"
 ALIAS_PRIMARY="$AGENTS_DIR/$ALIAS"
+VOICE_PRIMARY="$AGENTS_DIR/$VOICE"
 RC=0
 
 # link TARGET SOURCE EXPECT [migrate]: make TARGET a symlink to SOURCE, unless it already resolves to EXPECT.
@@ -122,7 +128,7 @@ link() {
 # unlink TARGET: remove TARGET only if it is a symlink that resolves to this repository or one of its compat stubs
 unlink_ours() {
   target=$1; r=$(real "$target")
-  if [ -L "$target" ] && { [ "$r" = "$REPO" ] || [ "$r" = "$COMPAT" ] || [ "$r" = "$ALIAS_DIR" ]; }; then
+  if [ -L "$target" ] && { [ "$r" = "$REPO" ] || [ "$r" = "$COMPAT" ] || [ "$r" = "$ALIAS_DIR" ] || [ "$r" = "$VOICE_DIR" ]; }; then
     run rm "$target"; echo "removed   $target"
   elif [ -L "$target" ] || [ -e "$target" ]; then echo "left      $target (not a link to this repository)"
   else echo "absent    $target"; fi
@@ -134,6 +140,7 @@ status_of() {
     r=$(real "$target"); mark="other"
     [ "$r" = "$REPO" ] && mark="ours"; [ "$r" = "$COMPAT" ] && mark="ours (legacy stub)"
     [ "$r" = "$ALIAS_DIR" ] && mark="ours (command alias)"
+    [ "$r" = "$VOICE_DIR" ] && mark="ours (voice-lab skill)"
     echo "$mark      $target -> $(readlink "$target")${r:+ (resolves to $r)}"
   elif [ -e "$target" ]; then echo "real dir  $target (not managed by this installer)"
   else echo "absent    $target"; fi
@@ -161,6 +168,7 @@ link_claude_legacy() {
   fi
 }
 link_claude_alias() { link "$1" "$ALIAS_PRIMARY" "$ALIAS_DIR"; }
+link_claude_voice() { link "$1" "$VOICE_PRIMARY" "$VOICE_DIR"; }
 
 case "$ACTION" in
   install|update)
@@ -186,9 +194,17 @@ case "$ACTION" in
       else
         echo "skipped   Claude Code splice links: $ALIAS_PRIMARY is not this repository's alias" >&2
       fi
+      link "$VOICE_PRIMARY" "$VOICE_DIR" "$VOICE_DIR"
+      if [ "$(real "$VOICE_PRIMARY")" = "$VOICE_DIR" ] || { [ "$DRY" = 1 ] && [ ! -e "$VOICE_PRIMARY" ] && [ ! -L "$VOICE_PRIMARY" ]; }; then
+        for_claude link_claude_voice "$VOICE"
+      else
+        echo "skipped   Claude Code voice-lab links: $VOICE_PRIMARY is not this repository's voice-lab" >&2
+      fi
     fi
     ;;
   uninstall)
+    for_claude unlink_ours "$VOICE"
+    unlink_ours "$VOICE_PRIMARY"
     for_claude unlink_ours "$ALIAS"
     unlink_ours "$ALIAS_PRIMARY"
     for_claude unlink_ours "$LEGACY"
@@ -231,6 +247,8 @@ case "$ACTION" in
     for_claude status_of "$LEGACY"
     status_of "$ALIAS_PRIMARY"
     for_claude status_of "$ALIAS"
+    status_of "$VOICE_PRIMARY"
+    for_claude status_of "$VOICE"
     if [ "$DATA_HOME" = "$NEW_HOME" ] && [ -L "$OLD_HOME" ] && [ "$(real "$OLD_HOME")" = "$(real "$NEW_HOME")" ]; then
       echo "data home $NEW_HOME ($OLD_HOME links to it)"
     else echo "data home $DATA_HOME"; fi

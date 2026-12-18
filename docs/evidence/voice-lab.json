@@ -1,0 +1,134 @@
+{
+ "what": "Real runs of scripts/voice_lab.py with the MLX Audio engines, captured 2026-12-18. Reference voices are macOS stock synthetic voices (say: an English UK voice and a Spain Spanish voice), so no real person's voice was cloned and nothing here judges similarity to a human speaker.",
+ "machine": {
+  "os": "macOS 26.6",
+  "chip": "Apple M5",
+  "memory_gb": 24,
+  "engine_env": "Python 3.12, mlx-audio 0.6.12, mlx 0.33.0 (assets/voice-lab/requirements-mlx.lock.txt)",
+  "models_on": "APFS sparse image on an external drive (cold loads read from it)"
+ },
+ "storage": {
+  "qwen3-1.7b_gb": 4.54,
+  "qwen3-0.6b_gb": 2.52,
+  "chatterbox-mtl_gb": 2.71,
+  "engine_environment_gb": 0.51,
+  "note": "downloaded once into the shared Hugging Face cache at pinned revisions"
+ },
+ "audition": {
+  "sides": "assets/voice-lab/audition-sides.json (5 per language), 1 take each, profile documentary",
+  "asr": "whisper.cpp large-v3-turbo, local",
+  "engines": {
+   "qwen3-1.7b": {
+    "en": {
+     "load_s": 85.09,
+     "mean_rtf": 1.904,
+     "peak_memory_gb": 8.84,
+     "max_wer": 0.103,
+     "model": "mlx-community/Qwen3-TTS-12Hz-1.7B-Base-bf16@a6eb4f68e4"
+    },
+    "es": {
+     "load_s": 117.04,
+     "mean_rtf": 2.818,
+     "peak_memory_gb": 9.19,
+     "max_wer": 0.091,
+     "model": "mlx-community/Qwen3-TTS-12Hz-1.7B-Base-bf16@a6eb4f68e4"
+    }
+   },
+   "qwen3-0.6b": {
+    "en": {
+     "load_s": 49.77,
+     "mean_rtf": 1.75,
+     "peak_memory_gb": 6.77,
+     "max_wer": 0.103,
+     "model": "mlx-community/Qwen3-TTS-12Hz-0.6B-Base-bf16@1eccf1cb25"
+    },
+    "es": {
+     "load_s": 54.02,
+     "mean_rtf": 2.461,
+     "peak_memory_gb": 7.18,
+     "max_wer": 0.111,
+     "model": "mlx-community/Qwen3-TTS-12Hz-0.6B-Base-bf16@1eccf1cb25"
+    }
+   },
+   "chatterbox-mtl": {
+    "en": {
+     "load_s": 59.29,
+     "mean_rtf": 2.036,
+     "peak_memory_gb": 4.89,
+     "max_wer": 0.103,
+     "model": "mlx-community/chatterbox-multilingual-v3@03565773ed"
+    },
+    "es": {
+     "load_s": 62.23,
+     "mean_rtf": 2.086,
+     "peak_memory_gb": 4.87,
+     "max_wer": 0.091,
+     "model": "mlx-community/chatterbox-multilingual-v3@03565773ed"
+    }
+   }
+  }
+ },
+ "observations": [
+  "Every engine produced every side in both languages; transcripts matched the script (word error rate 0 to 0.11, the non-zero values are number and spelling normalisation, e.g. 'fifty-five' vs '55', 'Chaikovski' vs 'Tchaikovsky').",
+  "qwen3-0.6b dropped the Spanish question's opening '¿Por qué' intonation (transcribed as 'Porque'); the 1.7B model and Chatterbox kept it.",
+  "Peak memory: Chatterbox about 4.9 GB, Qwen 0.6B about 7 GB, Qwen 1.7B about 9 GB. One model at a time is safe on 24 GB.",
+  "Generation ran at 1.75-2.8 seconds of wall time per second of audio; cold model loads took 50-117 s from the external drive.",
+  "Not yet listened to by a voice owner: similarity, naturalness, accent and emotion are unassessed. Status stays experimental."
+ ],
+ "narration": {
+  "short": {
+   "engine": "qwen3-1.7b",
+   "scenes": 2,
+   "paragraphs": 3,
+   "takes": 3,
+   "assembled_s": 14.305,
+   "loudness": {
+    "integrated_lufs": -21.4,
+    "lra": 9.0,
+    "true_peak_db": -2.0
+   },
+   "qa_flags": 0,
+   "exported": "48 kHz PCM 24-bit mono verified by ffprobe"
+  },
+  "long_form": {
+   "engine": "qwen3-1.7b",
+   "script": "original, 251 words, 2 scenes, 6 paragraphs, 9 chunks (one with a reflective direction)",
+   "assembled_s": 84.0,
+   "loudness": {
+    "integrated_lufs": -20.2,
+    "lra": 3.2,
+    "true_peak_db": -2.0
+   },
+   "load_s": 90.57,
+   "wall_s": 257.33,
+   "peak_memory_gb": 9.15,
+   "per_paragraph": {
+    "S01.P1": {
+     "wer": 0.0,
+     "syllables_per_s": 4.62
+    },
+    "S01.P2": {
+     "wer": 0.0,
+     "syllables_per_s": 5.49
+    },
+    "S01.P3": {
+     "wer": 0.055,
+     "syllables_per_s": 5.24
+    },
+    "S02.P1": {
+     "wer": 0.0,
+     "syllables_per_s": 5.34
+    },
+    "S02.P2": {
+     "wer": 0.0,
+     "syllables_per_s": 5.52
+    },
+    "S02.P3": {
+     "wer": 0.0,
+     "syllables_per_s": 5.39
+    }
+   },
+   "note": "Speaking rate stayed within 4.6-5.5 syllables/s across the piece and every paragraph matched the script; a proxy for long-form consistency, not a listening verdict."
+  }
+ }
+}

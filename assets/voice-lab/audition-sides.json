@@ -1,0 +1,27 @@
+{
+  "about": "Identical audition sides for every engine and profile. Original text written for SPLICE87 Voice Lab. Each side tests something a narrator must do: explain clearly, ask a real question, hold a pause, land an ending, say difficult names.",
+  "en": [
+    {"id": "explain", "title": "Explanation (clarity, names, numbers)",
+     "text": "In 1977, two spacecraft left Earth carrying a golden record. Each one holds greetings in fifty-five languages, the sound of rain, and a heartbeat. They are still travelling."},
+    {"id": "question", "title": "A genuine question (rising intonation, curiosity)",
+     "text": "So why would anyone build a machine, send it into the dark, and then give it something to sing?"},
+    {"id": "pause", "title": "Pause and weight (breath, silence, restraint)",
+     "text": "Nobody answered. Not that year, not the next. And that silence... turned out to be the point."},
+    {"id": "warm", "title": "Warm and personal (intimacy, smile in the voice)",
+     "text": "I first heard it on a cheap pair of headphones, sitting on the floor of my brother's room, and I remember thinking: this is what the future used to sound like."},
+    {"id": "names", "title": "Pronunciation (foreign names, technical terms)",
+     "text": "From Tchaikovsky to Chuck Berry, from Guadalajara to Reykjavík, the selection was made in a few frantic weeks by Carl Sagan's committee."}
+  ],
+  "es": [
+    {"id": "explain", "title": "Explicación (claridad, nombres, cifras)",
+     "text": "En 1977, dos naves salieron de la Tierra con un disco dorado a bordo. Cada una lleva saludos en cincuenta y cinco idiomas, el sonido de la lluvia y un latido. Todavía siguen viajando."},
+    {"id": "question", "title": "Una pregunta de verdad (entonación, curiosidad)",
+     "text": "¿Por qué alguien construiría una máquina, la mandaría a la oscuridad y después le daría algo que cantar?"},
+    {"id": "pause", "title": "Pausa y peso (respiración, silencio, contención)",
+     "text": "Nadie respondió. Ni ese año, ni el siguiente. Y ese silencio... resultó ser lo importante."},
+    {"id": "warm", "title": "Cálido y personal (cercanía)",
+     "text": "Lo escuché por primera vez con unos auriculares baratos, sentado en el suelo del cuarto de mi hermano, y recuerdo que pensé: así sonaba antes el futuro."},
+    {"id": "names", "title": "Pronunciación (nombres propios, erres, diptongos)",
+     "text": "Desde Chaikovski hasta Chuck Berry, desde Guadalajara hasta Reikiavik, el comité de Carl Sagan eligió la selección en unas pocas semanas frenéticas."}
+  ]
+}
