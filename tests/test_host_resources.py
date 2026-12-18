@@ -79,8 +79,26 @@ class GatePolicy(unittest.TestCase):
         self.assertEqual(v.level, "warn")
         self.assertTrue(v.ok)
 
-    def test_swap_ceiling_and_swap_growth_both_stop(self):
-        self.assertEqual(self.gate(sample(swap_gb=5)).observe(0).level, "stop")
+    def test_residual_swap_alone_does_not_stop_but_an_explicit_ceiling_still_can(self):
+        self.assertEqual(self.gate(sample(swap_gb=12)).observe(0).level, "ok")
+        self.assertEqual(self.gate(sample(swap_gb=5), swap_stop_mb=4096).observe(0).level, "stop")
+
+    def test_active_swap_out_stops_and_moderate_paging_warns(self):
+        pg = 16384
+        g = self.gate(sample(swap_gb=12, t=100, page_size=pg, swapouts=0),
+                      sample(swap_gb=12, t=101, page_size=pg, swapouts=640),        # 10 MB/s: calm
+                      sample(swap_gb=12, t=102, page_size=pg, swapouts=640 + 1600),  # 25 MB/s: warn
+                      sample(swap_gb=12, t=103, page_size=pg, swapouts=2240 + 8000)) # 125 MB/s: stop
+        self.assertEqual(g.observe(0).level, "ok")
+        self.assertEqual(g.observe(1).level, "ok")
+        v = g.observe(2)
+        self.assertEqual(v.level, "warn")
+        self.assertIn("swapping out", v.reasons[0])
+        v = g.observe(3)
+        self.assertEqual(v.level, "stop")
+        self.assertIn("actively swapping out", v.reasons[0])
+
+    def test_swap_growth_during_the_run_stops(self):
         g = self.gate(sample(swap_gb=0.5), sample(swap_gb=3.0))
         self.assertTrue(g.observe(0).ok)
         v = g.observe(10)
@@ -172,7 +190,7 @@ class NativeBuildPauses(tb.Base):
     def test_a_host_that_is_still_unsafe_pauses_the_resume_again_without_sending_work(self):
         rc, *_ = self.build(**self.feed(sample(), sample(pressure=4)))
         self.assertEqual(rc, 8)
-        rc, out, err = self.build("--resume", **self.feed(sample(swap_gb=6)))
+        rc, out, err = self.build("--resume", **self.feed(sample(pressure=4)))
         self.assertEqual(rc, 8, out + err)
         self.assertEqual([r["name"] for r in self.mutations() if r["name"] not in ("create_bin", "set_active_sequence")], [],
                          "a resume on an unsafe host must send no native work")

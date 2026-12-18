@@ -3019,8 +3019,11 @@ def main(argv=None):
                          "placement re-reads the whole timeline). Default: lean reads between bounded full reads")
     ap.add_argument("--memory-stop-gb", type=float, metavar="GB",
                     help="pause when the Premiere process's resident size reaches GB (default 55%% of physical memory)")
-    ap.add_argument("--swap-stop-gb", type=float, default=4.0, metavar="GB",
-                    help="pause when swap use reaches GB, or grows by half that during the run (default 4)")
+    ap.add_argument("--swap-stop-gb", type=float, default=None, metavar="GB",
+                    help="optional absolute swap ceiling (off by default: residual swap is not memory pressure; the gate "
+                         "stops on critical pressure, active swap-out and swap growth during the run)")
+    ap.add_argument("--swap-growth-stop-gb", type=float, default=2.0, metavar="GB",
+                    help="pause when swap grows by GB during the run (default 2)")
     ap.add_argument("--growth-mb-per-op", type=float, metavar="MB",
                     help="pause when Premiere's resident size grows this many MB per native mutation over a window")
     ap.add_argument("--disposable", action="store_true",
@@ -3156,7 +3159,8 @@ def main(argv=None):
                 raise BuildError("guided Build needs the live Premiere connector", 2)
             gate = host_memory.MemoryGate(host_memory.Policy(
                 app_stop_mb=a.memory_stop_gb * 1024 if a.memory_stop_gb else None,
-                swap_stop_mb=a.swap_stop_gb * 1024, swap_growth_stop_mb=a.swap_stop_gb * 512,
+                swap_stop_mb=a.swap_stop_gb * 1024 if a.swap_stop_gb else None,
+                swap_growth_stop_mb=a.swap_growth_stop_gb * 1024,
                 growth_mb_per_op=a.growth_mb_per_op))
             progress = Progress(journal.path.with_suffix(".progress.json") if journal.path else None,
                                 len(vids) + len(auds), every=a.progress_every,
@@ -3187,7 +3191,8 @@ def main(argv=None):
                 report["retention"] = NR.at_checkpoint(client, a.project, a.expect_project, mode, lease=lease,
                                                        protect=[target, a.name, str(b.seqid)], trigger="build",
                                                        swap_stop_gb=a.swap_stop_gb, memory_stop_gb=a.memory_stop_gb,
-                                                       growth_mb_per_op=a.growth_mb_per_op)
+                                                       growth_mb_per_op=a.growth_mb_per_op,
+                                                       swap_growth_stop_gb=a.swap_growth_stop_gb)
         volumes.check()
         if report.get("paused") and out.exists():
             out = out.with_name(out.stem + ".paused.json")      # never clobber an earlier complete report
