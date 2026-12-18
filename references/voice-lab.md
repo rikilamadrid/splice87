@@ -103,7 +103,11 @@ python3 scripts/voice_lab.py export --session "<...>/v01" --to "<production>/aud
 `ingest` validates each recording (length, sample rate, clipping, room noise as speech-to-noise, level; lossy
 sources are warned), rejects what would damage the voice, copies the original, makes a gently cleaned 48 kHz 24-bit
 copy (70 Hz high-pass and one static gain; light FFT denoise only with `--denoise light`; never compression or
-gating), transcribes it locally with whisper.cpp and cuts 4–14 second utterances at sentence boundaries. `clone`
+gating), transcribes it locally with whisper.cpp and cuts 4–14 second utterances at sentence boundaries. `--force` only
+re-ingests a recording already in the library; it never overrides a rejection. `--accept-rejected` stores a
+rejected recording for preview drafts only: `clone` labels its profiles DRAFT and `approve` refuses them until the
+take is re-recorded. A spinning external drive on the same desk shows up as a steady rumble around 90 Hz; move it
+off the desk before recording. `clone`
 picks a 5–14 s segment in the profile's register (falling back to natural and saying so), stores it as the
 profile's reference with its transcript, and registers the profile with engine, model revision, licence,
 parameters and consent pointer. `list` shows recorded minutes per language and register and each profile's

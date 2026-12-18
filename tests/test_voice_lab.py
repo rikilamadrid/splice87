@@ -128,6 +128,28 @@ class VoiceLab(unittest.TestCase):
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("noisy", r.stdout)
 
+    def test_force_never_overrides_the_checks_and_drafts_cannot_be_approved(self):
+        self.run_ok("register", "--id", "NOISY-001", "--owner", "X", "--consent", "self", "--consent-statement",
+                    "yes", "--languages", "en")
+        noisy = self.tmp / "noisy-take.wav"
+        speechlike(noisy, volume=0.05, noise=0.2)
+        for extra in ([], ["--force"]):
+            r = self.cli("ingest", "--id", "NOISY-001", noisy, "--lang", "en", "--transcript", "a noisy take", *extra)
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            self.assertNotIn("stored", r.stdout)
+        r = self.cli("ingest", "--id", "NOISY-001", noisy, "--lang", "en", "--transcript", "a noisy take",
+                     "--accept-rejected")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("drafts only", r.stdout)
+        seg = json.loads(self.run_ok("list", "--json", "--id", "NOISY-001").stdout)[0]
+        segs = json.loads((Path(seg["path"]) / "segments.json").read_text())["segments"] if "path" in seg else None
+        args = ["--id", "NOISY-001", "--profile", "natural", "--lang", "en", "--engine", "fake"]
+        r = self.run_ok("clone", *args, *(["--segment", segs[0]["id"]] if segs else []))
+        self.assertIn("DRAFT", r.stdout)
+        r = self.cli("approve", *args, "--by", "X", "--scope", "tests")
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertIn("failed the checks", r.stderr)
+
     def test_ingest_refuses_a_language_the_voice_was_not_registered_for(self):
         r = self.cli("register", "--id", "ENONLY-001", "--owner", "X", "--consent", "self", "--consent-statement",
                      "yes", "--languages", "en")

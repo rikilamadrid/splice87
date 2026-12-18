@@ -11,7 +11,7 @@ separate worker process (assets/voice-lab/). Guidance: references/voice-lab.md.
   voice_lab.py register --id ID --owner NAME --consent self|written --consent-statement TEXT|--consent-file F
                         --languages en,es [--consent-record REF]
   voice_lab.py ingest --id ID FILE [FILE ...] --lang en|es --register natural|documentary|... [--transcript TEXT]
-                        [--denoise off|light] [--force]
+                        [--denoise off|light] [--force] [--accept-rejected]
   voice_lab.py clone --id ID --profile P --lang L [--engine E] [--segment SEG_ID] [--replace]
   voice_lab.py train --id ID [--engine E]              refused unless the engine can fine-tune on this host
   voice_lab.py list [--id ID] [--json]
@@ -704,8 +704,10 @@ def cmd_ingest(a):
         print(f"{status} {f.name}: {meas['duration']:.1f} s, {meas['integrated_lufs']} LUFS, "
               f"SNR ~{meas['snr_db']} dB" + "".join(f"\n         - {m}" for m in meas["errors"] + meas["warnings"]))
         report.append(rec)
-        if meas["errors"] and not a.force:
+        if meas["errors"] and not a.accept_rejected:
             continue
+        if meas["errors"]:
+            print("         stored for drafts only (--accept-rejected): profiles built from it cannot be approved")
         take = f"{digest[:10]}"
         (vd / "sources").mkdir(exist_ok=True)
         (vd / "clean").mkdir(exist_ok=True)
@@ -745,7 +747,15 @@ def cmd_ingest(a):
         key = f"{t['lang']}/{t['register']}"
         mins[key] = mins.get(key, 0) + t["measurements"]["duration"] / 60
     print("library:", ", ".join(f"{k} {v:.1f} min" for k, v in sorted(mins.items())) or "empty")
-    return 1 if any(r["errors"] for r in report) and not a.force else 0
+    return 1 if any(r["errors"] for r in report) and not a.accept_rejected else 0
+
+
+def rejected_source(vd, segment_id):
+    """The check failures of the take a segment was cut from: a profile built on it is a draft, never approvable."""
+    data = load_segments(vd)
+    seg = next((s for s in data["segments"] if s["id"] == segment_id), None)
+    take = next((t for t in data["takes"] if seg and t.get("take") == seg["take"]), None)
+    return (take or {}).get("errors") or []
 
 
 def pick_reference(segs, lang, register, prefer=9.0):
@@ -816,6 +826,9 @@ def cmd_clone(a):
     if rc:
         return rc
     note = " (no reference in that register yet: using a natural-register clip)" if fallback else ""
+    if rejected_source(vd, ref["id"]):
+        note += ("\n  DRAFT: its source recording failed the checks (" + "; ".join(rejected_source(vd, ref["id"])) +
+                 "); good for a preview, not for approval")
     print(f"profile {pid}: reference {ref['id']} ({ref['duration']:.1f} s, {ref['register']}){note}\n"
           f"  \"{ref['text'][:110]}\"\nAudition it before narration; approval happens only after listening.")
     return 0
@@ -1544,6 +1557,11 @@ def cmd_approve(a):
     cfg = load_config()
     vd = voice_dir(cfg, a.id)
     pid = profile_id(a.id, a.profile, a.lang, a.engine)
+    e = get_profile(vd, pid)
+    seg = ((e or {}).get("params") or {}).get("source_segment")
+    if seg and rejected_source(vd, seg):
+        raise Refused(f"{pid} was built from a recording that failed the checks ({'; '.join(rejected_source(vd, seg))}): "
+                      "re-record it, ingest the new take, clone again, then approve")
     rc = voice_identity.main(["approve", "--registry", str(identities(vd)), "--id", pid, "--by", a.by, "--scope",
                               a.scope] + (["--note", a.note] if a.note else []))
     if rc == 0:
@@ -1757,7 +1775,9 @@ def main(argv=None):
     p.add_argument("--register", default="natural", choices=REGISTERS)
     p.add_argument("--transcript")
     p.add_argument("--denoise", default="off", choices=("off", "light"))
-    p.add_argument("--force", action="store_true")
+    p.add_argument("--force", action="store_true", help="re-ingest a recording already in the library")
+    p.add_argument("--accept-rejected", action="store_true",
+                   help="store a recording that failed the checks, for drafts only: its profiles cannot be approved")
     eng_default = None
     p = sub.add_parser("clone")
     p.add_argument("--id", required=True)
