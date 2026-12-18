@@ -31,6 +31,8 @@ An approval is a human decision after listening: no command here approves a voic
 Exit codes: 0 ok, 1 failed, 2 usage or configuration error, 3 refused (consent, storage, memory, capability).
 """
 import argparse
+import atexit
+import contextlib
 import datetime as _dt
 import fcntl
 import hashlib
@@ -42,6 +44,7 @@ import platform
 import random
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -101,11 +104,251 @@ def read_json(path):
     return json.loads(Path(path).read_text())
 
 
-def run(cmd, check=True, **kw):
-    r = subprocess.run([str(c) for c in cmd], capture_output=True, text=True, **kw)
+def run(cmd, check=True, timeout=None, **kw):
+    """Every subprocess Voice Lab starts goes through here: a time limit, and the storage watchdog (GUARD)."""
+    r = guarded_run([str(c) for c in cmd], timeout=timeout or DEFAULT_TIMEOUT_S, **kw)
     if check and r.returncode:
         raise LabError(f"{Path(str(cmd[0])).name} failed: {r.stderr.strip()[-400:]}")
     return r
+
+
+# ------------------------------------------------------------------ storage guard
+# Incident 2026-12-18: a test fixture made ffmpeg generate silence without end and filled the internal disk with a
+# 138 GiB temporary WAV. Per-file caps are not enough. Every command now runs under one guard: temporary files go
+# only to Voice Lab's own scratch folder on the production drive, every subprocess has a time limit and a watchdog
+# on the job's total growth, the internal disk's permanent minimum aborts a heavy job, and abandoned scratch is
+# swept. See references/voice-lab.md, Storage safety.
+
+DEFAULT_TIMEOUT_S = 1800          # one ffmpeg/ffprobe/whisper call
+INTERNAL_MIN_FREE_GIB = 100.0     # the studio's permanent internal minimum
+JOB_BUDGET_GIB = 20.0             # total growth one command may cause in its scratch and output folders
+WATCH_EVERY_S = 0.25            # how often the watchdog measures; overshoot is bounded by write speed x this
+HEAVY = {"setup", "ingest", "clone", "audition", "narrate", "regenerate", "export", "archive", "mic-check"}
+
+
+class Guard:
+    """The storage state of the running command: where it may grow, by how much, and the internal floor."""
+
+    def __init__(self):
+        self.cfg = None
+        self.watch = []           # folders whose growth counts against the budget
+        self.base = {}            # their size when the command started
+        self.budget = None        # bytes, or None (no budget: tests of the guard itself, list, doctor)
+        self.internal_min = None  # GiB; None = not enforced
+        self.dirs = []            # scratch folders this process created
+        self.ticks = 0
+
+    def start(self, cfg, watch, budget_gib, internal_min_gib):
+        self.cfg, self.budget = cfg, (budget_gib * GiB if budget_gib else None)
+        self.internal_min = internal_min_gib
+        self.watch = [Path(w) for w in watch if w]
+        self.base = {w: dir_bytes(w) for w in self.watch}
+
+    def check(self):
+        """Raise Refused when the job broke its budget or the internal disk fell below its minimum."""
+        if self.internal_min is not None:
+            free = internal_free_gib()
+            if free < self.internal_min:
+                raise Refused(f"internal disk fell to {free:.1f} GiB free, below the {self.internal_min:g} GiB "
+                              "permanent minimum: job stopped safely, nothing more is written")
+        if self.budget is not None:
+            grown = sum(max(0, dir_bytes(w) - self.base.get(w, 0)) for w in self.watch)
+            if grown > self.budget:
+                raise Refused(f"storage budget exceeded: this job grew its folders by {grown / GiB:.2f} GiB "
+                              f"(budget {self.budget / GiB:g} GiB): stopped and its scratch removed")
+
+
+GUARD = Guard()
+
+
+def dir_bytes(path):
+    total, p = 0, Path(path)
+    if not p.exists():
+        return 0
+    if p.is_file():
+        return p.stat().st_size
+    for root, _dirs, files in os.walk(p):
+        for f in files:
+            try:
+                total += os.lstat(os.path.join(root, f)).st_size
+            except OSError:
+                pass
+    return total
+
+
+def internal_free_gib():
+    return free_bytes(Path.home()) / GiB
+
+
+def guarded_run(cmd, timeout=DEFAULT_TIMEOUT_S, **kw):
+    """subprocess.run with a hard time limit and the GUARD watchdog: the child is killed the moment the job's
+    folders outgrow their budget or the internal disk falls below its minimum."""
+    kw.setdefault("text", True)
+    kw.pop("text")
+    try:  # the child's text output, kept off pipes (a long child can block on a full pipe) and off the internal disk
+        tdir = str(scratch_root(GUARD.cfg)) if GUARD.cfg else None
+    except (LabError, Refused):
+        tdir = None
+    out_f = tempfile.TemporaryFile(mode="w+", dir=tdir, errors="replace")
+    err_f = tempfile.TemporaryFile(mode="w+", dir=tdir, errors="replace")
+    proc = subprocess.Popen(cmd, stdout=out_f, stderr=err_f, **kw)
+    t0, problem = time.time(), None
+    try:
+        while proc.poll() is None:
+            time.sleep(WATCH_EVERY_S)
+            if time.time() - t0 > timeout:
+                problem = subprocess.TimeoutExpired(cmd, timeout)
+                break
+            try:
+                GUARD.check()
+            except Refused as e:
+                problem = e
+                break
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+    out_f.seek(0)
+    err_f.seek(0)
+    r = subprocess.CompletedProcess(cmd, proc.returncode, out_f.read(), err_f.read())
+    out_f.close()
+    err_f.close()
+    if problem:
+        cleanup_scratch()
+        raise problem
+    return r
+
+
+def scratch_root(cfg):
+    """Voice Lab's only place for temporary files: on the production drive, never the internal disk."""
+    root = cfg.get("scratch") or (str(Path(cfg["sessions"]).parent / "Scratch") if cfg.get("sessions") else None)
+    if not root:
+        raise LabError("no scratch folder configured: voice_lab.py init --scratch DIR (on the production drive)")
+    root = Path(root).expanduser()
+    check_volume_present(root)
+    if is_internal(root) and not cfg.get("allow_internal"):
+        raise Refused(f"scratch {root} is on the internal disk; Voice Lab's temporary files go to the production "
+                      "drive (init --scratch DIR)")
+    root.mkdir(parents=True, exist_ok=True)
+    return root
+
+
+def pid_alive(pid):
+    try:
+        os.kill(int(pid), 0)
+    except (ProcessLookupError, ValueError, TypeError):
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+@contextlib.contextmanager
+def scratch_dir(prefix):
+    """A temporary folder under the scratch root, marked with its owner and removed on exit, on SIGTERM/SIGHUP and
+    by the next command's sweep if this process is killed outright."""
+    root = scratch_root(GUARD.cfg or load_config())
+    d = Path(tempfile.mkdtemp(prefix=f"{prefix}-", dir=root))
+    (d / ".owner.json").write_text(json.dumps({"pid": os.getpid(), "started": time.time(),
+                                               "command": " ".join(sys.argv[1:3])}))
+    GUARD.dirs.append(d)
+    if root not in GUARD.watch:
+        GUARD.watch.append(root)
+        GUARD.base[root] = dir_bytes(root) - dir_bytes(d)
+    try:
+        yield d
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+        if d in GUARD.dirs:
+            GUARD.dirs.remove(d)
+
+
+def copy_media(src, dst):
+    """Copy bytes and modification time, never extended attributes: on exFAT those become '._' sidecar files that
+    editors and scripts mistake for media."""
+    shutil.copyfile(src, dst)
+    st = os.stat(src)
+    os.utime(dst, (st.st_atime, st.st_mtime))
+
+
+def drop_appledouble(folder):
+    """Remove '._name' sidecars macOS leaves on exFAT next to files Voice Lab wrote (only when 'name' exists)."""
+    removed = 0
+    for root, dirs, files in os.walk(folder):
+        names = set(files) | set(dirs)
+        for f in files:
+            if f.startswith("._") and f[2:] in names:
+                try:
+                    os.remove(os.path.join(root, f))
+                    removed += 1
+                except OSError:
+                    pass
+    return removed
+
+
+def cleanup_scratch():
+    for d in list(GUARD.dirs):
+        shutil.rmtree(d, ignore_errors=True)
+        GUARD.dirs.remove(d)
+
+
+def sweep_scratch(root):
+    """Remove abandoned scratch: only folders Voice Lab marked as its own (.owner.json) whose process is gone.
+    Unmarked folders and folders of a live process are never touched."""
+    removed = []
+    root = Path(root)
+    if not root.is_dir():
+        return removed
+    for d in root.iterdir():
+        marker = d / ".owner.json"
+        if not d.is_dir() or not marker.exists():
+            continue
+        try:
+            owner = json.loads(marker.read_text())
+        except (OSError, ValueError):
+            continue
+        if owner.get("pid") == os.getpid() or pid_alive(owner.get("pid")):
+            continue
+        size = dir_bytes(d)
+        shutil.rmtree(d, ignore_errors=True)
+        removed.append((d.name, size))
+    return removed
+
+
+def _on_signal(signum, _frame):
+    cleanup_scratch()
+    raise SystemExit(128 + signum)
+
+
+atexit.register(cleanup_scratch)
+for _sig in (signal.SIGTERM, signal.SIGHUP):
+    signal.signal(_sig, _on_signal)
+
+
+def storage_preflight(a, cfg):
+    """Start the guard for one command: refuse a heavy job while the internal disk is below its minimum, sweep
+    abandoned scratch, and watch the job's scratch and output folders against the budget."""
+    heavy = a.cmd in HEAVY
+    imin = float(cfg.get("internal_min_free_gib", INTERNAL_MIN_FREE_GIB))
+    if heavy and imin > 0:
+        free = internal_free_gib()
+        if free < imin:
+            raise Refused(f"internal disk has {free:.1f} GiB free, below the {imin:g} GiB permanent minimum: heavy "
+                          f"Voice Lab work ({a.cmd}) waits until space is recovered")
+    watch = []
+    if heavy:
+        root = scratch_root(cfg)
+        for name, size in sweep_scratch(root):
+            print(f"swept abandoned scratch {name} ({size / GiB:.2f} GiB)", file=sys.stderr)
+        watch.append(root)
+        for attr in ("out", "session", "to"):
+            v = getattr(a, attr, None)
+            if v:
+                watch.append(Path(v))
+        if getattr(a, "id", None) and cfg.get("library"):
+            watch.append(Path(cfg["library"]) / "voices" / a.id)
+    GUARD.start(cfg, watch, float(cfg.get("job_budget_gib", JOB_BUDGET_GIB)) if heavy else None,
+                imin if heavy and imin > 0 else None)
 
 
 def need_ffmpeg():
@@ -223,10 +466,9 @@ def admit(path, need_bytes, cfg, what):
     free = free_bytes(path)
     after = (free - need_bytes) / GiB
     if is_internal(path):
-        floor = float(cfg.get("internal_floor_gib", 8))
-        note = ("" if free / GiB >= 100 else
-                f"note: internal disk at {free / GiB:.0f} GiB free, below the 100 GiB preventive mark (maintenance "
-                "watches it; Voice Lab keeps its large files off the internal disk)")
+        imin = float(cfg.get("internal_min_free_gib", INTERNAL_MIN_FREE_GIB))
+        floor = max(float(cfg.get("internal_floor_gib", 8)), imin)
+        note = ""
     else:
         floor = float(cfg.get("external_floor_gib") or root_floor_gib(path))
         note = ""
@@ -268,7 +510,7 @@ def inside_repo(path):
 
 def cmd_init(a):
     for label, p in (("library", a.library), ("engine home", a.engine_home), ("archive", a.archive),
-                     ("sessions", a.sessions)):
+                     ("sessions", a.sessions), ("scratch", a.scratch)):
         if not p:
             continue
         if inside_repo(p):
@@ -282,7 +524,8 @@ def cmd_init(a):
                       "files). Use an APFS volume or sparse image (references/voice-lab.md, Storage)")
     cfg = {"schema": "splice87.voice-lab-config/1", "library": str(Path(a.library).expanduser()),
            "engine_home": str(eh), "archive": str(Path(a.archive).expanduser()) if a.archive else None,
-           "sessions": str(Path(a.sessions).expanduser()) if a.sessions else None, "created": now(),
+           "sessions": str(Path(a.sessions).expanduser()) if a.sessions else None,
+           "scratch": str(Path(a.scratch).expanduser()) if a.scratch else None, "created": now(),
            "volumes": {}}
     Path(cfg["library"]).mkdir(parents=True, exist_ok=True)
     for k in ("library", "engine_home", "archive"):
@@ -298,7 +541,12 @@ def cmd_init(a):
         cfg = {**prev, **{k: v for k, v in cfg.items() if v is not None}}
     write_json(config_path(), cfg)
     print(f"Voice Lab configured: {config_path()}")
-    for k in ("library", "engine_home", "archive", "sessions"):
+    if not cfg.get("scratch") and cfg.get("sessions"):
+        cfg["scratch"] = str(Path(cfg["sessions"]).parent / "Scratch")
+    if a.internal_min_free_gib is not None:
+        cfg["internal_min_free_gib"] = a.internal_min_free_gib
+    write_json(config_path(), cfg)
+    for k in ("library", "engine_home", "archive", "sessions", "scratch"):
         if cfg.get(k):
             print(f"  {k:12} {cfg[k]}")
     return 0
@@ -500,7 +748,7 @@ def peak_stats(path):
 def window_levels(path, win=0.05):
     """Short-window RMS levels (dBFS) at 16 kHz: the 10th percentile approximates the noise floor, the 95th speech."""
     r = subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-i", str(path), "-ac", "1", "-ar", "16000", "-f", "s16le",
-                        "-"], capture_output=True)
+                        "-"], capture_output=True, timeout=DEFAULT_TIMEOUT_S)  # to memory, bounded by the input
     if r.returncode:
         raise LabError(f"decode failed: {r.stderr.decode(errors='replace')[-300:]}")
     a = array("h")
@@ -594,7 +842,7 @@ def transcribe(path, lang):
     cli, model = whisper_local.cli(), whisper_local.model_path()
     if not whisper_local.cli_found(cli) or not model.is_file():
         return None
-    with tempfile.TemporaryDirectory(prefix="vl-asr-") as tmp:
+    with scratch_dir("vl-asr") as tmp:
         wav = Path(tmp) / "a.wav"
         run(["ffmpeg", "-v", "error", "-nostdin", "-i", path, "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", wav])
         cmd = [cli, "-m", model, "-f", wav, "-l", lang or "auto", "-oj", "-of", Path(tmp) / "o", "-np", "-mc", "0",
@@ -742,7 +990,7 @@ def cmd_ingest(a):
         (vd / "segments").mkdir(exist_ok=True)
         stored = vd / "sources" / f"{take}-{slug(f.name)}"
         if not stored.exists():
-            shutil.copy2(f, stored)
+            copy_media(f, stored)
         clean = vd / "clean" / f"{take}.wav"
         clean_recording(stored, clean, meas, a.denoise)
         total = duration(clean)
@@ -842,7 +1090,7 @@ def cmd_clone(a):
             spec["revision"], "--licence", spec["licence_weights"], "--reference", refwav, "--transcript", ref["text"],
             "--consent-record", f"{a.id}/{voice['consent']['record']} sha256:{voice['consent']['sha256'][:16]}",
             "--params-json", "-", "--note", f"zero-shot clone from segment {ref['id']}"]
-    pj = Path(tempfile.mkstemp(suffix=".json")[1])
+    pj = scratch_root(GUARD.cfg or load_config()) / f".params-{os.getpid()}-{random.randrange(10 ** 9)}.json"
     try:
         pj.write_text(json.dumps(params))
         args[args.index("-")] = str(pj)
@@ -979,7 +1227,7 @@ def cmd_mic_check(a):
     cfg = load_config()
     state_file = Path(cfg["engine_home"]) / "mic-check.json"
     state = read_json(state_file) if state_file.exists() else {}
-    with tempfile.TemporaryDirectory() as td:
+    with scratch_dir("vl-mic") as td:
         cap = Path(td) / "check.wav"
         r = run(["ffmpeg", "-v", "error", "-nostdin", "-y", "-f", "avfoundation", "-i", f":{a.device}", "-t",
                  str(a.seconds), "-ac", "1", "-ar", "48000", "-c:a", "pcm_s24le", "-fs", "64M", cap], check=False,
@@ -1060,6 +1308,13 @@ def fake_generate(items, sr=24000):
     for it in items:
         words = max(1, len(it["text"].split()))
         d = round(0.32 * words + 0.25, 2)
+        if os.environ.get("SPLICE87_VOICE_LAB_FAKE_RUNAWAY"):  # test hook: a model that never stops
+            d = 36000.0
+        cap = it.get("max_audio_s") or max_audio_s(it["text"])
+        if d > cap:  # same rule as the real worker: the take is refused before anything is written
+            res.append({"id": it["id"], "ok": False, "out": it["out"],
+                        "error": f"RuntimeError: runaway generation: more than {cap:g} s of audio for this text"})
+            continue
         rnd = random.Random(it.get("seed", 0))
         freq = 140 + rnd.randint(0, 40)
         Path(it["out"]).parent.mkdir(parents=True, exist_ok=True)
@@ -1079,7 +1334,13 @@ def generate(cfg, eng, items, workdir, wait_s=600):
     if not items:
         return {"ok": True, "items": []}
     if spec["family"] == "fake":
-        return fake_generate(items, spec["sample_rate"])
+        for it in items:
+            it.setdefault("max_audio_s", max_audio_s(it["text"]))
+        out = fake_generate(items, spec["sample_rate"])
+        failed = [i for i in out["items"] if not i.get("ok")]
+        if failed:
+            print(f"warning: {len(failed)} take(s) failed: {failed[0].get('error')}", file=sys.stderr)
+        return out
     if backend() != spec.get("environment"):
         raise Refused(f"{eng} needs the {spec.get('environment')} backend; this host offers {backend() or 'none'}")
     py = env_python(cfg, spec["environment"])
@@ -1106,13 +1367,15 @@ def generate(cfg, eng, items, workdir, wait_s=600):
         workdir.mkdir(parents=True, exist_ok=True)
         job = workdir / "engine-job.json"
         res = workdir / "engine-result.json"
+        for it in items:  # a model that never stops talking is cut off, not left to fill the disk
+            it.setdefault("max_audio_s", max_audio_s(it["text"]))
         write_json(job, {"family": spec["family"], "model": spec["model"], "revision": spec["revision"],
                          "items": items})
         env = {**os.environ, "HF_HUB_OFFLINE": "1", "HF_HUB_DISABLE_TELEMETRY": "1", "TOKENIZERS_PARALLELISM": "false"}
         env.pop("PYTHONPATH", None)
         t0 = time.time()
-        r = subprocess.run(["nice", "-n", "10", str(py), "-I", str(ASSETS / "worker_mlx.py"), str(job), str(res)],
-                           capture_output=True, text=True, env=env, timeout=max(600, 120 * len(items)))
+        r = guarded_run(["nice", "-n", "10", str(py), "-I", str(ASSETS / "worker_mlx.py"), str(job), str(res)],
+                        env=env, timeout=max(600, 120 * len(items)))
         if not res.exists():
             raise LabError(f"engine worker failed (exit {r.returncode}): {r.stderr.strip()[-800:]}")
         out = read_json(res)
@@ -1123,6 +1386,12 @@ def generate(cfg, eng, items, workdir, wait_s=600):
         return out
     finally:
         lock.close()
+
+
+def max_audio_s(text):
+    """Longest plausible reading of a chunk: about 0.4 s per word at a slow narration pace, times 2.5, plus room for
+    pauses. A take that runs past it is a runaway generation and is stopped."""
+    return round(max(12.0, len(text.split()) * 1.0 + 8.0), 1)
 
 
 # ------------------------------------------------------------------ scripts and chunks
@@ -1274,7 +1543,7 @@ def to48(raw, out):
 
 def concat(parts, out, gain_db=0.0):
     """parts: [(file or None, seconds)] -> 48 kHz 24-bit mono WAV; None is silence of that length."""
-    with tempfile.TemporaryDirectory(prefix="vl-cat-") as tmp:
+    with scratch_dir("vl-cat") as tmp:
         lst = Path(tmp) / "list.txt"
         lines = []
         for i, (f, secs) in enumerate(parts):
@@ -1649,25 +1918,25 @@ def cmd_export(a):
     to = Path(a.to).expanduser()
     check_private_location(to, cfg, "export folder")
     name = slug(a.name or sess["name"])
-    admit(to, sum(f.stat().st_size for f in (d / "scenes" / "processed").glob("*.wav")) * 3, cfg, "export")
+    admit(to, sum(f.stat().st_size for f in (d / "scenes" / "processed").glob("*.wav") if not f.name.startswith("._")) * 3, cfg, "export")
     (to / "scenes").mkdir(parents=True, exist_ok=True)
     (to / "raw").mkdir(exist_ok=True)
     files = []
     for sc in sess["scenes"]:
         for kind, folder in (("processed", to / "scenes"), ("raw", to / "raw")):
             dst = folder / f"{name}_{sc['id']}_{'VO' if kind == 'processed' else 'VO-raw'}.wav"
-            shutil.copy2(d / "scenes" / kind / f"{sc['id']}.wav", dst)
+            copy_media(d / "scenes" / kind / f"{sc['id']}.wav", dst)
             files.append(dst)
-        shutil.copy2(d / "scenes" / "processed" / f"{sc['id']}.srt", to / "scenes" / f"{name}_{sc['id']}_VO.srt")
+        copy_media(d / "scenes" / "processed" / f"{sc['id']}.srt", to / "scenes" / f"{name}_{sc['id']}_VO.srt")
     m = sess["master"]
     for src, dst in ((d / m["processed"], to / f"{name}_VO_master.wav"), (d / m["raw"], to / "raw" /
                                                                           f"{name}_VO_master-raw.wav")):
-        shutil.copy2(src, dst)
+        copy_media(src, dst)
         files.append(dst)
     for ext in ("srt", "vtt"):
-        shutil.copy2(d / "master" / f"{sess['name']}_narration.{ext}", to / f"{name}_VO_master.{ext}")
-    shutil.copy2(d / "transcript.json", to / f"{name}_VO_transcript.json")
-    shutil.copy2(d / "transcript.txt", to / f"{name}_VO_transcript.txt")
+        copy_media(d / "master" / f"{sess['name']}_narration.{ext}", to / f"{name}_VO_master.{ext}")
+    copy_media(d / "transcript.json", to / f"{name}_VO_transcript.json")
+    copy_media(d / "transcript.txt", to / f"{name}_VO_transcript.txt")
     bad = []
     for f in files:
         p = probe(f)
@@ -1737,7 +2006,7 @@ def cmd_archive(a):
         rel = p.relative_to(vd)
         t = dest / rel
         t.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(p, t)
+        copy_media(p, t)
         src_h, dst_h = sha256(p), sha256(t)
         if src_h != dst_h:
             raise LabError(f"archive verification failed for {rel}")
@@ -1807,7 +2076,7 @@ def cmd_audition(a):
                                 "text": next(s["text"] for s in sides if s["id"] == it["_meta"]["side"])})
     real = [s for s in load_segments(vd)["segments"] if s["lang"] == lang]
     used_refs = set()
-    for f in vd.joinpath("refs").glob("*.wav"):
+    for f in (x for x in vd.joinpath("refs").glob("*.wav") if not x.name.startswith("._")):
         used_refs.add(f.name)
     controls = [s for s in real if 4 <= s["duration"] <= 15][:2]
     for s in controls:
@@ -1898,9 +2167,11 @@ def main(argv=None):
     p.add_argument("--engine-home", required=True)
     p.add_argument("--archive")
     p.add_argument("--sessions")
+    p.add_argument("--scratch", help="temporary files (default: Scratch next to the sessions folder)")
     p.add_argument("--allow-internal", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--allow-any-fs", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--internal-floor-gib", type=float, help=argparse.SUPPRESS)
+    p.add_argument("--internal-min-free-gib", type=float, help=argparse.SUPPRESS)
     p = sub.add_parser("doctor")
     p.add_argument("--json", action="store_true")
     p = sub.add_parser("setup")
@@ -2012,7 +2283,13 @@ def main(argv=None):
                 "approve": cmd_approve, "lexicon": cmd_lexicon, "archive": cmd_archive, "note": cmd_note,
                 "mic-check": cmd_mic_check}
     try:
-        return handlers[a.cmd](a)
+        if a.cmd not in ("init",) and config_path().exists():
+            storage_preflight(a, load_config())
+        rc = handlers[a.cmd](a)
+        for w in GUARD.watch:
+            if w.exists() and w.is_dir():
+                drop_appledouble(w)
+        return rc
     except Refused as e:
         print(f"refused: {e}", file=sys.stderr)
         return 3

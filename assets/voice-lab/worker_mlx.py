@@ -24,6 +24,8 @@ from pathlib import Path
 
 QWEN_LANG = {"en": "english", "es": "spanish"}
 QWEN_PARAMS = ("temperature", "top_k", "top_p", "repetition_penalty", "max_tokens", "speed")
+QWEN_TOKENS_PER_S = 12.5          # Qwen3-TTS 12Hz codec frames per second of audio
+CHATTERBOX_TOKENS_PER_S = 25.0    # Chatterbox speech tokens per second of audio
 CHATTERBOX_PARAMS = ("exaggeration", "cfg_weight", "temperature", "repetition_penalty", "min_p", "top_p",
                      "max_new_tokens", "speed")
 
@@ -49,16 +51,22 @@ def main(job_path, result_path):
             np.random.seed(int(item.get("seed", 0)) % (2 ** 32))
             params = {k: v for k, v in (item.get("params") or {}).items() if k in allowed}
             kw = dict(text=item["text"], ref_audio=item["ref_audio"], verbose=False, **params)
+            cap_s = float(item.get("max_audio_s") or 120)   # runaway guard: the host sizes it from the text
             if job["family"] == "qwen3":
                 kw.update(ref_text=item["ref_text"], lang_code=QWEN_LANG.get(item["lang"], item["lang"]),
                           split_pattern="⁣")           # one segment per call: the host chunks the text
+                kw.setdefault("max_tokens", int(cap_s * QWEN_TOKENS_PER_S) + 16)
             else:
                 kw.update(lang_code=item["lang"])
+                kw.setdefault("max_new_tokens", int(cap_s * CHATTERBOX_TOKENS_PER_S) + 16)
             t1 = time.time()
             chunks, sr = [], None
             for seg in model.generate(**kw):
                 chunks.append(np.asarray(seg.audio, dtype=np.float32).reshape(-1))
                 sr = seg.sample_rate
+                if sum(len(c) for c in chunks) / sr > cap_s:
+                    raise RuntimeError(f"runaway generation: more than {cap_s:g} s of audio for this text; "
+                                       "take discarded")
             if not chunks:
                 raise RuntimeError("engine returned no audio")
             audio = np.concatenate(chunks)

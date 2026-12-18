@@ -33,6 +33,14 @@ All notable changes to SPLICE87 (formerly Film Editor), by Lamadrid Labs. The fo
 - `voice_lab.py mic-check` measures the room by band and the speaking level live before a session (capture deleted).
 - `ingest` reads language and register from kit file names; `--force` only re-ingests, and a rejected recording
   is stored only with `--accept-rejected`, as a draft whose profiles cannot be approved.
+- Storage guard after the 2026-12-18 incident (`docs/incidents/2026-12-18-voice-lab-runaway-test-wav.md`):
+  - Temporary files go only to a scratch folder on the production drive, with no internal fallback.
+  - Every subprocess has a time limit and a watchdog on the job's total growth and on the internal disk's
+    permanent minimum.
+  - Scratch is cleaned on success, failure and interruption, and swept after a kill.
+  - Speech engines get a runaway ceiling.
+  - exFAT '._' sidecars are removed.
+  - The tests run under the same limits, with regression tests for each safeguard.
 
 ## 1.35.0 — 2026-12-16
 

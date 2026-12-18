@@ -113,6 +113,22 @@ profile's reference with its transcript, and registers the profile with engine, 
 parameters and consent pointer. `list` shows recorded minutes per language and register and each profile's
 approval state.
 
+## Storage safety
+
+Voice Lab never writes temporary or generated media to the internal disk. Libraries, sessions and its own
+scratch folder (`init --scratch`) live on the production drive. If that drive is missing, heavy commands refuse
+and never fall back to an internal path. Every command runs under one guard:
+
+- every subprocess has a time limit, and a watchdog stops it when the job's folders outgrow `job_budget_gib`
+  (default 20) or the internal disk falls below `internal_min_free_gib` (default 100, the studio's permanent
+  minimum);
+- heavy commands do not start while the internal disk is below that minimum;
+- scratch folders carry an owner marker and are removed on success, failure and SIGTERM, and the next command
+  sweeps those of a killed process;
+- engines get a per-chunk audio ceiling, so a model that never stops is cut off.
+
+Background: `docs/incidents/2026-12-18-voice-lab-runaway-test-wav.md`.
+
 ## Room, accent and listening notes
 
 - **Room check before a session.** `voice_lab.py mic-check --mode quiet --device "<input name>"` measures 15 s of
