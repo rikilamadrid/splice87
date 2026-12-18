@@ -17,7 +17,8 @@ Execution safeguards (references/premiere.md §6b): every mutation is journalled
 (<project>/.film-editor/builds/<sequence>.jsonl); a re-run after an interruption must use --resume, which reads
 the project, the sequence and the timeline, skips steps whose effect is verifiably present and never repeats an
 unverifiable non-idempotent step (Lumetri, Hard Limiter, markers) unless --redo-unverified. Imports reuse project
-items by name, media path and size and go in batches of --import-batch with --import-timeout each; a timeout
+items by name and media path (another file only when its content is identical); two different files with one name
+are refused before Premiere is touched. Imports go in batches of --import-batch with --import-timeout each; a timeout
 records what arrived and stops with exit 4 (a modal dialog is the likely cause), never retrying. --update applies the
 plan diff by item `id` to a clone of the existing sequence (the next version) after a create_checkpoint, touching only
 removed, moved, changed and added items; it refuses an APPROVED sequence. The Premiere lease is re-verified every
@@ -1547,7 +1548,8 @@ class Builder:
                     raise BuildError(f"the project item {src!r} is not reusable ({'offline' if h.get('offline') else 'no readable media path'}"
                                      f"{': ' + mp if mp else ''}): relink or remove it in Premiere. Not importing a "
                                      "duplicate", 2)
-                if os.path.realpath(mp) != os.path.realpath(path) and os.path.getsize(mp) != size:
+                if os.path.realpath(mp) != os.path.realpath(path) and (os.path.getsize(mp) != size
+                                                                      or file_sha256(mp) != file_sha256(path)):
                     raise BuildError(f"the project already holds {src!r} from {mp} ({os.path.getsize(mp)} bytes), not "
                                      f"{path} ({size} bytes): rename one so the plan names one item", 2)
         return hits
@@ -2743,6 +2745,15 @@ class Builder:
         return st["items"]
 
 
+def file_sha256(path, block=1 << 20):
+    """Streamed SHA-256 of a file: used only when two same-size files share a Premiere name."""
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while chunk := f.read(block):
+            h.update(chunk)
+    return h.hexdigest()
+
+
 def validate_plan(vids, auds, plan, fps=None):
     """Plan errors that must stop before Premiere is touched: effects the builder cannot apply."""
     fps = fps if fps is not None else frame_rate(plan.get("fps") or 30)
@@ -2757,6 +2768,20 @@ def validate_plan(vids, auds, plan, fps=None):
             if key in identities and identities[key] != identity:
                 raise BuildError(f"{src}: distinct canonical sources have the same Premiere basename")
             identities[key] = identity
+    premiere_names = {}
+    for item in (*vids, *auds):
+        # Premiere names an imported item after its file name and the builder addresses items by that name: two
+        # different files with one name (every After Effects package renders composition.mov) would silently
+        # collapse onto the first one imported. Case and Unicode form are ignored, as on APFS and exFAT.
+        if not item.get("path"):
+            continue
+        key = unicodedata.normalize("NFC", item["src"]).casefold()
+        real = os.path.realpath(item["path"])
+        other = premiere_names.setdefault(key, real)
+        if other != real:
+            raise BuildError(f"{item['src']}: two different files have the same Premiere name ({other} and {real}). "
+                             "Give each a unique file name (for a graphics package, a copy named after the package, "
+                             "such as shed_v01.mov) and point the plan at it", 2)
     for kind, items in (("video", vids), ("audio", auds)):
         seen = set()
         for item in items:
