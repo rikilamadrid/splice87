@@ -61,6 +61,50 @@ NOT_CONNECTED = (
 )
 
 
+# ---- busy scripting engine (2026-12-19 incident: refresh_media held Premiere's engine for minutes; each 60 s client
+# timeout queued another request behind it and the panel looked dead). A timeout leaves a host-level marker; while it
+# is unresolved a client sends ONE lightweight engine probe and never re-sends the request that timed out.
+BUSY_PATH = Path(os.environ.get("SPLICE87_PREMIERE_BUSY", str(Path.home() / ".splice87" / "state" / "premiere-busy.json")))
+BUSY_TTL = 1800.0                     # an older marker is ignored (Premiere restarted or long since free)
+ENGINE_PROBE = "get_project_info"     # answered by Premiere's scripting engine, read-only and fast (≈3 s)
+ENGINE_PROBE_SECS = 20.0
+PANEL_ONLY = ("get_status",)          # answered by the panel/agent, not the engine: never gated, never marks busy
+LONG_BLOCKING = {"refresh_media": 900.0}   # tools observed to block the engine for minutes: default deadline
+
+
+def request_key(tool, arguments):
+    import hashlib
+    return hashlib.sha1((tool + json.dumps(arguments or {}, sort_keys=True, ensure_ascii=False)).encode()).hexdigest()[:16]
+
+
+def busy_marker():
+    try:
+        m = json.loads(BUSY_PATH.read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(m, dict) or time.time() - float(m.get("since", 0)) > BUSY_TTL:
+        return None
+    return m
+
+
+def mark_busy(tool, arguments, secs):
+    try:
+        BUSY_PATH.parent.mkdir(parents=True, exist_ok=True)
+        tmp = BUSY_PATH.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"tool": tool, "key": request_key(tool, arguments), "since": time.time(),
+                                   "at": time.strftime("%Y-%m-%dT%H:%M:%S"), "deadline_s": secs, "pid": os.getpid()}))
+        os.replace(tmp, BUSY_PATH)
+    except OSError:
+        pass
+
+
+def clear_busy():
+    try:
+        BUSY_PATH.unlink()
+    except OSError:
+        pass
+
+
 class ClientError(Exception):
     def __init__(self, message, code):
         super().__init__(message)
@@ -316,6 +360,10 @@ class Client:
         self.next_id += 1
         rid = self.next_id
         secs = self.timeout if timeout is None else timeout
+        if method == "tools/call" and timeout is None and tool in LONG_BLOCKING:
+            secs = max(secs, LONG_BLOCKING[tool])
+        if method == "tools/call" and tool not in PANEL_ONLY and not getattr(self, "_probing", False):
+            self._gate_busy(tool, ((params or {}).get("arguments") or {}))
         export = None
         if method == "tools/call":
             if is_storage_sensitive(tool):
@@ -335,7 +383,10 @@ class Client:
             if left <= 0:
                 if export:
                     raise export.unconfirmed(f"no connector reply within {secs:g}s", 4)
-                raise ClientError(TIMEOUT_DIAGNOSIS.format(tool=label or method, secs=secs), 4)
+                if method == "tools/call" and tool not in PANEL_ONLY and not getattr(self, "_probing", False):
+                    mark_busy(tool, ((params or {}).get("arguments") or {}), secs)
+                raise ClientError(TIMEOUT_DIAGNOSIS.format(tool=label or method, secs=secs)
+                                  + " Do not resend it: run premiere_recover.py (bounded diagnosis and recovery).", 4)
             if export:
                 export.sample()
             try:
@@ -359,11 +410,39 @@ class Client:
                     export.check_connector_error(str(err.get("message", "")))
                 raise ClientError(f"{label or method}: server error {err.get('code')}: {err.get('message')}", 2)
             result = msg.get("result", {})
+            if method == "tools/call" and tool not in PANEL_ONLY and BUSY_PATH.exists():
+                clear_busy()                 # the engine answered: whatever held it has finished
             if export and result.get("isError"):
                 for content in result.get("content", []):
                     if content.get("type") == "text":
                         export.check_connector_error(content.get("text", ""))
             return result
+
+    def _gate_busy(self, tool, arguments):
+        """Refuse to queue work behind a scripting engine that last timed out, unless one bounded probe shows it free."""
+        if getattr(self, "_busy_ok", False):
+            return
+        m = busy_marker()
+        if not m:
+            self._busy_ok = True
+            return
+        age = int(time.time() - float(m["since"]))
+        if m.get("key") == request_key(tool, arguments):
+            raise ClientError(f"{tool} with these arguments timed out {age} s ago and may still be running in Premiere; "
+                              "it is not resent. Run premiere_recover.py, then re-read the state before deciding.", 4)
+        self._probing = True
+        try:
+            self._request("tools/call", {"name": ENGINE_PROBE, "arguments": {}}, ENGINE_PROBE_SECS, ENGINE_PROBE, ENGINE_PROBE)
+        except ClientError as e:
+            if e.code == 4:
+                raise ClientError(f"Premiere's scripting engine is still busy with {m.get('tool')} (timed out {age} s ago): "
+                                  f"{ENGINE_PROBE} got no answer in {ENGINE_PROBE_SECS:g} s, so {tool} was not queued "
+                                  "behind it. Run premiere_recover.py.", 4) from e
+            raise
+        finally:
+            self._probing = False
+        clear_busy()
+        self._busy_ok = True
 
     def list_tools(self):
         return [t["name"] for t in self.request("tools/list", label="tools/list").get("tools", [])]

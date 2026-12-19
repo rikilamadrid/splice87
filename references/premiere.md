@@ -585,3 +585,31 @@ Captions, dates, places, names and counts are claims. `fact_check.py scan FILE..
 - **Graphics shorter than their slot.** `media_presence.py preflight` probes a moving source's duration and reports `source-too-short` before assembly, so the tail never exposes the layer below.
 - **Split-screen entrances.** `story_review.py qa` reports `panel-entrance-mismatch` and `panel-exit-mismatch` when panels of one composition (same `group`, else overlapping) start or end apart without a background under the gap.
 - **Planned versus placed sound cues.** Build reports carry `cue_audit` (every planned audio item that is moved, trimmed, on another track or missing); `media_presence.py cues --plan --clips` does the same for any readback.
+
+## Busy scripting engine (incident 2026-12-19)
+
+**Root cause.** `refresh_media` on one offline still (`DSC00250_E01.jpg`, present on disk at its recorded path) held
+Premiere's scripting engine for roughly five to eight minutes. Premiere's UI stayed responsive and no dialog was
+open. The panel kept answering `get_status`, but every engine call (`findProjectItems`, `getProjectInfo`) waited
+behind the refresh. Each 60 s client timeout was followed by a new request, which queued behind the first, so the
+connector looked dead while Premiere was only busy. Once the refresh finished, every queued call returned.
+
+**Permanent mechanism.**
+- `premiere_client.py`:
+  - A timed-out engine call writes `~/.splice87/state/premiere-busy.json` (tool, request key, time).
+  - While that marker is unresolved (≤ 30 min old), a client sends one read-only `get_project_info` probe (20 s)
+    before any other engine call. If the probe answers, the marker is cleared and work proceeds. If not, the call
+    is refused (exit 4) without being queued.
+  - The identical request that timed out is never resent while its marker stands.
+  - Any engine answer clears the marker. `get_status` (panel only) is never gated.
+  - Tools known to block the engine for minutes (`refresh_media`) get a 900 s default deadline.
+- `premiere_recover.py`: bounded diagnosis and recovery, every probe ≤ 60 s:
+  1. process CPU and resident size;
+  2. the outstanding request;
+  3. panel `get_status`;
+  4. engine probe, repeated `--attempts` times, `--step` s apart (never the failed request).
+  Its verdicts are healthy, processing (high CPU: wait) or stuck (idle CPU). When stuck, it prints the exact manual
+  steps: the panel's Reconnect button first; then Quit, pressing Save at the save prompt and never Locate in Link
+  Media. `--after-restart` verifies panel, engine and the production project after a relaunch.
+- Never: kill or signal Premiere, quit it from a script, or resend a mutation that timed out without reading the
+  timeline back.
