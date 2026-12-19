@@ -588,11 +588,15 @@ Captions, dates, places, names and counts are claims. `fact_check.py scan FILE..
 
 ## Busy scripting engine (incident 2026-12-19)
 
-**Root cause.** `refresh_media` on one offline still (`DSC00250_E01.jpg`, present on disk at its recorded path) held
-Premiere's scripting engine for roughly five to eight minutes. Premiere's UI stayed responsive and no dialog was
-open. The panel kept answering `get_status`, but every engine call (`findProjectItems`, `getProjectInfo`) waited
-behind the refresh. Each 60 s client timeout was followed by a new request, which queued behind the first, so the
-connector looked dead while Premiere was only busy. Once the refresh finished, every queued call returned.
+**Root cause.** The production project holds about 2,000 clip items and 87 sequences. The connector's
+`findProjectItems` walked the whole tree and called `isSequence()` on every item before checking its name. In
+ExtendScript that took about 60 s or more per search, longer than the bridge's fixed 60 s deadline (prmcp
+`bridge.js`). Every lookup timed out, and each retry queued behind the previous one in Premiere's single scripting
+engine. A `refresh_media` call on the way made it worse. Meanwhile the UI was idle, no dialog was open, and the
+panel kept answering `get_status`, so Premiere looked dead while it was only busy.
+Fixed in prmcp branch `fix/fast-find-project-items`: names are matched first and only hits are typed; the call gets
+a 180 s bridge deadline. The JSX fix loads at Premiere's next launch, because the panel `$.evalFile`s its scripts
+once.
 
 **Permanent mechanism.**
 - `premiere_client.py`:
