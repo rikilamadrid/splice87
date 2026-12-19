@@ -140,11 +140,16 @@ def _stop_group(proc, grace=10.0):
     may ignore SIGTERM): SIGTERM, wait until the group is gone or the grace ends, then SIGKILL the group."""
     import signal
     pgid = proc.pid                                 # start_new_session: the child leads its own group
+    # macOS answers EPERM (not ESRCH) for a group whose remaining members are all exiting: orphans re-parented to
+    # launchd that it has not reaped yet (about 10 ms). That group is still present, so EPERM means "keep waiting",
+    # never "gone" and never an error; only ESRCH ends the wait early.
     try:
         os.killpg(pgid, signal.SIGTERM)
     except ProcessLookupError:
         proc.wait()
         return
+    except PermissionError:
+        pass
     deadline = time.monotonic() + grace
     while True:
         proc.poll()                                 # reap the direct child, so a zombie does not keep the group alive
@@ -152,11 +157,13 @@ def _stop_group(proc, grace=10.0):
             os.killpg(pgid, 0)
         except ProcessLookupError:
             break
+        except PermissionError:
+            pass
         if time.monotonic() >= deadline:
-            with contextlib.suppress(ProcessLookupError):
+            with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.killpg(pgid, signal.SIGKILL)
             break
-        time.sleep(0.1)
+        time.sleep(0.05)
     proc.wait()
 
 

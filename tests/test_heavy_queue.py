@@ -122,6 +122,28 @@ class RunJob(unittest.TestCase):
         left = subprocess.run(["/usr/bin/pgrep", "-f", "sleep 41.917"], capture_output=True, text=True).stdout
         self.assertEqual(left.split(), [])
 
+    def test_eperm_from_a_dying_group_means_wait_not_error(self):
+        # macOS answers EPERM, not ESRCH, while the group's last members are exiting (orphans launchd has not
+        # reaped yet): the stop must keep waiting, then see the group gone, never raise
+        import os
+        from unittest import mock
+        answers = iter([None, PermissionError(1, "dying"), PermissionError(1, "dying"), ProcessLookupError()])
+        calls = []
+
+        def fake_killpg(pgid, sig):
+            calls.append(sig)
+            a = next(answers)
+            if a is not None:
+                raise a
+
+        class P:
+            pid = 999999
+            def poll(self): return None
+            def wait(self, timeout=None): return 0
+        with mock.patch.object(os, "killpg", fake_killpg):
+            Q._stop_group(P(), grace=5.0)
+        self.assertEqual(calls[1:], [0, 0, 0])      # SIGTERM, then probes through the EPERM window; no SIGKILL
+
     def test_a_tail_cut_inside_a_multibyte_character_is_read(self):
         for extra in range(6):
             r = Q.run_job({"cmd": [sys.executable, "-c", f"print('\\u2014' * 40000 + 'x' * {extra})"]})
