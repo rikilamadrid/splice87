@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Voice Lab · listening comparison</title>
+<style>
+:root{--ink:#1d1d1f;--muted:#6b6b6b;--line:#e3e3e0;--bg:#fbfbfa;--card:#fff;--acc:#c23b22;--sel:#1d1d1f}
+*{box-sizing:border-box}body{font:15px/1.5 -apple-system,system-ui,sans-serif;color:var(--ink);background:var(--bg);margin:0}
+header{max-width:1000px;margin:28px auto 0;padding:0 20px}h1{font-size:22px;margin:0 0 4px}.sub{color:var(--muted);margin:0}
+main{max-width:1000px;margin:0 auto;padding:0 20px 80px}
+section{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px 20px;margin:20px 0}
+h2{font-size:17px;margin:0 0 2px}.text b{color:var(--acc)}.text{color:#444;font-size:14px;background:#f4f4f1;border-radius:8px;padding:10px 12px;margin:10px 0;max-height:7.5em;overflow:auto}
+.bar{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0}
+.bar button{border:1px solid var(--line);background:#fff;border-radius:8px;padding:6px 10px;cursor:pointer;font:inherit;font-size:13px}
+.bar button.on{background:var(--sel);color:#fff;border-color:var(--sel)}
+.bar button.genuine{border-color:var(--acc);color:var(--acc)}.bar button.genuine.on{background:var(--acc);color:#fff}
+.transport{display:flex;align-items:center;gap:10px}.transport button{font:inherit;border:0;background:var(--sel);color:#fff;border-radius:8px;padding:6px 14px;cursor:pointer}
+progress{flex:1;height:8px;cursor:pointer}.time{font-variant-numeric:tabular-nums;color:var(--muted);font-size:13px;min-width:90px;text-align:right}
+.hint{font-size:12px;color:var(--muted)}
+table{width:100%;border-collapse:collapse;margin-top:12px;font-size:13px}th,td{border-top:1px solid var(--line);padding:6px 4px;text-align:left;vertical-align:top}
+th{font-weight:600;color:#444}td.k{white-space:nowrap}
+select{font:inherit;font-size:13px}textarea{width:100%;font:inherit;font-size:13px;border:1px solid var(--line);border-radius:8px;padding:6px;min-height:42px}
+.save{margin-top:10px;display:flex;gap:10px;align-items:center}.save button{font:inherit;border:0;background:var(--acc);color:#fff;border-radius:8px;padding:6px 14px;cursor:pointer}
+.ok{color:#2f855a;font-size:13px}.measure{font-size:12px;color:var(--muted)}
+</style></head><body>
+<header><h1 id="title"></h1><p class="sub" id="subtitle"></p>
+<p class="hint">Click a version to switch instantly: playback continues at the same sentence. Keys: <b>1–9</b> switch version, <b>space</b> play/pause, <b>Y</b> your own recording. All versions are matched to the same loudness. Your notes are saved on this machine.</p></header>
+<main id="main"></main>
+<script>
+const S = {data:null, audio:new Audio(), cur:null};
+function fmt(t){t=Math.max(0,t||0);return Math.floor(t/60)+":"+String(Math.floor(t%60)).padStart(2,"0")}
+function sentenceAt(v,t){const s=v.sentences||[];let k=0;for(let i=0;i<s.length;i++){if(s[i]!=null&&t>=s[i])k=i}return k}
+function play(p,v,keep){
+  const a=S.audio, was=S.cur, playing=!a.paused;
+  let t=0;
+  if(keep&&was&&was.p===p){const pv=was.v; if(pv.sentences&&v.sentences&&v.sentences[sentenceAt(pv,a.currentTime)]!=null){t=v.sentences[sentenceAt(pv,a.currentTime)]} else if(a.duration){t=a.currentTime/a.duration*(v.duration||1)}}
+  S.cur={p,v}; t=Math.max(0,t-(t?0.25:0)); a.src=v.audio;
+  a.addEventListener("loadedmetadata",()=>{a.currentTime=Math.min(t,a.duration||t); if(playing||!keep){a.play()}},{once:true});
+  document.querySelectorAll(".bar button").forEach(b=>b.classList.toggle("on",b.dataset.p===p.id&&b.dataset.v===v.key));
+}
+S.audio.addEventListener("timeupdate",()=>{if(!S.cur)return;const el=document.getElementById("pr-"+S.cur.p.id);const tm=document.getElementById("tm-"+S.cur.p.id);
+  if(el&&S.audio.duration){el.value=S.audio.currentTime/S.audio.duration} if(tm){tm.textContent=fmt(S.audio.currentTime)+" / "+fmt(S.audio.duration)}});
+document.addEventListener("keydown",e=>{if(["TEXTAREA","SELECT","INPUT"].includes(e.target.tagName)||!S.cur)return;
+  const vs=S.cur.p.variants; if(e.key===" "){e.preventDefault(); S.audio.paused?S.audio.play():S.audio.pause()}
+  else if(/^[1-9]$/.test(e.key)&&vs[+e.key-1]){play(S.cur.p,vs[+e.key-1],true)}
+  else if((e.key==="y"||e.key==="Y")&&S.cur.p.genuine){play(S.cur.p,S.cur.p.genuine,true)}});
+function render(){
+  const d=S.data; document.getElementById("title").textContent=d.title; document.getElementById("subtitle").textContent=d.subtitle||"";
+  const m=document.getElementById("main");
+  d.passages.forEach(p=>{
+    const sec=document.createElement("section");
+    let h=`<h2>${p.title}</h2><div class="text">${p.text}</div><div class="bar">`;
+    if(p.genuine)h+=`<button class="genuine" data-p="${p.id}" data-v="${p.genuine.key}">Y · ${p.genuine.label}</button>`;
+    p.variants.forEach((v,i)=>{h+=`<button data-p="${p.id}" data-v="${v.key}" title="${v.description||""}">${i+1} · ${v.label}</button>`});
+    h+=`</div><div class="transport"><button id="pp-${p.id}">Play / pause</button><progress id="pr-${p.id}" value="0" max="1"></progress><span class="time" id="tm-${p.id}">0:00</span></div>`;
+    h+=`<table><tr><th>Version</th><th>Measured (not listening)</th>`+d.criteria.map(c=>`<th>${c}</th>`).join("")+`</tr>`;
+    if(p.genuine)h+=`<tr><td class="k"><b>${p.genuine.label}</b><div class="measure">the reference</div></td><td class="measure">${p.genuine.measure||""}</td>`+d.criteria.map(()=>"<td></td>").join("")+`</tr>`;
+    p.variants.forEach(v=>{h+=`<tr><td class="k"><b>${v.label}</b><div class="measure">${v.description||""}</div></td><td class="measure">${v.measure||""}</td>`+
+      d.criteria.map((c,ci)=>`<td><select data-p="${p.id}" data-v="${v.key}" data-c="${ci}"><option></option><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option></select></td>`).join("")+`</tr>`});
+    h+=`</table><div style="margin-top:10px">Preferred: <select id="pref-${p.id}"><option></option>`+p.variants.map(v=>`<option value="${v.key}">${v.label}</option>`).join("")+`</select></div>`;
+    h+=`<div style="margin-top:8px"><textarea id="note-${p.id}" placeholder="What works, what doesn't, which sentences: anything"></textarea></div>`;
+    h+=`<div class="save"><button data-save="${p.id}">Save my notes</button><span class="ok" id="ok-${p.id}"></span></div>`;
+    sec.innerHTML=h; m.appendChild(sec);
+    sec.querySelectorAll(".bar button").forEach(b=>b.onclick=()=>{const v=b.classList.contains("genuine")?p.genuine:p.variants.find(x=>x.key===b.dataset.v);play(p,v,S.cur&&S.cur.p===p)});
+    sec.querySelector("#pp-"+p.id).onclick=()=>{if(!S.cur||S.cur.p!==p){play(p,p.variants[0],false)}else{S.audio.paused?S.audio.play():S.audio.pause()}};
+    sec.querySelector("#pr-"+p.id).onclick=e=>{if(S.cur&&S.cur.p===p&&S.audio.duration){const r=e.target.getBoundingClientRect();S.audio.currentTime=(e.clientX-r.left)/r.width*S.audio.duration}};
+    sec.querySelector("[data-save]").onclick=async()=>{
+      const ratings={};sec.querySelectorAll("select[data-c]").forEach(s=>{if(s.value){(ratings[s.dataset.v]=ratings[s.dataset.v]||{})[d.criteria[+s.dataset.c]]=+s.value}});
+      const body={passage:p.id,preferred:document.getElementById("pref-"+p.id).value,ratings,note:document.getElementById("note-"+p.id).value};
+      const r=await fetch("feedback",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+      document.getElementById("ok-"+p.id).textContent=r.ok?"Saved "+new Date().toLocaleTimeString():"Not saved: is the review server running?"};
+  });
+}
+fetch("data.json").then(r=>r.json()).then(d=>{S.data=d;render()});
+</script></body></html>

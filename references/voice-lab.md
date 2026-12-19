@@ -163,8 +163,58 @@ reflective]`) is generated with that profile; directions without a profile fall 
 Markdown: `## S01 Title` starts a scene, blank lines separate paragraphs, and a line `[direction: reflective]` or
 `[pause: 1.5]` right after a paragraph applies to it; `language: es` before the first scene sets the language.
 JSON: `{"title", "language", "scenes": [{"id", "title", "paragraphs": [{"id", "text", "direction",
-"pause_after_s"}]}]}`. Paragraph ids (`S03.P2`) are stable: they name takes, files, transcript lines and the
+"pause_after_s"}]}]}`, or a paragraph with `"sentences"` instead of `"text"` (a performance script, below). Paragraph ids (`S03.P2`) are stable: they name takes, files, transcript lines and the
 `regenerate` target. Example: `assets/templates/narration-script.md`.
+
+## Performance scripts: written for the ear
+
+A storyteller is recognised by the shape of each sentence as much as by timbre: how a thought is grouped into
+phrases, which word carries the stress, how a sentence closes (the pitch falls and settles) and how the next one
+resets (it starts higher, a new thought). Measured on the first voice, long multi-sentence chunks with a mid-thought
+reference clip lost exactly that: phrases twice as long as the owner's, shallow closures, run-on resets. So a script
+can be a performance script, sentence by sentence (JSON):
+
+```json
+{"id": "S04.P4c", "sentences": [
+  {"text": "Either way, the face never moves.", "pause_after_s": 0.7},
+  {"text": "*You* do.", "direction": "intimate", "reference": "2743108cda-006", "pause_after_s": 1.3}]}
+```
+
+- One unit per sentence (`S04.P4c.s1`, `.s2`): the paragraph ID, files and `regenerate` target stay the same.
+- `*word*` marks the word meant to carry the stress. Subtitles and checks read plain text; the engine reads the
+  mark as capitals (`narrate --emphasis caps`, the default) or not at all (`--emphasis none`). Whether capitals
+  move the stress depends on the engine: listen, and measure with `prosody`.
+- `direction` per sentence picks a register profile; `reference` picks one library segment (an utterance from the
+  owner's own recordings, never a rejected take) as the reference for that sentence, for a closure or an attack the
+  register clip does not have. It is a one-off reference, never an approved profile on its own.
+- `pause_after_s` is the silence after that sentence.
+- Shorter thought units are an observed tendency of a narrator (3–5 words for the first voice), not a rule to
+  generate by: split a sentence only where the ear asks for it.
+
+Write for the ear first: short sentences, the stressed word where a speaker would put it, one idea per sentence,
+then mark only the stresses that are not obvious.
+
+## Measuring prosody (not listening)
+
+`prosody --session DIR` (every scene) or `prosody --audio F --script S [--scene ID]` (the owner's own recording, or
+any take) aligns a local word transcription (whisper.cpp) to the script and measures, per sentence: closure (pitch
+of the last word's tail against the sentence median, in semitones; ≤ −1 counts as closed), reset (the next
+sentence's start against this one's tail; ≥ +1 counts as a reset), the gap, the rank of the marked word by
+prominence (pitch peak, level and lengthening), and per take: words and seconds per phrase, pitch spread, and every
+join where two generated pieces meet inside speech (level and pitch step). The analysis runs in the engine
+environment (`assets/voice-lab/prosody_worker.py`, numpy). Run it on the owner's recording of the same text first:
+the comparison is the point, never an absolute target. A measurement can point to a sentence to listen to; it never
+approves or rejects a take.
+
+## Listening comparisons
+
+`review --spec S --out DIR [--serve]` builds a comparison page: identical text, every version matched to −23 LUFS,
+instant A/B (switching keeps the sentence you are on; keys 1–9, space, G for the owner's recording), the owner's
+recording as reference, the prosody reading per version, ratings per criterion, a preferred version and free
+notes. `--serve` serves it on 127.0.0.1 only and appends notes to `DIR/feedback.jsonl`; `--serve-only` reopens it.
+Spec: `{"title", "subtitle", "criteria": [...], "passages": [{"id", "title", "text", "genuine": {"audio",
+"report"}, "variants": [{"key", "label", "description", "audio", "report", "report_item"}]}]}`. The page and its
+audio stay in the private session folder.
 
 ## Pronunciation
 

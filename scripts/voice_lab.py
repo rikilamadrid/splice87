@@ -837,8 +837,9 @@ def duration(path):
 
 # ------------------------------------------------------------------ transcription
 
-def transcribe(path, lang):
-    """whisper.cpp segments [{start, end, text}] for a WAV; None when whisper.cpp or its model is missing."""
+def transcribe(path, lang, words=False):
+    """whisper.cpp segments [{start, end, text}] for a WAV (one per word with words=True); None when whisper.cpp or
+    its model is missing."""
     cli, model = whisper_local.cli(), whisper_local.model_path()
     if not whisper_local.cli_found(cli) or not model.is_file():
         return None
@@ -846,7 +847,7 @@ def transcribe(path, lang):
         wav = Path(tmp) / "a.wav"
         run(["ffmpeg", "-v", "error", "-nostdin", "-i", path, "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", wav])
         cmd = [cli, "-m", model, "-f", wav, "-l", lang or "auto", "-oj", "-of", Path(tmp) / "o", "-np", "-mc", "0",
-               "-t", str(max(2, min(8, (os.cpu_count() or 4) - 2)))]
+               "-t", str(max(2, min(8, (os.cpu_count() or 4) - 2)))] + (["-ml", "1", "-sow"] if words else [])
         vad = whisper_local.vad_model_path()
         if vad.is_file():
             cmd += ["--vad", "-vm", vad]
@@ -1074,7 +1075,13 @@ def cmd_clone(a):
             raise LabError(f"no segment {a.segment}")
         fallback = ref["register"] != pspec["reference_register"]
     else:
-        ref, fallback = pick_reference(segs, a.lang, pspec["reference_register"])
+        data = load_segments(vd)
+        failed = {t.get("take") for t in data["takes"] if t.get("errors")}
+        # takes that passed their checks first; a noisy draft only when the voice has nothing else (still a DRAFT)
+        ref, fallback = pick_reference([s for s in segs if s["take"] not in failed], a.lang,
+                                       pspec["reference_register"])
+        if not ref:
+            ref, fallback = pick_reference(segs, a.lang, pspec["reference_register"])
     if not ref:
         raise LabError(f"no usable {a.lang} segment (5-14 s) for {a.id}: ingest recordings first")
     (vd / "refs").mkdir(exist_ok=True)
@@ -1107,6 +1114,215 @@ def cmd_clone(a):
                  "); good for a preview, not for approval")
     print(f"profile {pid}: reference {ref['id']} ({ref['duration']:.1f} s, {ref['register']}){note}\n"
           f"  \"{ref['text'][:110]}\"\nAudition it before narration; approval happens only after listening.")
+    return 0
+
+
+def prosody_sentences(script, scene_id=None):
+    """Sentences of a script (or one scene), plain text, with the words its '*word*' marks ask to stress."""
+    out = []
+    for sc in script["scenes"]:
+        if scene_id and sc["id"] != scene_id:
+            continue
+        for p in sc["paragraphs"]:
+            units = [x["text"] for x in p["sentences"]] if p.get("sentences") else [p["text"]]
+            joined = " ".join(units)
+            for sent in [x for x in SENT.split(joined.strip()) if x.strip()]:
+                out.append({"text": plain_text(sent),
+                            "emphasis": [w.strip(".,;:!?\"'") for m in EMPH.findall(sent) for w in m.split()]})
+    return out
+
+
+def cmd_prosody(a):
+    """Measure sentence closure, pitch resets, stress on the intended words, phrasing and joins, for a narration
+    session (every scene) or a recording, against a script. Measurements, not listening."""
+    need_ffmpeg()
+    cfg = load_config()
+    py = env_python(cfg, "mlx")
+    if not py.exists():
+        raise Refused(f"the analysis runs in the engine environment ({py}); run voice_lab.py setup --yes")
+    jobs = []                                  # (id, audio, script, scene, joins)
+    if a.session:
+        sd = Path(a.session).expanduser()
+        sess = read_json(sd / "session.json")
+        script = parse_script(a.script or sess["script"]["file"])
+        tr = read_json(sd / "transcript.json") if (sd / "transcript.json").exists() else {}
+        for sc in sess["scenes"]:
+            if a.scene and sc["id"] != a.scene:
+                continue
+            ends = [c["scene_end"] for c in tr.get("chunks", []) if c.get("scene") == sc["id"]]
+            joins = ends[:-1]          # every place two generated pieces meet inside the scene
+            jobs.append((f"{sd.name}:{sc['id']}", sd / "scenes" / "processed" / f"{sc['id']}.wav", script, sc["id"], joins))
+    else:
+        if not (a.audio and a.script):
+            raise LabError("give --session, or --audio with --script")
+        joins = [float(x) for x in (a.joins or "").split(",") if x.strip()]
+        jobs.append((Path(a.audio).name, Path(a.audio), parse_script(a.script), a.scene, joins))
+    items = []
+    with scratch_dir("vl-prosody") as tmp:
+        for k, (iid, audio, script, scene, joins) in enumerate(jobs):
+            sents = prosody_sentences(script, scene)
+            if not sents:
+                raise LabError(f"{iid}: no sentences in the script for scene {scene}")
+            wav = Path(tmp) / f"{k}.wav"
+            run(["ffmpeg", "-v", "error", "-nostdin", "-y", "-i", audio, "-ac", "1", "-ar", "16000", "-t", "1200",
+                 "-fs", "64M", "-c:a", "pcm_s16le", wav])
+            heard = transcribe(wav, a.lang or script.get("language", "en"), words=True)
+            if heard is None:
+                raise Refused("whisper.cpp or its model is missing: the analysis needs word timings")
+            items.append({"id": iid, "audio": str(wav), "sentences": sents, "joins": joins,
+                          "words": [[w["start"], w["end"], w["text"]] for w in heard]})
+        job, res = Path(tmp) / "job.json", Path(tmp) / "result.json"
+        write_json(job, {"items": items})
+        r = guarded_run(["nice", "-n", "10", str(py), "-I", str(ASSETS / "prosody_worker.py"), str(job), str(res)],
+                        timeout=max(300, 120 * len(items)))
+        if r.returncode or not res.exists():
+            raise LabError(f"prosody analysis failed: {(r.stderr or '')[-400:]}")
+        result = read_json(res)
+    for it in result["items"]:
+        sm = it.get("summary")
+        if not sm:
+            print(f"{it['id']}: {it.get('error')}")
+            continue
+        print(f"{it['id']}: closed {sm['closed_share']} (median {sm['closure_st_median']} st) · resets "
+              f"{sm['reset_share']} (median {sm['reset_st_median']} st) · stress on target "
+              f"{sm['emphasis_hit_share']} (top 2: {sm['emphasis_top2_share']}) · {sm['words_per_phrase']} words, "
+              f"{sm['phrase_s_mean']} s per phrase · joins in speech {sm['joins_in_speech']}/{sm['joins']}")
+    if a.out:
+        write_json(Path(a.out).expanduser(), result)
+        print(f"report   {a.out}")
+    print("Measurements, not listening: your ears decide.")
+    return 0
+
+
+REVIEW_LUFS = -23.0
+
+
+def review_measure(report_path, item=0):
+    """A one-line reading of a prosody report for the review page, plus sentence start times for A/B switching."""
+    if not report_path or not Path(report_path).exists():
+        return "", None
+    it = read_json(report_path)["items"][item]
+    sm = it.get("summary") or {}
+    starts = [x.get("start") if x.get("matched") else None for x in it.get("sentences", [])]
+    line = (f"closed {sm.get('closed_share')} · resets {sm.get('reset_share')} · stress on target "
+            f"{sm.get('emphasis_hit_share')} · {sm.get('words_per_phrase')} words/phrase · joins in speech "
+            f"{sm.get('joins_in_speech')}/{sm.get('joins')}")
+    return line, starts
+
+
+def cmd_review(a):
+    """Build (and serve) a listening comparison from a spec: every version matched to the same loudness, instant
+    A/B at the same sentence, the owner's own recording as reference, ratings and notes saved to feedback.jsonl."""
+    out = Path(a.out).expanduser()
+    if not a.serve_only:
+        if not a.spec:
+            raise LabError("give --spec to build the page (or --serve-only to reopen one)")
+        need_ffmpeg()
+        spec = read_json(a.spec)
+        (out / "audio").mkdir(parents=True, exist_ok=True)
+        data = {k: spec.get(k) for k in ("title", "subtitle")}
+        data["criteria"] = spec.get("criteria") or ["Sentence endings", "Stress", "Breathing", "Joins", "Sounds like me"]
+        data["passages"] = []
+
+        def level(src, name):
+            dst = out / "audio" / f"{slug(name)}.wav"
+            meas = loudness(src)
+            gain = REVIEW_LUFS - (meas["integrated_lufs"] or REVIEW_LUFS)
+            run(["ffmpeg", "-v", "error", "-nostdin", "-y", "-i", src, "-af",
+                 f"volume={gain:.2f}dB,alimiter=limit=0.89:level=false", "-ac", "1", "-ar", "48000", "-c:a",
+                 "pcm_s24le", "-fs", "200M", dst])
+            return f"audio/{dst.name}", round(duration(dst), 3)
+        for p in spec["passages"]:
+            q = {"id": p["id"], "title": p["title"], "variants": [],
+                 "text": EMPH.sub(r"<b>\1</b>", html.escape(p.get("text", "")))}   # marked stress in bold
+            if p.get("genuine"):
+                g = p["genuine"]
+                au, du = level(g["audio"], f"{p['id']}_genuine")
+                m, starts = review_measure(g.get("report"))
+                q["genuine"] = {"key": "genuine", "label": g.get("label", "Your recording"), "audio": au,
+                                "duration": du, "measure": m, "sentences": starts}
+            for v in p["variants"]:
+                au, du = level(v["audio"], f"{p['id']}_{v['key']}")
+                m, starts = review_measure(v.get("report"), v.get("report_item", 0))
+                q["variants"].append({"key": v["key"], "label": v["label"], "description": v.get("description", ""),
+                                      "audio": au, "duration": du, "measure": m, "sentences": starts})
+            data["passages"].append(q)
+        write_json(out / "data.json", data)
+        shutil.copyfile(ASSETS / "review.html", out / "index.html")
+        print(f"review   {out / 'index.html'} ({len(data['passages'])} passage(s), loudness {REVIEW_LUFS} LUFS)")
+    if a.serve or a.serve_only:
+        serve_review(out, a.port)
+    return 0
+
+
+def serve_review(folder, port):
+    """Local only (127.0.0.1): the page, its audio, and POST /feedback appended to feedback.jsonl."""
+    import functools
+    import http.server
+
+    class H(http.server.SimpleHTTPRequestHandler):
+        def send_head(self):
+            """Byte ranges, so the browser can seek in the audio (A/B at the same sentence needs it)."""
+            rng = self.headers.get("Range")
+            path = Path(self.translate_path(self.path))
+            m = re.fullmatch(r"bytes=(\d*)-(\d*)", rng or "")
+            if not m or not path.is_file():
+                return super().send_head()
+            size = path.stat().st_size
+            start = int(m.group(1)) if m.group(1) else max(0, size - int(m.group(2) or 0))
+            end = min(size - 1, int(m.group(2))) if m.group(1) and m.group(2) else size - 1
+            if start >= size:
+                self.send_error(416)
+                return None
+            f = open(path, "rb")
+            f.seek(start)
+            self.send_response(206)
+            self.send_header("Content-Type", self.guess_type(str(path)))
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+            self.send_header("Content-Length", str(end - start + 1))
+            self.end_headers()
+            self._remaining = end - start + 1
+            return f
+
+        def copyfile(self, source, outputfile):
+            left = getattr(self, "_remaining", None)
+            if left is None:
+                return super().copyfile(source, outputfile)
+            while left > 0:
+                buf = source.read(min(65536, left))
+                if not buf:
+                    break
+                outputfile.write(buf)
+                left -= len(buf)
+            self._remaining = None
+
+        def do_POST(self):
+            if self.path.rstrip("/").split("/")[-1] != "feedback":
+                self.send_error(404)
+                return
+            n = min(int(self.headers.get("Content-Length") or 0), 200_000)
+            try:
+                body = json.loads(self.rfile.read(n) or b"{}")
+            except ValueError:
+                self.send_error(400)
+                return
+            body["at"] = now()
+            with open(Path(folder) / "feedback.jsonl", "a") as f:
+                f.write(json.dumps(body, ensure_ascii=False) + "\n")
+            self.send_response(204)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", port),
+                                          functools.partial(H, directory=str(Path(folder).resolve())))
+    print(f"serving  http://127.0.0.1:{port}/  (notes go to {Path(folder) / 'feedback.jsonl'}; Ctrl-C stops)",
+          flush=True)
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
     return 0
 
 
@@ -1408,6 +1624,8 @@ def parse_script(path):
         for sc in data["scenes"]:
             for i, para in enumerate(sc["paragraphs"], 1):
                 para.setdefault("id", f"{sc['id']}.P{i}")
+                if para.get("sentences"):
+                    para["text"] = " ".join(plain_text(x["text"]) for x in para["sentences"])
         data.setdefault("language", "en")
         return data
     data = {"title": "", "language": "en", "scenes": []}
@@ -1458,7 +1676,22 @@ def parse_script(path):
     return data
 
 
-SENT = re.compile(r"(?<=[.!?…])[\"'”’)]*\s+(?=[\"'“‘(¿¡A-ZÁÉÍÓÚÑ0-9])")
+SENT = re.compile(r"(?<=[.!?…])[\"'”’)*]*\s+(?=[\"'“‘(¿¡*A-ZÁÉÍÓÚÑ0-9])")
+EMPH = re.compile(r"\*([^*\n]+)\*")
+EMPHASIS_STYLES = ("caps", "none")
+
+
+def plain_text(text):
+    """Performance markup removed: what subtitles, transcripts and checks read ("*You* do." -> "You do.")."""
+    return EMPH.sub(r"\1", text)
+
+
+def engine_text(text, style="caps"):
+    """What the engine reads. The engines take no stress marks, so '*word*' becomes the word in capitals (the
+    measured way to move the stress, see references/voice-lab.md) or, with style 'none', the plain word."""
+    if style == "caps":
+        return EMPH.sub(lambda m: m.group(1).upper(), text)
+    return plain_text(text)
 
 
 def chunks_of(text, max_words=38):
@@ -1583,7 +1816,7 @@ def make_items(sess, vd, chunk_list, takes, seed_base):
             tid = f"t{k}"
             seed = seed_base + k * 7919 + sum(map(ord, c["id"]))
             items.append({"id": f"{c['id']}.{tid}", "chunk": c["id"], "take": tid,
-                          "text": apply_lexicon(c["text"], sess.get("lexicon", {})),
+                          "text": apply_lexicon(c.get("engine_text") or c["text"], sess.get("lexicon", {})),
                           "lang": sess["language"], "ref_audio": str(vd / prof["reference"]),
                           "ref_text": prof["transcript"], "seed": seed, "params": prof["params"],
                           "out": str(Path(sess["_dir"]) / "takes" / "raw" / f"{c['id']}.{tid}.wav")})
@@ -1698,9 +1931,11 @@ def assemble(sess):
                                  "take": tk["take"], "text": c["text"]})
                 t += dur
                 if ci < len(p["chunks"]) - 1:
-                    p_parts.append((None, gap_chunk))
-                    p_raw.append((None, gap_chunk))
-                    t += gap_chunk
+                    g = c.get("pause_after_s")
+                    g = gap_chunk if g is None else float(g)
+                    p_parts.append((None, g))
+                    p_raw.append((None, g))
+                    t += g
             concat(p_parts, d / "paragraphs" / "processed" / f"{p['id']}.wav")
             concat(p_raw, d / "paragraphs" / "raw" / f"{p['id']}.wav")
             parts += p_parts
@@ -1778,6 +2013,25 @@ def qa(sess, paragraph_ids=None):
     return flagged
 
 
+def segment_profile(vd, segment_id, base, spec):
+    """A one-off reference for a sentence: one of the voice's own clean segments, with the register profile's
+    parameters. Only segments of takes that passed the checks; the clip is converted once into
+    <voice>/refs/segments/ and reused."""
+    seg = next((x for x in load_segments(vd)["segments"] if x["id"] == segment_id), None)
+    if not seg:
+        raise LabError(f"no segment {segment_id}")
+    if rejected_source(vd, segment_id):
+        raise Refused(f"segment {segment_id} comes from a recording that failed the checks: not a reference")
+    ref = vd / "refs" / "segments" / f"{segment_id}.{spec['sample_rate']}.wav"
+    if not ref.exists():
+        ref.parent.mkdir(parents=True, exist_ok=True)
+        run(["ffmpeg", "-v", "error", "-nostdin", "-y", "-i", vd / seg["file"], "-ac", "1", "-ar",
+             str(spec["sample_rate"]), "-c:a", "pcm_s16le", "-fs", "20M", ref])
+    return {"id": f"{base['id']}@{segment_id}", "reference": str(ref.relative_to(vd)), "transcript": seg["text"],
+            "params": dict(base["params"]), "reference_sha256": sha256(ref), "approved": False,
+            "reference_segment": segment_id, "base_profile": base["id"]}
+
+
 def build_profiles(vd, vid, names, lang, eng):
     out = {}
     for name in names:
@@ -1814,6 +2068,7 @@ def cmd_narrate(a):
     est_s = words / 2.4 * (1 + a.takes)
     admit(out, est_s * 144000 * 5, cfg, "narration")
     used = {p.get("direction") for sc in script["scenes"] for p in sc["paragraphs"]}
+    used |= {x.get("direction") for sc in script["scenes"] for p in sc["paragraphs"] for x in p.get("sentences") or []}
     extra = sorted(x for x in used if x and x in REGISTERS and x != a.profile)
     names = [a.profile] + [x for x in extra if get_profile(vd, profile_id(a.id, x, lang, eng))]
     missing_dir = sorted(x for x in extra if x not in names)
@@ -1828,13 +2083,32 @@ def cmd_narrate(a):
             "profile": a.profile, "profiles": profiles, "pause_scale": profile_spec(a.profile).get("pause_scale", 1),
             "script": {"file": str(Path(a.script).resolve()), "sha256": sha256(a.script), "title": script.get("title")},
             "created": now(), "host": host_info(), "asr": not a.no_asr, "scenes": [],
-            "lexicon": load_lexicon(vd, lang, a.lexicon)}
+            "lexicon": load_lexicon(vd, lang, a.lexicon), "emphasis": a.emphasis}
+
+    def unit_profile(direction, reference):
+        reg = direction if direction in names else a.profile
+        if not reference:
+            return reg
+        key = f"{reg}@{reference}"
+        if key not in profiles:
+            profiles[key] = segment_profile(vd, reference, profiles[reg], spec)
+        return key
+
     for sc in script["scenes"]:
         s2 = {"id": sc["id"], "title": sc.get("title", ""), "paragraphs": []}
         for p in sc["paragraphs"]:
-            prof = p.get("direction") if p.get("direction") in profiles else a.profile
-            chunks = [{"id": f"{p['id']}.c{i}", "text": t, "profile": prof, "takes": [], "selected": None}
-                      for i, t in enumerate(chunks_of(p["text"], a.max_words), 1)]
+            if p.get("sentences"):     # performance script: one generation unit per sentence, each with its own
+                chunks = []            # register, reference clip and pause
+                for i, x in enumerate(p["sentences"], 1):
+                    prof = unit_profile(x.get("direction") or p.get("direction"), x.get("reference") or p.get("reference"))
+                    chunks.append({"id": f"{p['id']}.s{i}", "text": plain_text(x["text"]),
+                                   "engine_text": engine_text(x["text"], a.emphasis), "profile": prof,
+                                   "pause_after_s": x.get("pause_after_s"), "takes": [], "selected": None})
+            else:
+                prof = unit_profile(p.get("direction"), p.get("reference"))
+                chunks = [{"id": f"{p['id']}.c{i}", "text": plain_text(t), "engine_text": engine_text(t, a.emphasis),
+                           "profile": prof, "takes": [], "selected": None}
+                          for i, t in enumerate(chunks_of(p["text"], a.max_words), 1)]
             s2["paragraphs"].append({"id": p["id"], "text": p["text"], "direction": p.get("direction"),
                                      "pause_after_s": p.get("pause_after_s"), "chunks": chunks})
         sess["scenes"].append(s2)
@@ -2221,6 +2495,20 @@ def main(argv=None):
     p.add_argument("--out")
     p.add_argument("--seed", type=int, default=87)
     p.add_argument("--no-asr", action="store_true")
+    p = sub.add_parser("prosody", help="measure sentence closure, pitch resets, stress, phrasing and joins")
+    p.add_argument("--session", help="a narration session: every scene is measured against its script")
+    p.add_argument("--audio", help="a recording (yours, or any take) to measure against --script")
+    p.add_argument("--script", help="the script (Markdown or JSON); '*word*' marks the words meant to be stressed")
+    p.add_argument("--scene", help="only this scene")
+    p.add_argument("--joins", help="with --audio: seconds where separately generated pieces meet, comma-separated")
+    p.add_argument("--lang", choices=("en", "es"))
+    p.add_argument("--out", help="write the full report as JSON")
+    p = sub.add_parser("review", help="build and serve a listening comparison with instant A/B and saved notes")
+    p.add_argument("--spec", help="comparison spec JSON: passages, versions, your own recording, prosody reports")
+    p.add_argument("--out", required=True, help="folder for the page (on the production drive)")
+    p.add_argument("--serve", action="store_true", help="serve it on 127.0.0.1 after building")
+    p.add_argument("--serve-only", action="store_true", help="serve an existing page without rebuilding")
+    p.add_argument("--port", type=int, default=8871)
     p = sub.add_parser("narrate")
     p.add_argument("--id", required=True)
     p.add_argument("--profile", required=True, choices=REGISTERS)
@@ -2232,6 +2520,8 @@ def main(argv=None):
     p.add_argument("--name")
     p.add_argument("--seed", type=int, default=87)
     p.add_argument("--max-words", type=int, default=38)
+    p.add_argument("--emphasis", choices=EMPHASIS_STYLES, default="caps",
+                   help="how '*word*' stress marks reach the engine (default: capitals)")
     p.add_argument("--lexicon", help="production pronunciation lexicon JSON")
     p.add_argument("--no-asr", action="store_true")
     p = sub.add_parser("regenerate")
@@ -2279,7 +2569,7 @@ def main(argv=None):
         a.engine = engines_catalogue()["default_engine"]
     handlers = {"init": cmd_init, "doctor": cmd_doctor, "setup": cmd_setup, "register": cmd_register,
                 "ingest": cmd_ingest, "clone": cmd_clone, "train": cmd_train, "list": cmd_list,
-                "audition": cmd_audition, "narrate": cmd_narrate, "regenerate": cmd_regenerate, "export": cmd_export,
+                "audition": cmd_audition, "narrate": cmd_narrate, "prosody": cmd_prosody, "review": cmd_review, "regenerate": cmd_regenerate, "export": cmd_export,
                 "approve": cmd_approve, "lexicon": cmd_lexicon, "archive": cmd_archive, "note": cmd_note,
                 "mic-check": cmd_mic_check}
     try:
