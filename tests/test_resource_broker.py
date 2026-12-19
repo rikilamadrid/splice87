@@ -296,6 +296,33 @@ class CommandLine(Home):
         self.assertEqual(r.returncode, 70)
         self.assertIn("unreadable", r.stderr)
 
+    def test_adobe_and_native_builds_proceed_when_the_broker_itself_is_unavailable(self):
+        import io
+        import adobe_common
+        import native_build
+        (self.home / "ledger.json").write_text("{garbage")
+        err = io.StringIO()
+        with mock.patch.object(sys, "stderr", err):
+            with native_build.live_build_hold("/tmp/x.prproj", "t"):
+                ran = True
+        self.assertTrue(ran)
+        self.assertIn("resource broker unavailable", err.getvalue())
+        src = Path(adobe_common.__file__).read_text()
+        self.assertIn("except resource_broker.REFUSALS", src)
+        self.assertIn("grant = None", src)
+        # verdicts still keep Adobe work out: a duplicate operation on the same application is refused
+        (self.home / "ledger.json").unlink()
+        b = self.broker()
+        b.reserve("premiere-build:%s:t" % Path("/tmp/x.prproj").resolve(), "interactive", 1, 1, pid=self.job().pid)
+        with self.assertRaises(native_build.BuildError):
+            with native_build.live_build_hold("/tmp/x.prproj", "t"):
+                pass
+
+    def test_a_failed_release_never_fails_the_finished_job(self):
+        with mock.patch.object(RB.Broker, "release", side_effect=RB.BrokerError("ledger unreadable")):
+            with RB.reservation("k-release", "light", 0.1, 0.1, broker=self.broker(), heartbeat=False):
+                pass
+
     def test_install_writes_a_standalone_copy_with_its_home_baked_in(self):
         dest = self.dir / "bin" / "resource-broker"
         dest.parent.mkdir()

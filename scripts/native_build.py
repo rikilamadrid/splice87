@@ -116,8 +116,11 @@ def live_build_hold(project, target):
                 stack.enter_context(resource_broker.reservation(
                     "premiere-build:%s:%s" % (Path(project).resolve() if project else "-", target), "interactive",
                     cores=1, mem_gb=1.0, wait_max=300, command="native_build %s" % target))
-            except resource_broker.BrokerError as e:
+            except resource_broker.REFUSALS as e:
                 raise BuildError("host resources: %s. Nothing was sent to Premiere" % e, e.code) from e
+            except Exception as e:   # the broker itself is unavailable: never block Premiere on it (warned)
+                print("native_build: resource broker unavailable; the build proceeds without a host reservation "
+                      "(run `resource-broker status`): %s" % e, file=sys.stderr, flush=True)
             stack.enter_context(power_assertion.held())
             yield
     return hold()

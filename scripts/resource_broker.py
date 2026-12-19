@@ -111,6 +111,9 @@ class TooLarge(BrokerError):
     code = EXIT_TOO_LARGE
 
 
+REFUSALS = (Deferred, Duplicate, TooLarge)   # verdicts; any other failure means the broker itself is unavailable
+
+
 # ---------------------------------------------------------------- policy
 def default_policy(physical_gb, ncpu):
     """Budgets sized to the host. On a 24 GB, 10-core machine: 4 GB OS headroom, 10-14 GB protected for Adobe while
@@ -932,7 +935,11 @@ def reservation(job_key, klass="heavy", cores=1.0, mem_gb=1.0, owner=None, wait_
                 os.environ.pop(k, None)
             else:
                 os.environ[k] = v
-        b.release(g.id, code if code else getattr(g, "exit_code", 0))   # a caller may set g.exit_code
+        try:
+            b.release(g.id, code if code else getattr(g, "exit_code", 0))   # a caller may set g.exit_code
+        except Exception as exc:   # never turn a finished job into a failure; the pid-bound record is reclaimed later
+            print("resource-broker: release of %s failed (%s); it is reclaimed when this process exits"
+                  % (g.id, exc), file=sys.stderr, flush=True)
 
 
 def allowed_workers(per_worker_mem_gb, per_worker_cores=1.0, max_workers=8, min_workers=1, klass="heavy", home=None,
