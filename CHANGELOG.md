@@ -10,6 +10,14 @@ All notable changes to SPLICE87 (formerly Film Editor), by Lamadrid Labs. The fo
 
 ### Added (Voice Lab)
 
+- Voice Lab performance scripts and prosody measurement: a JSON paragraph can be written sentence by sentence
+  (`sentences`), each with its own `direction`, `pause_after_s` and `reference` (one library segment of the owner's
+  own speech, never a rejected take); `*word*` marks the intended stress (plain in subtitles, capitals for the
+  engine, `narrate --emphasis caps|none`). `prosody` measures sentence closure, pitch resets, stress on the marked
+  word, phrase length and audible joins for a session or a recording, against the script (whisper.cpp word
+  timings plus a numpy analysis in the engine environment). `review` builds a level-matched comparison page with
+  instant A/B at the same sentence, the owner's recording as reference, ratings, a preferred take and notes saved
+  locally (127.0.0.1) to `feedback.jsonl`. English and Spanish.
 - Voice Lab (`scripts/voice_lab.py`, `references/voice-lab.md`, skill alias `compat/voice-lab`, installed as `voice-lab`):
   a permanent, local, consent-first narration voice library. `register` (explicit consent statement; someone else's
   voice needs a signed record), `ingest` (validation for length, sample rate, clipping, room noise and level; gentle

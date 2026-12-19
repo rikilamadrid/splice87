@@ -197,6 +197,10 @@ class VoiceLab(unittest.TestCase):
         args = ["--id", "NOISY-001", "--profile", "natural", "--lang", "en", "--engine", "fake"]
         r = self.run_ok("clone", *args, *(["--segment", segs[0]["id"]] if segs else []))
         self.assertIn("DRAFT", r.stdout)
+        vd = self.tmp / "lib" / "voices" / "NOISY-001"
+        draft = json.loads((vd / "segments.json").read_text())["segments"][0]["id"]
+        with self.assertRaises(vl.Refused, msg="a rejected take is never a sentence reference"):
+            vl.segment_profile(vd, draft, {"id": "x", "params": {}}, {"sample_rate": 24000})
         r = self.cli("approve", *args, "--by", "X", "--scope", "tests")
         self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
         self.assertIn("failed the checks", r.stderr)
@@ -369,6 +373,92 @@ class VoiceLab(unittest.TestCase):
         self.assertIn("Zyxwv", chunk["text"])
         self.assertEqual(vl.apply_lexicon(chunk["text"], s["lexicon"]), "Second paragraph, with ziks wave in it.")
 
+    def test_performance_script_sentences_stress_and_chosen_references(self):
+        segs = json.loads((self.tmp / "lib" / "voices" / "TEST-001" / "segments.json").read_text())
+        seg = next(x["id"] for x in segs["segments"] if not vl.rejected_source(self.tmp / "lib" / "voices" / "TEST-001",
+                                                                             x["id"]))
+        perf = {"title": "Performance", "language": "en", "scenes": [{"id": "S01", "paragraphs": [{"id": "S01.P4c",
+                "sentences": [{"text": "Either way, the face never moves.", "pause_after_s": 0.7},
+                              {"text": "*You* do.", "pause_after_s": 1.3, "reference": seg},
+                              {"text": "That is what a helmet does.", "direction": "reflective"}]}]}]}
+        (self.tmp / "perf.json").write_text(json.dumps(perf))
+        out = self.tmp / "sess" / "perf"
+        self.run_ok("narrate", "--id", "TEST-001", "--profile", "documentary", "--engine", "fake", "--script",
+                    self.tmp / "perf.json", "--out", out, "--no-asr")
+        s = json.loads((out / "session.json").read_text())
+        p = s["scenes"][0]["paragraphs"][0]
+        self.assertEqual([c["id"] for c in p["chunks"]], ["S01.P4c.s1", "S01.P4c.s2", "S01.P4c.s3"],
+                         "a performance script keeps the paragraph ID and makes one unit per sentence")
+        self.assertEqual(p["text"], "Either way, the face never moves. You do. That is what a helmet does.")
+        self.assertEqual(p["chunks"][1]["text"], "You do.", "subtitles and checks read the plain text")
+        self.assertEqual(p["chunks"][1]["engine_text"], "YOU do.", "the engine reads the stress mark as capitals")
+        self.assertEqual(p["chunks"][1]["profile"], f"documentary@{seg}")
+        self.assertEqual(p["chunks"][2]["profile"], "documentary", "no reflective profile: falls back")
+        ref = s["profiles"][f"documentary@{seg}"]
+        self.assertTrue((self.tmp / "lib" / "voices" / "TEST-001" / ref["reference"]).exists())
+        self.assertFalse(ref["approved"], "a one-off reference is never an approved profile by itself")
+        tr = json.loads((out / "transcript.json").read_text())["chunks"]
+        self.assertAlmostEqual(tr[1]["start"] - tr[0]["end"], 0.7, delta=0.02, msg="each sentence keeps its pause")
+        self.assertAlmostEqual(tr[2]["start"] - tr[1]["end"], 1.3, delta=0.02)
+        self.assertNotIn("*", (out / "master" / next(f.name for f in (out / "master").glob("*.srt"))).read_text())
+
+    def test_reference_choice_skips_takes_that_failed_their_checks(self):
+        segs = [{"id": "draft-001", "take": "draft", "lang": "en", "register": "documentary", "duration": 9.0},
+                {"id": "good-001", "take": "good", "lang": "en", "register": "documentary", "duration": 12.0}]
+        failed = {"draft"}
+        ref, _ = vl.pick_reference([s for s in segs if s["take"] not in failed], "en", "documentary")
+        self.assertEqual(ref["id"], "good-001")
+
+    def test_prosody_reads_sentences_and_stress_marks(self):
+        script = {"scenes": [{"id": "S", "paragraphs": [
+            {"id": "S.P1", "sentences": [{"text": "Either way, the face never moves."}, {"text": "*You* do."}]},
+            {"id": "S.P2", "text": "He let *somebody else* say it. ¿Y tú? *Tú* también."}]}]}
+        got = vl.prosody_sentences(script)
+        self.assertEqual([g["text"] for g in got], ["Either way, the face never moves.", "You do.",
+                                                   "He let somebody else say it.", "¿Y tú?", "Tú también."])
+        self.assertEqual(got[1]["emphasis"], ["You"])
+        self.assertEqual(got[2]["emphasis"], ["somebody", "else"])
+        self.assertEqual(got[4]["emphasis"], ["Tú"])
+        self.assertEqual(vl.engine_text("*Tú* también.", "caps"), "TÚ también.")
+        self.assertEqual(vl.engine_text("*Tú* también.", "none"), "Tú también.")
+
+    def test_review_page_matches_loudness_and_saves_notes(self):
+        a, b = self.tmp / "loud.wav", self.tmp / "soft.wav"
+        speechlike(a, secs=4, volume=0.5)
+        speechlike(b, secs=4, volume=0.05)
+        spec = {"title": "T", "passages": [{"id": "p1", "title": "P", "text": "<b>x</b>",
+                "genuine": {"audio": str(a)}, "variants": [{"key": "A", "label": "A", "audio": str(a)},
+                                                           {"key": "B", "label": "B", "audio": str(b)}]}]}
+        (self.tmp / "spec.json").write_text(json.dumps(spec))
+        out = self.tmp / "sess" / "review"
+        self.run_ok("review", "--spec", self.tmp / "spec.json", "--out", out)
+        data = json.loads((out / "data.json").read_text())
+        self.assertEqual(data["passages"][0]["text"], "&lt;b&gt;x&lt;/b&gt;", "text is escaped")
+        levels = [vl.loudness(out / v["audio"])["integrated_lufs"] for v in data["passages"][0]["variants"]]
+        self.assertLess(abs(levels[0] - levels[1]), 1.0, "every version plays at the same loudness")
+        self.assertTrue((out / "index.html").exists())
+        import threading
+        import urllib.request
+        port = 18000 + os.getpid() % 1000
+        t = threading.Thread(target=vl.serve_review, args=(out, port), daemon=True)
+        t.start()
+        for _ in range(50):
+            try:
+                req = urllib.request.Request(f"http://127.0.0.1:{port}/feedback", method="POST",
+                                             data=json.dumps({"passage": "p1", "preferred": "B"}).encode(),
+                                             headers={"Content-Type": "application/json"})
+                urllib.request.urlopen(req, timeout=2)
+                break
+            except OSError:
+                import time
+                time.sleep(0.1)
+        rec = json.loads((out / "feedback.jsonl").read_text().splitlines()[-1])
+        self.assertEqual(rec["preferred"], "B")
+        audio = data["passages"][0]["variants"][0]["audio"]
+        req = urllib.request.Request(f"http://127.0.0.1:{port}/{audio}", headers={"Range": "bytes=100-199"})
+        with urllib.request.urlopen(req, timeout=5) as r:
+            self.assertEqual((r.status, len(r.read())), (206, 100), "the browser can seek: A/B needs byte ranges")
+
     def test_regenerate_adds_takes_and_select_restores(self):
         before = self.sess()
         self.run_ok("regenerate", "--session", self.session, "--para", "S01.P2", "--takes", "1", "--seed", "5")
@@ -454,6 +544,8 @@ class Units(unittest.TestCase):
     def test_worker_is_valid_python_and_stays_out_of_scripts(self):
         worker = ROOT / "assets" / "voice-lab" / "worker_mlx.py"
         ast.parse(worker.read_text())
+        ast.parse((ROOT / "assets" / "voice-lab" / "prosody_worker.py").read_text())
+        self.assertFalse((ROOT / "scripts" / "prosody_worker.py").exists())
         self.assertFalse((ROOT / "scripts" / "worker_mlx.py").exists())
 
     def test_lock_pins_every_package(self):
