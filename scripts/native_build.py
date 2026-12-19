@@ -101,6 +101,28 @@ class BuildError(Exception):
         self.code = code
 
 
+def live_build_hold(project, target):
+    """For the length of a live build: an `interactive` reservation in the host resource broker (heavy jobs of every
+    session back off; the same build cannot run twice) and a display/idle power assertion (a slept display must not
+    stall the connector). Taken before the client opens, so a deferral sends nothing to Premiere."""
+    import contextlib
+    import power_assertion
+    import resource_broker
+
+    @contextlib.contextmanager
+    def hold():
+        with contextlib.ExitStack() as stack:
+            try:
+                stack.enter_context(resource_broker.reservation(
+                    "premiere-build:%s:%s" % (Path(project).resolve() if project else "-", target), "interactive",
+                    cores=1, mem_gb=1.0, wait_max=300, command="native_build %s" % target))
+            except resource_broker.BrokerError as e:
+                raise BuildError("host resources: %s. Nothing was sent to Premiere" % e, e.code) from e
+            stack.enter_context(power_assertion.held())
+            yield
+    return hold()
+
+
 class Paused(BuildError):
     """The run stopped on purpose at a safe boundary (exit 8): the host is not safe for more native work, or the
     operation bound was reached. The journal holds the last verified checkpoint; --resume continues from it.
@@ -3151,7 +3173,8 @@ def main(argv=None):
                 print(f"native_build: {c['src']} uses a working copy ({c['label']}, {c['reason']}): {c['copy']}",
                       file=sys.stderr)
             volumes.check()
-        with prc.open_client(a.project, a.timeout, log=log, storage_check=volumes.check) as client:
+        with live_build_hold(a.project, target), \
+                prc.open_client(a.project, a.timeout, log=log, storage_check=volumes.check) as client:
             connected, text = client.status(wait=15)
             if not connected:
                 raise prc.ClientError(prc.NOT_CONNECTED, 5)
