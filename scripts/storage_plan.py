@@ -214,7 +214,8 @@ def retention_report(production, keep=2, film=None, now=None, also_scan=()):
     productions, inputs of retained versions):
       * edition QA sidecars (digest-matched, per format), releasable only from exports/superseded;
       * versions.json `validated` records (sha256 of a master that still exists and still matches): the newest
-        verified version is `current`, the `keep_rollback` before it are `rollback`, everything newer is `in-flight`,
+        verified version is `current`, the `keep_rollback` before it are `rollback` (none under the project-backup
+        rollback policy, `"retention": {"rollback": "project-backup"}`), everything newer is `in-flight`,
         approved/final/kept/deliverable versions are `approved`; the rest is `superseded` and only its derived files
         (cleanup.category_of: exports, builds, renders) can be candidates, never a source kind.
     Result keys: candidates, retained, dependency_blockers (as before) plus versions {film: [{version, key, role, why}]},
@@ -381,6 +382,18 @@ def _verify_master(root, rec):
     return True, str(master)
 
 
+PROJECT_BACKUP = 'project-backup'
+
+
+def project_backup_rollback(versions):
+    """True when versions.json opts the production into the project-backup rollback policy
+    (`"retention": {"rollback": "project-backup"}`): keep the newest verified version of each film and format only; the
+    one verified project backup (native retention's pre-retention copy) is the way back. Any other value, or none, keeps
+    the default: the latest version plus `keep_rollback` verified rollback versions."""
+    return isinstance(versions, dict) and isinstance(versions.get('retention'), dict) \
+        and versions['retention'].get('rollback') == PROJECT_BACKUP
+
+
 def version_state(production, keep=2, film=None, versions=None, lifecycle=None, verify=True):
     """Roles of every recorded version, newest first, per film key. Only reads versions.json, the lifecycle record and
     (to verify) the current and rollback masters. Returns {roles, masters, kept, superseded}."""
@@ -398,6 +411,11 @@ def version_state(production, keep=2, film=None, versions=None, lifecycle=None, 
     except (TypeError, ValueError):
         rollback = max(1, keep - 1)
     rollback = max(1, rollback)
+    if project_backup_rollback(versions):
+        # The production's rollback is its verified project backup (native retention copies the saved project before
+        # any deletion), not an older version: only the newest verified version stays current, every older version
+        # that is not approved, delivered or kept is superseded, whatever its master's state.
+        rollback = 0
     for fkey, fdoc in (versions.get('films') or {}).items():
         if film and fkey != film or not isinstance(fdoc, dict) or not isinstance(fdoc.get('versions'), dict):
             continue
