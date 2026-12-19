@@ -6,6 +6,19 @@ All notable changes to SPLICE87 (formerly Film Editor), by Lamadrid Labs. The fo
 - **MINOR**: new backward-compatible capabilities and integrations.
 - **MAJOR**: breaking changes, with migration instructions.
 
+## Unreleased
+
+### Added
+
+- Host resource broker (`scripts/resource_broker.py`): host-wide CPU and memory reservations for heavy work across every session, harness, repository and production, with no daemon (a flock-guarded ledger). It provides admission against a host budget that protects running Adobe applications, live-signal backpressure (pressure, swap-out rate, free memory), priority for interactive Adobe work, refusal of duplicate jobs, bounded waits with backoff and a retry budget, worker grants that never lower quality, reclaim of dead or reused-pid holders with checkpoint recovery, and detection of heavy processes that run without a reservation. `scratch.py run`, `heavy_queue.py`, `transcribe.py`, `frame_sample.py`, Adobe operations and live native builds reserve through it. Exit codes 75, 76 and 77 mean deferred, duplicate and too large for the host. A standalone copy can be installed outside the skill (`resource_broker.py install`).
+- Display sleep no longer stalls Adobe work: operations and live builds hold `caffeinate -d -i -u -w <pid>` (`scripts/power_assertion.py`), and the readiness probe waits (bounded) for the display.
+
+### Changed
+
+- The After Effects readiness script timeout went from 30 s to 90 s. After a timeout, a valid readiness marker counts as evidence that the probe completed. The operation then stops before any composition script, and the holder can release the lease.
+- Adobe operation leases record the operation process and a heartbeat, and persist each osascript call as it is dispatched. A `running` lease whose operation process is provably gone can be released by its holder when every persisted call returned. Timeouts during build, run or render scripts keep the existing rule.
+- `heavy_queue.py` waits are bounded (`--wait-max`, default 3600 s; exit 75, resumable).
+
 ## 1.34.0 — 2026-12-14
 
 Release notes: [docs/releases/1.34.0.md](docs/releases/1.34.0.md).

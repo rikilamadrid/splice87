@@ -19,8 +19,15 @@ unlimited simultaneous execution:
   38-39 MB/s back while the verification kept about 95 % of its own rate. `background --pid PID` demotes a job
   that is already running, without restarting it or losing its checkpoints.
 
+- Host-wide: each job also reserves its cores and memory in the host resource broker (resource_broker.py) as a
+  `heavy` job, keyed by its name and queue state (job fields "cores" and "mem_gb", default 2 and 2; "key" overrides
+  the key), so queues of different sessions and every other brokered job share one budget, and Adobe work goes first.
+- Bounded: no wait is unbounded. A job that cannot get its slot, pass the pressure gate or get its reservation
+  within --wait-max seconds (default 3600) stops the queue with exit 75; finished jobs stay checkpointed, so running
+  the queue again resumes it.
+
 Usage:
-  heavy_queue.py run --queue jobs.json --state state.json [--slots 1] [--min-free 35] [--min-swap-mb 512]
+  heavy_queue.py run --queue jobs.json --state state.json [--slots 1] [--min-free 35] [--min-swap-mb 512] [--wait-max 3600]
   heavy_queue.py status --state state.json
   heavy_queue.py background --pid PID [--undo]
 
@@ -90,11 +97,17 @@ def demote(pid, undo=False, platform=sys.platform):
     subprocess.run(["taskpolicy", "-B" if undo else "-b", "-p", str(int(pid))], check=True)
 
 
+class Deferred(Exception):
+    """A job could not start within its wait limit; the queue stops (exit 75) and resumes when run again."""
+
+
 @contextlib.contextmanager
-def slot(slots, home=None, poll=5.0, sleep=time.sleep, pool="heavy"):
-    """Hold one of `slots` machine-wide slots of a pool (heavy = foreground, heavy-bg = background I/O)."""
+def slot(slots, home=None, poll=5.0, sleep=time.sleep, pool="heavy", wait_max=None):
+    """Hold one of `slots` machine-wide slots of a pool (heavy = foreground, heavy-bg = background I/O). Waits at most
+    `wait_max` seconds (None: no limit, for callers that bound the wait themselves), then raises Deferred."""
     d = Path(home or data_home()) / "state" / f"{pool}-slots"
     d.mkdir(parents=True, exist_ok=True)
+    waited = 0.0
     while True:
         for i in range(max(1, slots)):
             fh = open(d / f"slot-{i}.lock", "a+")
@@ -113,7 +126,10 @@ def slot(slots, home=None, poll=5.0, sleep=time.sleep, pool="heavy"):
                 fcntl.flock(fh, fcntl.LOCK_UN)
                 fh.close()
             return
+        if wait_max is not None and waited >= wait_max:
+            raise Deferred(f"no free {pool} slot within {wait_max:.0f} s")
         sleep(poll)
+        waited += poll
 
 
 DEFAULT_JOB_TIMEOUT_S = 6 * 3600     # a hung job must not hold a machine-wide slot forever (CONTRIBUTING)
@@ -178,14 +194,25 @@ def run_job(job):
             "tail": tail[-2000:], **({"log": str(log_path)} if log_path else {})}
 
 
+def broker_reservation(job, state_path, wait_max):
+    """The job's host-wide reservation (resource_broker), released when the job ends."""
+    import resource_broker
+    return resource_broker.reservation(
+        job.get("key") or f"heavy-queue:{Path(state_path).resolve()}:{job['name']}", "heavy",
+        float(job.get("cores", 2)), float(job.get("mem_gb", 2)), wait_max=wait_max, checkpoint=str(state_path),
+        command=" ".join(map(str, job["cmd"]))[:400])
+
+
 def run(queue, state_path, slots=1, min_free=35, min_swap_mb=512, poll=30.0, home=None,
-        runner=run_job, gate=gate_ok, sleep=time.sleep, log=print, bg_slots=1):
+        runner=run_job, gate=gate_ok, sleep=time.sleep, log=print, bg_slots=1, wait_max=3600.0,
+        reserve=broker_reservation):
     jobs = queue["jobs"]
     names = [j["name"] for j in jobs]
     if len(set(names)) != len(names):
         raise ValueError("job names must be unique (they key the checkpoint)")
     state_path = Path(state_path)
     st = json.loads(state_path.read_text()) if state_path.exists() else {"done": {}, "failed": {}}
+    st.pop("deferred", None)
 
     def save():
         tmp = state_path.with_suffix(".tmp")
@@ -198,17 +225,34 @@ def run(queue, state_path, slots=1, min_free=35, min_swap_mb=512, poll=30.0, hom
             log(f"skip {n}: done")
             continue
         bg = job.get("class") == "background"
-        with slot(bg_slots if bg else slots, home, sleep=sleep, pool="heavy-bg" if bg else "heavy"):
-            waited = 0.0
-            while True:
-                ok, why = gate(min_free, min_swap_mb)
-                if ok:
-                    break
-                if waited == 0 or waited % 300 < poll:
-                    log(f"wait {n}: {why}")
-                sleep(poll)
-                waited += poll
-            rec = runner(job)
+        try:
+            with slot(bg_slots if bg else slots, home, sleep=sleep, pool="heavy-bg" if bg else "heavy",
+                      wait_max=wait_max):
+                waited = 0.0
+                while True:
+                    ok, why = gate(min_free, min_swap_mb)
+                    if ok:
+                        break
+                    if waited >= wait_max:
+                        raise Deferred(f"the memory gate stayed closed for {waited:.0f} s: {why}")
+                    if waited == 0 or waited % 300 < poll:
+                        log(f"wait {n}: {why}")
+                    sleep(poll)
+                    waited += poll
+                try:
+                    with reserve(job, state_path, max(0.0, wait_max - waited)) as grant:
+                        rec = runner(job)
+                        grant.exit_code = rec["exit"]
+                except Exception as exc:
+                    import resource_broker
+                    if isinstance(exc, resource_broker.BrokerError):    # busy, duplicate or too large: not started
+                        raise Deferred(str(exc)) from exc
+                    raise
+        except Deferred as exc:
+            st["deferred"] = {"job": n, "why": str(exc), "at": time.time()}
+            save()
+            log(f"deferred {n}: {exc}. Finished jobs are checkpointed; run the queue again to resume.")
+            return st
         rec["waited_s"] = waited
         if rec["exit"] == 0:
             st["done"][n] = rec
@@ -236,6 +280,8 @@ def main(argv=None):
     b.add_argument("--pid", required=True, type=int)
     b.add_argument("--undo", action="store_true")
     r.add_argument("--bg-slots", type=int, default=1)
+    r.add_argument("--wait-max", type=float, default=3600.0,
+                   help="seconds a job may wait for its slot, the memory gate and its reservation (default 3600)")
     a = ap.parse_args(argv)
     if a.cmd == "background":
         demote(a.pid, a.undo)
@@ -249,7 +295,9 @@ def main(argv=None):
             print(f"FAILED {n}: exit {rec['exit']}")
         return 0
     st = run(json.loads(Path(a.queue).read_text()), a.state, a.slots, a.min_free, a.min_swap_mb, a.poll,
-             log=lambda m: print(m, flush=True), bg_slots=a.bg_slots)
+             log=lambda m: print(m, flush=True), bg_slots=a.bg_slots, wait_max=a.wait_max)
+    if st.get("deferred"):
+        return 75
     return 0 if not st["failed"] else 1
 
 

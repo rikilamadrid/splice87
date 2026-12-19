@@ -7,12 +7,22 @@ can tell a provably gone holder (absent, zombie, pid reused) from a live one; it
 lease only then, under this operation lock, and only with --acknowledge-inflight once the
 director has inspected the application. A live holder's lease is never cleared.
 
+Every operation also holds, for its whole length: an `interactive` reservation in the host resource broker
+(resource_broker.py: heavy jobs of every session back off while Adobe works), and a power assertion
+(`caffeinate -d -i -u -w <pid>`, power_assertion.py) so display sleep cannot stall a probe. The lease records the
+operation process (pid and start time) and a heartbeat, and each osascript call is written to it the moment it is
+dispatched and again when it ends, so a crash leaves the evidence on disk.
+
 When an operation fails, the lease is marked `uncertain` and records its `cause`: the error, and whether every
 osascript call made under the lease returned (`returned`), timed out (`timeout`) or was never seen to return
 (`unknown`). The session that holds the lease can give it up with
 `session.py recover --app APP --release-own --generation TOKEN`. That works only when the cause is `returned`, the
-operation lock is free, and the application is either not running or found idle by `idle_probe`. See
-references/environments.md.
+operation lock is free, and the application is either not running or found idle by `idle_probe`. Two kinds of proof
+count as "returned" besides a returned call: a readiness script that timed out but whose readiness marker (written by
+the scripting engine as the script's last statement) exists and validates, with nothing dispatched after it; and a
+lease left `running` by an operation process that is provably gone, whose persisted calls all returned. A timeout
+during a build, run or render has no such proof and keeps the lease until the director inspects the application.
+See references/environments.md.
 """
 import contextlib
 import fcntl
@@ -23,6 +33,8 @@ import os
 import re
 import shutil
 import subprocess
+import threading
+import time
 import uuid
 from pathlib import Path
 
@@ -32,6 +44,12 @@ import exclusive_publish  # noqa: E402
 APPS = {'after-effects': 'com.adobe.AfterEffects.application',
         'photoshop': 'com.adobe.Photoshop', 'media-encoder': 'com.adobe.ame.application.27'}
 FLOOR = 60 * 1024**3          # the free-space floor of any job that declares no workload
+READINESS_SCRIPT_TIMEOUT = 90    # was 30 s: with the display asleep a probe that answers in 0-5 s took 61 s
+READINESS_EVIDENCE_GRACE = 60    # after that timeout, how long to look for the marker before giving up
+DISPLAY_WAKE_S = 10              # how long a probe waits for a sleeping display to report awake
+HEARTBEAT_S = 30                 # the operation lease's heartbeat
+INTERACTIVE_WAIT_S = 300         # how long an Adobe operation waits for host resources before it is deferred
+_WRITERS = {}                    # id(lease record) -> function that persists it (set by application_operation)
 
 
 class AdobeError(RuntimeError):
@@ -210,21 +228,30 @@ def call_outcome(returncode, stderr):
     return 'returned'
 
 
-def osascript(lease, stage, argv, timeout):
+def _persist(lease):
+    writer = _WRITERS.get(id(lease)) if lease is not None else None
+    if writer is not None:
+        writer()
+
+
+def osascript(lease, stage, argv, timeout, extra=None):
     """Run one osascript call and record its outcome on the operation lease. The record is kept in memory and
     written only if the operation fails. Each call is dispatched, then either returned (it definitely completed,
     see call_outcome) or timeout, with its exit code and the end of its stderr. Only a call recorded as returned
     proves the application is no longer executing it."""
-    call = {'stage': stage, 'state': 'dispatched'}
+    call = {'stage': stage, 'state': 'dispatched', **(extra or {})}
     if lease is not None:
         lease.setdefault('osascript', []).append(call)
+        _persist(lease)               # on disk before the call goes out: a crash still shows it was dispatched
     try:
         result = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         call['state'] = 'timeout'
+        _persist(lease)
         raise
     call.update(state=call_outcome(result.returncode, result.stderr), returncode=result.returncode,
                 stderr=(result.stderr or '').strip()[-300:])
+    _persist(lease)
     return result
 
 
@@ -276,7 +303,10 @@ def idle_probe(app):
 
 
 @contextlib.contextmanager
-def application_operation(app, output_dir, reserve=512 * 1024**2, estimate=None):
+def application_operation(app, output_dir, reserve=512 * 1024**2, estimate=None, resources=None):
+    """Hold an application's operation lock and lease for a with-block. `resources` ({'cores', 'mem_gb'}) sizes the
+    operation's interactive reservation in the host resource broker; the default (1 core, 0.5 GB) covers a script
+    the application runs itself (its own memory is protected by the broker while it runs)."""
     if app not in APPS:
         raise AdobeError('Unsupported Adobe application')
     if app == 'media-encoder':
@@ -296,6 +326,23 @@ def application_operation(app, output_dir, reserve=512 * 1024**2, estimate=None)
         storage_check('/', reserve, storage_plan.HEADROOM + int(estimate['scratch_bytes'] * storage_plan.MARGIN))
         if scratch and Path(scratch).exists():
             storage_check(scratch, reserve, storage_plan.HEADROOM // 2 + int(estimate['scratch_bytes'] * storage_plan.MARGIN))
+    import resource_broker
+    import power_assertion
+    res = dict({'cores': 1.0, 'mem_gb': 0.5}, **(resources or {}))
+    with contextlib.ExitStack() as hold:
+        try:      # before the lock and the lease: a deferred operation leaves nothing behind
+            grant = hold.enter_context(resource_broker.reservation(
+                'adobe-' + app, 'interactive', res['cores'], res['mem_gb'], wait_max=INTERACTIVE_WAIT_S,
+                command='%s operation in %s' % (app, Path(output_dir).resolve())))
+        except resource_broker.BrokerError as e:
+            raise AdobeError('Adobe operation not started, nothing was sent (host resources): %s' % e) from e
+        power = hold.enter_context(power_assertion.held())
+        with _leased(app, output_dir, env, session, grant, power) as record:
+            yield record
+
+
+@contextlib.contextmanager
+def _leased(app, output_dir, env, session, grant, power):
     root = data_home() / 'leases'
     refuse_real_state(root)
     root.mkdir(parents=True, exist_ok=True)
@@ -310,18 +357,108 @@ def application_operation(app, output_dir, reserve=512 * 1024**2, estimate=None)
                              '(`session.py recover --app ' + app + '` shows whether its holder is gone); '
                              'never retry blindly: ' + str(lease))
         token = uuid.uuid4().hex
+        import resource_broker      # the start time as session.proc reports it (ps lstart), read without subprocess.run
+        me = resource_broker.process_table().get(os.getpid())
         record = {'holder': env, 'project': str(Path(output_dir).resolve()), 'generation': token,
-                  'claimed_at': session.now(), 'state': 'running', 'app': app}
+                  'claimed_at': session.now(), 'state': 'running', 'app': app,
+                  'operation': {'pid': os.getpid(), 'pid_started': me['started'] if me else None},
+                  'heartbeat_at': session.now(), 'heartbeat_s': HEARTBEAT_S,
+                  'power': power, 'reservation': getattr(grant, 'id', None)}
+        guard, live = threading.Lock(), [True]
+
+        def write():
+            with guard:
+                if live[0]:
+                    atomic_json(lease, record)
         atomic_json(lease, record)
+        _WRITERS[id(record)] = write
+        stop = threading.Event()
+
+        def beat():      # a heartbeat shows the operation process is alive; expiry alone never releases a lease
+            while not stop.wait(HEARTBEAT_S):
+                record['heartbeat_at'] = session.now()
+                write()
+        beating = threading.Thread(target=beat, daemon=True)
+        beating.start()
+
+        def finish():
+            stop.set()
+            beating.join(timeout=5)
+            with guard:
+                live[0] = False
+            _WRITERS.pop(id(record), None)
         try:
             yield record
         except BaseException as error:
+            finish()
             record['state'] = 'uncertain'
             record['cause'] = failure_cause(record, error)
             atomic_json(lease, record)
             raise
         else:
+            finish()
             lease.unlink()
+
+
+def validate_readiness_marker(marker, app):
+    """The readiness report a marker holds, or ValueError. The marker is written by the scripting engine itself as
+    the probe script's last statement, so a valid one proves the probe script ran to its end."""
+    marker = Path(marker)
+    if marker.is_symlink() or not marker.is_file():
+        raise ValueError('scripting engine wrote no readiness marker')
+    report = json.loads(marker.read_text())
+    if report.get('schema') != 1 or report.get('app') != app or not isinstance(report.get('version'), str) or not report['version'].strip():
+        raise ValueError('invalid readiness identity')
+    key = 'items' if app == 'after-effects' else 'documents'
+    if type(report.get(key)) is not int or report[key] < 0:
+        raise ValueError('invalid readiness object count')
+    if app == 'after-effects' and type(report.get('saved')) is not bool:
+        raise ValueError('invalid readiness project state')
+    return report
+
+
+def marker_evidence(marker, app, grace=0.0, sleep=time.sleep, clock=time.monotonic):
+    """Wait at most `grace` seconds for a valid readiness marker; its evidence record, or None."""
+    t0 = clock()
+    while True:
+        try:
+            report = validate_readiness_marker(marker, app)
+        except (OSError, ValueError, TypeError, AttributeError):
+            report = None
+        if report is not None:
+            return {'marker': str(marker), 'sha256': hashlib.sha256(Path(marker).read_bytes()).hexdigest(),
+                    'report': report, 'seen_at': time.strftime('%Y-%m-%dT%H:%M:%S%z'),
+                    'basis': 'the scripting engine wrote the readiness marker as the probe script\'s last statement'}
+        if clock() - t0 >= grace:
+            return None
+        sleep(min(2.0, max(0.1, grace / 10)))
+
+
+def late_readiness_evidence(lease):
+    """For a lease whose cause is `timeout`: proof that the application is executing nothing this lease sent. Every
+    call must be a readiness stage; every timed-out one must be the readiness script, with a marker inside the
+    lease's own output folder that now exists and validates. Any other stage (a build, run or render) or any
+    missing proof returns None, and the existing rule (director inspection) applies."""
+    cause = lease.get('cause') if isinstance(lease.get('cause'), dict) else {}
+    calls = cause.get('calls') or lease.get('osascript') or []
+    if not calls or not lease.get('project'):
+        return None
+    proof = []
+    for c in calls:
+        if not str(c.get('stage', '')).startswith('readiness'):
+            return None
+        if c.get('state') == 'returned':
+            continue
+        if c.get('state') != 'timeout' or c.get('stage') != 'readiness script' or not c.get('marker'):
+            return None
+        marker = Path(c['marker'])
+        if marker.parent != Path(lease['project']) or not marker.name.startswith('readiness-'):
+            return None
+        found = marker_evidence(marker, lease.get('app'))
+        if not found:
+            return None
+        proof.append(found)
+    return proof or None
 
 
 def readiness_probe(app, output_dir, lease=None):
@@ -346,8 +483,12 @@ def readiness_probe(app, output_dir, lease=None):
         raise AdobeError('Adobe app is not already running; launch it manually and finish startup dialogs before a fresh operation')
     if marker.exists() or marker.is_symlink():
         raise AdobeError('Readiness marker collision; refuse stale evidence')
+    import power_assertion   # the operation holds caffeinate -d -i -u: a slept display wakes; wait for it (bounded)
+    display = power_assertion.wait_awake(DISPLAY_WAKE_S)
+    if lease is not None:
+        lease['display'] = display
     if app == 'photoshop':
-        return {'app': app, 'running': True, 'scope': 'running-state only'}
+        return {'app': app, 'running': True, 'scope': 'running-state only', 'display': display}
     # Path enters only as a JSON string literal. No project/document or settings mutations.
     code = '(function(){var f=new File(' + json.dumps(str(marker), ensure_ascii=True) + ');'
     code += 'if(f.exists)throw Error("Readiness marker already exists");'
@@ -362,25 +503,30 @@ def readiness_probe(app, output_dir, lease=None):
     source = ('on run argv\nset scriptPath to item 1 of argv\ntell application id "' + APPS[app]
               + '"\nDoScriptFile (POSIX file scriptPath)\nend tell\nend run')
     try:
-        result = osascript(lease, 'readiness script', ['osascript', '-e', source, str(probe_script)], 30)
+        result = osascript(lease, 'readiness script', ['osascript', '-e', source, str(probe_script)],
+                           READINESS_SCRIPT_TIMEOUT, extra={'marker': str(marker)})
     except subprocess.TimeoutExpired as exc:
-        raise AdobeError('Adobe readiness script timed out; inspect startup/dialog state before retrying') from exc
+        # Finish only on evidence: the marker proves the probe script completed; nothing else was dispatched.
+        found = marker_evidence(marker, app, READINESS_EVIDENCE_GRACE)
+        if found is None:
+            raise AdobeError('Adobe readiness script timed out after %d s (display %s) and wrote no marker within %d s; '
+                             'inspect startup/dialog state before retrying'
+                             % (READINESS_SCRIPT_TIMEOUT, display['after'], READINESS_EVIDENCE_GRACE)) from exc
+        if lease is not None:
+            lease['osascript'][-1].update(state='returned', evidence=found)
+            _persist(lease)
+        raise AdobeError('Adobe readiness answered late (over %d s; display %s before the probe): its marker proves the '
+                         'probe finished and nothing else was dispatched. The operation stopped before any composition '
+                         'script. The lease records cause `returned`: release it with `session.py recover --app %s '
+                         '--release-own --generation TOKEN` (the idle probe still decides), then run again'
+                         % (READINESS_SCRIPT_TIMEOUT, display['before'], app)) from exc
     if result.returncode:
         raise AdobeError('Adobe readiness script refused; inspect permissions/startup dialogs: ' + result.stderr.strip())
     try:
-        if marker.is_symlink() or not marker.is_file():
-            raise ValueError('scripting engine wrote no readiness marker')
-        report = json.loads(marker.read_text())
-        if report.get('schema') != 1 or report.get('app') != app or not isinstance(report.get('version'), str) or not report['version'].strip():
-            raise ValueError('invalid readiness identity')
-        key = 'items' if app == 'after-effects' else 'documents'
-        if type(report.get(key)) is not int or report[key] < 0:
-            raise ValueError('invalid readiness object count')
-        if app == 'after-effects' and type(report.get('saved')) is not bool:
-            raise ValueError('invalid readiness project state')
+        report = validate_readiness_marker(marker, app)
     except (OSError, ValueError, TypeError, AttributeError) as exc:
         raise AdobeError('Adobe scripting engine is not ready: ' + str(exc) + '; no composition/document script was dispatched') from exc
-    return report
+    return dict(report, display=display)
 
 
 def run_script(app, script_path, output_dir, verify=None, pre_dispatch=None, estimate=None,

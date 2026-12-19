@@ -153,7 +153,22 @@ def main():
             cache.write_text(json.dumps(raw))   # ASCII escapes: split-character bytes survive the round trip
         return aid, raw, None, cached, dur
 
-    with cf.ThreadPoolExecutor(max_workers=a.workers) as ex:
+    import resource_broker as RB   # whisper is heavy: reserve it host-wide; fewer workers when busy (logged)
+    try:
+        with RB.reservation("transcribe:%s" % Path(a.catalog).resolve(), "heavy", cores=0.5, mem_gb=0.5,
+                            workers={"max": max(1, a.workers), "per_mem_gb": 2.0, "per_cores": a.threads},
+                            command="transcribe.py %s" % a.catalog) as held:
+            workers = held.workers or 1
+            if workers < a.workers:
+                print(json.dumps(dict(workers=workers, requested=a.workers, note="the host resource broker reduced "
+                                      "the worker count; the transcripts are the same")), flush=True)
+            _transcribe_all(rows, job, workers, con, lock, stats, a)
+    except RB.BrokerError as e:
+        sys.exit("transcribe: resource broker: %s" % e)
+
+
+def _transcribe_all(rows, job, workers, con, lock, stats, a):
+    with cf.ThreadPoolExecutor(max_workers=workers) as ex:
         for aid, raw, err, cached, dur in ex.map(job, rows):
             with lock:
                 if raw is None:
