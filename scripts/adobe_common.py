@@ -334,8 +334,13 @@ def application_operation(app, output_dir, reserve=512 * 1024**2, estimate=None,
             grant = hold.enter_context(resource_broker.reservation(
                 'adobe-' + app, 'interactive', res['cores'], res['mem_gb'], wait_max=INTERACTIVE_WAIT_S,
                 command='%s operation in %s' % (app, Path(output_dir).resolve())))
-        except resource_broker.BrokerError as e:
+        except resource_broker.REFUSALS as e:
             raise AdobeError('Adobe operation not started, nothing was sent (host resources): %s' % e) from e
+        except Exception as e:     # the broker itself is unavailable (unreadable ledger, home, ps): never block Adobe
+            import sys
+            print('adobe_common: resource broker unavailable; the operation proceeds without a host reservation '
+                  '(run `resource-broker status`): %s' % e, file=sys.stderr, flush=True)
+            grant = None
         power = hold.enter_context(power_assertion.held())
         with _leased(app, output_dir, env, session, grant, power) as record:
             yield record
