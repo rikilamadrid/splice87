@@ -1610,5 +1610,78 @@ class Mode(Fake):
         self.assertEqual(NR.resolve_mode(self.project, "off"), "off")
 
 
+
+class ProjectBackupRollback(Fake):
+    """The SPLICE87 production lifecycle policy: two editorial masters plus their nests stay; the superseded version
+    leaves at the first validated revision; the verified pre-retention project copy is the rollback. Opt-in per
+    production with `"retention": {"rollback": "project-backup"}` in versions.json."""
+
+    SEQS = [("Show · opening v01", None, []), ("Show · YouTube master v02", None, ["Show · opening v01"]),
+            ("Show · Instagram v01", None, []), ("Show · Instagram master v01", None, ["Show · Instagram v01"]),
+            ("Show · Instagram v02", None, []), ("Show · Instagram master v02", None, ["Show · Instagram v02"]),
+            ("Reel 02 • Your Move • V04", None, [])]
+    FILMS = {"Show · YouTube master": {"validated": [2]}, "Show · opening": {"validated": [1]},
+             "Show · Instagram master": {"validated": [1, 2]}, "Show · Instagram": {"validated": [1, 2]}}
+
+    def test_the_superseded_version_and_its_nest_leave_at_the_first_revision(self):
+        self.seed(self.SEQS, active="Show · YouTube master v02")
+        self.versions(self.FILMS, rollback="project-backup")
+        rc, rep, err = self.cli("apply")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.deleted(), ["Show · Instagram master v01", "Show · Instagram v01"])   # parent first
+        self.assertEqual(self.remaining(), sorted(n for n, *_ in self.SEQS if "v01" not in n or "opening" in n))
+        self.assertTrue(rep["readback"]["ok"])
+        self.assertTrue(Path(rep["backup"]).is_file(), "the verified project copy is the rollback")
+        kept = self.kept(rep)
+        self.assertIn("(current)", kept["Show · opening v01"])
+        self.assertIn("no versions.json film record", kept["Reel 02 • Your Move • V04"])
+
+    def test_without_the_policy_the_previous_version_stays_as_the_rollback(self):
+        self.seed(self.SEQS, active="Show · YouTube master v02")
+        self.versions(self.FILMS)
+        rc, rep, err = self.cli("plan")
+        self.assertEqual((rc, rep["remove"]), (0, []), err)
+        self.assertIn("(rollback)", self.kept(rep)["Show · Instagram master v01"])
+        rc, rep, err = self.cli("plan", "--keep", "1")
+        self.assertEqual(rc, 1, err)
+        self.assertIn("at least 2", err)
+
+    def test_an_unverified_new_version_retires_nothing(self):
+        self.seed(self.SEQS, active="Show · YouTube master v02")
+        self.versions(dict(self.FILMS, **{"Show · Instagram master": {"validated": [1]},
+                                          "Show · Instagram": {"validated": [1]}}), rollback="project-backup")
+        rc, rep, err = self.cli("apply")
+        self.assertEqual((rc, self.deleted()), (0, []), err)
+        self.assertIn("version not recorded", self.kept(rep)["Show · Instagram master v02"])
+
+    def test_approved_and_active_versions_still_stay(self):
+        self.seed(self.SEQS, active="Show · YouTube master v02")
+        self.versions(dict(self.FILMS, **{"Show · Instagram master": {"validated": [1, 2], "approved": "v01"}}),
+                      rollback="project-backup")
+        rc, rep, err = self.cli("apply")
+        self.assertEqual((rc, self.deleted()), (0, []), err)
+        kept = self.kept(rep)
+        self.assertIn("approved", kept["Show · Instagram master v01"])
+        self.assertIn("Show · Instagram v01", kept)          # its nest (and film-level approval names v01 for every film)
+
+    def test_the_active_sequence_stays(self):
+        self.seed(self.SEQS, active="Show · Instagram master v01")
+        self.versions(self.FILMS, rollback="project-backup")
+        rc, rep, err = self.cli("apply")
+        self.assertEqual((rc, self.deleted()), (0, []), err)
+        self.assertIn("active", self.kept(rep)["Show · Instagram master v01"])
+        self.assertIn("nested in a kept sequence", self.kept(rep)["Show · Instagram v01"])
+
+    def test_an_older_version_whose_master_is_gone_is_still_superseded(self):
+        self.seed(self.SEQS, active="Show · YouTube master v02")
+        self.versions(self.FILMS, rollback="project-backup")
+        doc = json.loads((self.project / ".film-editor" / "versions.json").read_text())
+        for key in ("Show · Instagram master", "Show · Instagram"):
+            os.remove(doc["films"][key]["versions"]["v01"]["validated"]["master"])
+        rc, rep, err = self.cli("apply")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.deleted(), ["Show · Instagram master v01", "Show · Instagram v01"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

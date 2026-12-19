@@ -4,8 +4,8 @@
 Standard library only. Run only by the single Premiere operator, holding the Premiere lease (a connector contact of any
 kind, a read included, checks it first). Drives Premiere through scripts/premiere_client.py, so the deny list applies.
 
-  native_retention.py plan   --project ROOT --expect-project "Film.prproj" [--film F] [--keep 2] [--json]
-  native_retention.py apply  --project ROOT --expect-project "Film.prproj" [--film F] [--keep 2] [--max-ops N]
+  native_retention.py plan   --project ROOT --expect-project "Film.prproj" [--film F] [--keep N] [--json]
+  native_retention.py apply  --project ROOT --expect-project "Film.prproj" [--film F] [--keep N] [--max-ops N]
   native_retention.py status --project ROOT                                 the last run, no Premiere
 
   native_retention.py recover --project ROOT [--run ID]                    verify a pre-retention copy, no Premiere
@@ -22,6 +22,13 @@ approved/final/keep/delivered versions, in-flight versions). A sequence is remov
 `superseded`. On top of that, per deliverable format: the sequences of one (film, format) edition (16x9 and 9x16 are
 separate editions; a name with no ratio is the "unlabelled" edition) keep their newest `--keep` versions whatever the
 authority says (a format whose newest version is older than the film's current one is never emptied).
+
+ROLLBACK. `--keep` defaults to 2 (the latest plus one rollback sequence per edition) and may not go lower, unless
+versions.json opts the production into the PROJECT-BACKUP rollback policy (`"retention": {"rollback": "project-backup"}`,
+storage_plan.project_backup_rollback). Then the default and the minimum are 1: each edition keeps only its newest
+verified version, the authority calls every older version superseded, and the way back is the verified pre-retention
+copy of the saved project that every apply writes before its first deletion (`recover`). Every protection below still
+applies.
 
 IDENTITY. A sequence is the connector's id plus a name parsed as <film> [<ratio>] v<NN> (ratios 16x9, 9x16, 1080x1920,
 4:5 are reduced to lowest terms; the last vNN is the version). Its film is matched to a versions.json film key by exact parsed name (with only the catch-all key "*" a sequence also needs ownership evidence: a build journal,
@@ -777,8 +784,11 @@ def run(conn, a):
             lease()
         elif os.environ.get("SPLICE87_APP_BOUNDARY") != "fake":
             raise BuildError("native retention requires verified project and Premiere leases", 7)
-        if a.keep < 2:
-            raise BuildError("native retention needs the latest version and at least one rollback", 1)
+        if a.keep is None:
+            a.keep = default_keep(root)
+        if a.keep < min_keep(root):
+            raise BuildError("native retention needs the latest version and at least one rollback (or the project-backup "
+                             "rollback policy in versions.json, which allows --keep 1)", 1)
         volumes = storage_guard(a.project)
         a.volumes = volumes
         # Approval and validation writers use this same versions.json lock.
@@ -1306,6 +1316,18 @@ def prune_backups(project, older_than=RECOVERY_WINDOW_DAYS, yes=False, include_s
 
 # ------------------------------------------------------------------ checkpoint integration
 
+def min_keep(root):
+    """The smallest --keep the production's rollback policy allows: 1 under the project-backup rollback policy (the
+    verified pre-retention project copy is the rollback), 2 otherwise (the latest plus one rollback sequence). An
+    unreadable versions.json raises cleanup.Refused, as every other reader of it does."""
+    return 1 if SP.project_backup_rollback(C.load_versions(Path(root).resolve())) else 2
+
+
+def default_keep(root):
+    """Versions kept per edition when the caller does not say: the policy's minimum."""
+    return min_keep(root)
+
+
 def resolve_mode(root, flag="auto"):
     """Report at native checkpoints until the connector's delete-time protection passes acceptance."""
     if flag in MODES:
@@ -1320,7 +1342,7 @@ def resolve_mode(root, flag="auto"):
     return "apply" if mode == "autopilot" else "report"
 
 
-def at_checkpoint(client, project, expect_project, mode, lease=None, protect=(), keep=2, film=None, max_ops=25,
+def at_checkpoint(client, project, expect_project, mode, lease=None, protect=(), keep=None, film=None, max_ops=25,
                   storage_override=False, trigger="checkpoint", max_files=100, swap_stop_gb=None, memory_stop_gb=None,
                   growth_mb_per_op=None, swap_growth_stop_gb=2.0):
     """The automatic step at a validated checkpoint (a build that passed readback and was saved, or a review export that
@@ -1381,7 +1403,8 @@ def main(argv=None):
     ap.add_argument("--project", required=True)
     ap.add_argument("--expect-project", help="the open Premiere project's name, e.g. 'My Film.prproj'")
     ap.add_argument("--film", help="only this versions.json film key")
-    ap.add_argument("--keep", type=int, default=2, help="versions kept per film and per format (latest + rollback; default 2)")
+    ap.add_argument("--keep", type=int, default=None, help="versions kept per film and per format (default: 2, latest + "
+                    "rollback; 1 under the project-backup rollback policy of versions.json)")
     ap.add_argument("--protect", action="append", default=[], metavar="NAME", help="a sequence never to remove (repeatable)")
     ap.add_argument("--max-ops", type=int, default=0, metavar="N", help="remove at most N sequences this run, then verify, "
                     "save and stop with exit 8; run again for the next batch (0 = all)")
@@ -1430,8 +1453,10 @@ def main(argv=None):
             return 0 if rep["ok"] else 2
         if not a.expect_project:
             raise BuildError("--expect-project is required (the open project's name)", 1)
-        if a.keep < 2:
-            raise BuildError("--keep must be at least 2", 1)
+        if a.keep is None:
+            a.keep = default_keep(a.project)
+        if a.keep < min_keep(a.project):
+            raise BuildError("--keep must be at least 2 (1 under the project-backup rollback policy of versions.json)", 1)
         if a.assume_lease and os.environ.get("SPLICE87_APP_BOUNDARY") != "fake":
             raise BuildError("assumed retention leases require the isolated fake-connector test boundary", 7)
         generation = a.generation if a.generation is not None else nb.read_generation(a.project)
