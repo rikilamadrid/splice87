@@ -292,6 +292,9 @@ class Client:
     def request(self, method, params=None, timeout=None, label=None):
         tool = (params or {}).get("name", "") if method == "tools/call" else ""
         thread = os.environ.get("CODEX_THREAD_ID")
+        if tool and not tool.startswith(("get_", "find_", "list_")):
+            import adobe_scheduler        # last Premiere mutation: decides whether the lease is safely releasable
+            adobe_scheduler.note_activity("premiere", self.project, tool)
         if thread and tool and not tool.startswith(("get_", "find_", "list_")):
             import session
             with session.locked(session.PREMIERE_LEASE):

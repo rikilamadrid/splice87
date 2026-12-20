@@ -8,6 +8,17 @@ All notable changes to SPLICE87 (formerly Film Editor), by Lamadrid Labs. The fo
 
 ## Unreleased
 
+### Added (Adobe scheduling, from the 2026-12-20 Annecy incident)
+
+- `scripts/adobe_scheduler.py`: priority queue and automatic handover for Premiere between sessions; per-phase time
+  and token budgets (Codex tokens read from the thread rollout); QC and correction cycles bounded per deliverable and
+  director round; cooperative preemption at saved checkpoints (`checkpoint` yields with exit 10); safe automatic
+  release of an idle, compacting or offline holder when someone waits (nothing in flight, project saved after the
+  last mutation, generation re-checked under the lease lock; no process signalled); `precompact` (PreCompact hook,
+  `install-hook`) writes a persistent checkpoint before compaction. `session.py claim --premiere` honours grants and
+  better-priority waiters; `premiere_client.py` records each mutation. `references/adobe-scheduling.md`.
+  Tests: `tests/test_adobe_scheduler.py` (18).
+
 ### Added (review gate and lesson register, from the 2026-12-20 studio retrospective)
 
 - `scripts/review_gate.py`: one gate between an export and the director. It runs `verify_export.py` and `audio_qa.py`,
