@@ -14,7 +14,7 @@ Release notes: [docs/releases/1.36.1.md](docs/releases/1.36.1.md).
 
 - `validate` runs once per change: pull requests through their `pull_request` run, `main` through its push run
   (pushes to PR branches no longer start a second full run), and each unittest module runs once, in the whole-suite
-  step. The six test files with their own runners keep their steps. Coverage is unchanged.
+  step (78 duplicate module runs removed). The six test files with their own runners and the optional-extras venv keep their steps. Coverage is unchanged.
 - `release` workflow: when `validate` passes on a push to `main`, it publishes the version SKILL.md names, if it
   is not tagged yet, through `tools/release.py publish` and all of its gates. No agent watches CI.
 - Identity guard: owner-authorised, author-only published exceptions for the already-public GitHub merges of

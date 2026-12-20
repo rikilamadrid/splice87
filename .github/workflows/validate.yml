@@ -71,67 +71,10 @@ jobs:
         run: python3 splice87/tests/test_audio.py
       - name: Production capabilities on synthetic media
         run: python3 splice87/tests/test_production.py
-      - name: Story QA and title hold on the decoded export (generated ffmpeg title fixtures)
-        run: |
-          python3 splice87/tests/test_story_review.py
-          python3 splice87/tests/test_title_hold.py
       - name: YouTube archive and remastering (YouTube mocked, media real)
         run: python3 splice87/tests/test_youtube.py
-      - name: Takeout import and local film catalogue (synthetic fixtures)
-        run: |
-          python3 splice87/tests/test_takeout.py
-          python3 splice87/tests/test_catalogue.py
-          python3 splice87/tests/test_previews.py
-      - name: Film Vault and multipart archive library
-        run: |
-          python3 splice87/tests/test_vault.py
-          python3 splice87/tests/test_vault_library.py
-      - name: Apple Photos import (osxphotos mocked) and PhotoKit verification (fake photos_kit)
-        run: |
-          python3 splice87/tests/test_photos.py
-          python3 splice87/tests/test_photos_verify.py
       - name: Media intelligence (catalogue, fake PhotoKit fetch, triage, boundaries, transcription, sheets)
         run: python3 splice87/tests/test_media_intelligence.py
-      - name: "Creative Lab: motion lifecycle, transition and recipe selection, sound plans (renders skip off macOS)"
-        run: |
-          python3 splice87/tests/test_motion_lifecycle.py
-          python3 splice87/tests/test_creative_selection.py
-          python3 splice87/tests/test_sound_plan.py
-          python3 splice87/tests/test_photo_compositions.py
-          python3 splice87/tests/test_subject_mask.py
-          python3 splice87/tests/test_map_treatments.py
-          python3 splice87/tests/test_transition_render.py
-          python3 splice87/tests/test_creative_styles.py
-          python3 splice87/tests/test_creative_identity.py
-          python3 splice87/tests/test_av_timeline.py
-          python3 splice87/tests/test_web_render.py
-          python3 splice87/tests/test_footage_compositions.py
-          python3 splice87/tests/test_creative_studies.py
-          python3 splice87/tests/test_creative_wave2b.py
-          python3 splice87/tests/test_style_looks.py
-          python3 splice87/tests/test_comic_backdrops.py
-      - name: "Creative studies: licence-checked Commons fetch, dialogue ducking automation, study composer (synthetic media)"
-        run: |
-          python3 splice87/tests/test_commons_fetch.py
-          python3 splice87/tests/test_audio_duck.py
-          python3 splice87/tests/test_study_compose.py
-      - name: "Animation Studio: voice casting, dialogue cues, acting comparison controls, plates, exposure packaging, sync and revision gates, commissions (synthetic media, fictional briefs)"
-        run: |
-          python3 splice87/tests/test_voice_identity.py
-          python3 splice87/tests/test_voice_screen.py
-          python3 splice87/tests/test_voice_lab.py
-          python3 splice87/tests/test_dialogue_assemble.py
-          python3 splice87/tests/test_spoken_citations.py
-          python3 splice87/tests/test_plate_registration.py
-          python3 splice87/tests/test_pencil2d_exposures.py
-          python3 splice87/tests/test_performance_compare.py
-          python3 splice87/tests/test_animation_gates.py
-          python3 splice87/tests/test_commission.py
-      - name: "Expressive 2D performance and optional extras, core only (no skia-python or NumPy installed)"
-        run: |
-          python3 splice87/tests/test_performance2d.py
-          python3 splice87/tests/test_optional_extras.py
-          python3 splice87/tests/test_episode_rituals.py
       - name: "Expressive 2D performance and episode rituals with the optional extras (isolated venv, versions as licence-checked)"
         run: |
           sudo apt-get install -y -qq libegl1 libgl1   # skia-python's Linux wheel loads libEGL at import
@@ -141,33 +84,6 @@ jobs:
           "$RUNNER_TEMP/extras/bin/python" splice87/tests/test_performance2d.py
           "$RUNNER_TEMP/extras/bin/python" splice87/tests/test_optional_extras.py
           "$RUNNER_TEMP/extras/bin/python" splice87/tests/test_episode_rituals.py
-      - name: Premiere client and connector preflight (fake MCP server, no Premiere)
-        run: |
-          python3 splice87/tests/test_premiere_client.py
-          python3 splice87/tests/test_install_currency.py
-          python3 splice87/tests/test_native_build.py
-          python3 splice87/tests/test_native_retention.py
-      - name: "Compatible working copies and still evidence (synthetic progressive, CMYK, rotated and duplicate JPEGs; fake MCP server)"
-        run: |
-          python3 splice87/tests/test_working_copy.py
-          python3 splice87/tests/test_media_presence.py
-          python3 splice87/tests/test_fact_check.py
-      - name: Storage policy, gate, relocation, hygiene, production roots and job scratch (synthetic files)
-        run: |
-          python3 splice87/tests/test_storage_policy.py
-          python3 splice87/tests/test_storage_override.py
-          python3 splice87/tests/test_production_roots.py
-          python3 splice87/tests/test_production_migrate.py
-          python3 splice87/tests/test_scratch.py
-      - name: Project Independence (production model, backend manifests, discovery and planning; fake PATH, no app)
-        run: |
-          python3 splice87/tests/test_production_model.py
-          python3 splice87/tests/test_backend_plan.py
-          python3 splice87/tests/test_audio_master.py
-          python3 splice87/tests/test_backend_status.py
-          python3 splice87/tests/test_backend_switching.py
-          python3 splice87/tests/test_licences.py
-          python3 splice87/tests/test_backend_safety.py
       # Every unittest module runs here once; only the six files with their own runners keep a step above.
       - name: Whole suite in one process (test isolation)
         run: python3 -m unittest discover -s splice87/tests
