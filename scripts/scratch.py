@@ -12,7 +12,13 @@ a job folder that has a size budget and is removed when the job ends, also when 
 
   scratch.py run --name sim [--budget-gib 2] [--keep] -- COMMAND ...   the same for a shell command: the folder is
                  in $SPLICE87_JOB_DIR, its size is polled every second, the command is stopped past the budget
-                 (exit 3), and the folder is removed afterwards; prints the peak size
+                 (exit 3), and the folder is removed afterwards; prints the peak size.
+                 The command first reserves CPU and memory in the host resource broker (resource_broker.py), as a
+                 `heavy` job by default: [--class heavy|light|interactive] [--cores 2] [--mem-gb 2]
+                 [--job-key scratch:NAME] [--wait-max 900] [--checkpoint PATH] and, for a worker pool,
+                 [--workers-max N --per-worker-mem-gb G [--per-worker-cores 1] [--min-workers 1]]: the granted count
+                 replaces {workers} in COMMAND and is in $RESOURCE_BROKER_WORKERS. A busy host waits (bounded) then
+                 exits 75; the same job key already running exits 76; a request larger than the host exits 77.
   scratch.py report [--top 10] [--json]   the largest job folders under the scratch root and the largest harness
                  scratch folders (/private/tmp/claude-*/**/scratchpad). Report only: it never deletes anything,
                  least of all another session's scratch (`storage.py hygiene` handles stale folders)
@@ -26,7 +32,8 @@ the job (exit 2); job scratch never falls back to the internal disk in its place
 its recorded mount fingerprint, or for job scratch by its mount with the UUID unverified (production_roots.verified_identity). `root` also says where it comes from.
 An owner-authorised storage override (storage.py authorise-override) applies to a job of that production: give
 --project ROOT (or run with $SPLICE87_PRODUCTION set); the OS floor still refuses.
-Exit codes: 0 ok, 2 refused by the storage gate, 3 budget exceeded, 1 usage or internal error. See
+Exit codes: 0 ok, 2 refused by the storage gate, 3 budget exceeded, 1 usage or internal error, 75/76/77 deferred,
+duplicate or too large for the host (resource broker; nothing was started), 70 broker state unreadable. See
 references/storage.md ("Job scratch") and references/orchestration.md.
 """
 import argparse
@@ -373,13 +380,29 @@ def cmd_run(a):
     if not cmd:
         print("scratch.py run: give a command after --", file=sys.stderr)
         return 1
+    import resource_broker as RB
+    workers = None
+    if a.workers_max is not None:
+        if a.per_worker_mem_gb is None:
+            print("scratch.py run: --workers-max needs --per-worker-mem-gb", file=sys.stderr)
+            return 1
+        workers = {"max": a.workers_max, "min": a.min_workers, "per_mem_gb": a.per_worker_mem_gb,
+                   "per_cores": a.per_worker_cores}
+    elif any("{workers}" in part for part in cmd):
+        print("scratch.py run: {workers} in the command needs --workers-max and --per-worker-mem-gb", file=sys.stderr)
+        return 1
 
     def on_signal(signum, _frame):
         raise _Terminated(signum)
 
     old = {sig: signal.signal(sig, on_signal) for sig in (signal.SIGTERM, signal.SIGHUP)}
     try:
-        with job_dir(a.name, a.budget_gib, a.root, a.keep, a.storage_override, project=a.project) as d:
+        with RB.reservation(a.job_key or "scratch:" + a.name, a.klass, a.cores, a.mem_gb, wait_max=a.wait_max,
+                            checkpoint=a.checkpoint, workers=workers,
+                            command=" ".join(cmd)[:400]) as grant, \
+                job_dir(a.name, a.budget_gib, a.root, a.keep, a.storage_override, project=a.project) as d:
+            if grant.workers is not None:
+                cmd = [part.replace("{workers}", str(grant.workers)) for part in cmd]
             temp = str(d.path.absolute())
             env = dict(os.environ, SPLICE87_JOB_DIR=temp, TMPDIR=temp, TMP=temp, TEMP=temp)
             proc = subprocess.Popen(cmd, env=env, start_new_session=True)
@@ -389,7 +412,8 @@ def cmd_run(a):
                         rc = proc.wait(timeout=a.poll)
                         d.check()        # the last write counts too
                         # the command's own status passes through; a signal death follows the shell's 128+n
-                        return 128 - rc if rc < 0 else rc
+                        grant.exit_code = 128 - rc if rc < 0 else rc
+                        return grant.exit_code
                     except subprocess.TimeoutExpired:
                         d.check()
             except BaseException:
@@ -401,6 +425,9 @@ def cmd_run(a):
                     except OSError:
                         pass
                 raise
+    except RB.BrokerError as e:
+        print("scratch: not started: %s" % e, file=sys.stderr)
+        return e.code
     except BudgetExceeded as e:
         print(str(e), file=sys.stderr)
         return 3
@@ -428,6 +455,15 @@ def main(argv=None):
     s.add_argument("--root"); s.add_argument("--keep", action="store_true"); s.add_argument("--poll", type=float, default=1.0)
     storage.add_override(s)
     s.add_argument("--project", help="the production the job works for (its owner storage override applies)")
+    s.add_argument("--class", dest="klass", choices=("heavy", "light", "interactive"), default="heavy",
+                   help="resource-broker class (default heavy)")
+    s.add_argument("--cores", type=float, default=2.0, help="cores the command uses besides its workers (default 2)")
+    s.add_argument("--mem-gb", type=float, default=2.0, help="memory the command uses besides its workers (default 2)")
+    s.add_argument("--job-key", help="resource-broker job key (default scratch:NAME); a running duplicate is refused")
+    s.add_argument("--wait-max", type=float, default=900.0, help="seconds to wait for host resources (default 900)")
+    s.add_argument("--checkpoint", help="the job's checkpoint, reported for resume if it dies")
+    s.add_argument("--workers-max", type=int); s.add_argument("--min-workers", type=int, default=1)
+    s.add_argument("--per-worker-mem-gb", type=float); s.add_argument("--per-worker-cores", type=float, default=1.0)
     s.add_argument("command", nargs=argparse.REMAINDER)
     sub.add_parser("root", help="print the scratch root")
     a = p.parse_args(argv)

@@ -1391,5 +1391,107 @@ class DeliveredVersions(Raw):
         self.assertEqual(SP.retention_report(self.p)["superseded_versions"]["Film"], [2])
 
 
+
+@unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg")
+class ProjectBackupRollback(unittest.TestCase):
+    """`"retention": {"rollback": "project-backup"}`: the newest verified version only; the project backup is the rollback.
+    `validate-tree` records the exported sequence and every versioned sequence it nests from native_finish's QA record."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="fe-ret-pb-")).resolve()
+        self.root = self.tmp / "Show"
+        (self.root / "exports").mkdir(parents=True)
+        (self.root / ".film-editor").mkdir()
+        self.project = self.root / "Show.prproj"
+        self.project.write_text(
+            "<PremiereData>"
+            "<Sequence ObjectUID='m2'><Name>Show · Instagram master v02</Name><Track ObjectRef='t2'/></Sequence>"
+            "<Sequence ObjectUID='i2'><Name>Show · Instagram v02</Name><Track ObjectRef='t3'/></Sequence>"
+            "<Sequence ObjectUID='o1'><Name>Show · opening v01</Name></Sequence>"
+            "<Sequence ObjectUID='x'><Name>Show · title card</Name></Sequence>"
+            "<Sequence ObjectUID='r4'><Name>Reel 02 • Your Move • V04</Name></Sequence>"
+            "<TrackItem ObjectID='t2'><Clip ObjectURef='i2'/><Clip ObjectURef='x'/></TrackItem>"
+            "<TrackItem ObjectID='t3'><Clip ObjectURef='o1'/></TrackItem>"
+            "</PremiereData>")
+        self.master = self.root / "exports" / "Show - Instagram.mp4"
+        master(self.master)
+        os.utime(self.master, (OLD, OLD))
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def qa(self, **over):
+        doc = {"sha256": SP.digest_file(self.master), "loudness_ok": True, "true_peak_ok": True,
+               "native_sequence": {"project": str(self.project), "sequence_id": "id-m2", "name": "Show · Instagram master v02",
+                                   "width": 64, "height": 64, "duration": 1, "fps": 25},
+               "probe": {"duration": 1, "streams": [{"codec_type": "video", "width": 64, "height": 64}]}}
+        doc.update(over)
+        Path(f"{self.master}.qa.json").write_text(json.dumps(doc))
+
+    def write(self, doc):
+        (self.root / C.VERSIONS_FILE).write_text(json.dumps(doc))
+
+    def test_validate_tree_records_the_export_and_its_nested_versions(self):
+        self.qa()
+        self.write({"schema": 1, "kind": C.VERSIONS_KIND, "films": {}, "retention": {"rollback": "project-backup"}})
+        out = R.validate_tree(self.root, self.master, "tester")
+        got = {(r["sequence"], r["film"], r["version"], r["native_edition"]) for r in out["recorded"]}
+        self.assertEqual(got, {("Show · Instagram master v02", "Show · Instagram master", "v02", True),
+                               ("Show · Instagram v02", "Show · Instagram", "v02", False),
+                               ("Show · opening v01", "Show · opening", "v01", False)})
+        self.assertEqual([s["sequence"] for s in out["skipped"]], ["Show · title card"])
+        films = C.load_versions(self.root)["films"]
+        self.assertNotIn("Reel 02 • Your Move", films, "a sequence the export does not nest is never recorded")
+        self.assertEqual(films["Show · Instagram master"]["versions"]["v02"]["native_editions"]["1x1"]["sequence_id"], "id-m2")
+        self.assertEqual(C.load_versions(self.root)["retention"], {"rollback": "project-backup"})
+
+    def test_validate_tree_refuses_a_failed_or_mismatched_export(self):
+        for over in ({"loudness_ok": False}, {"sha256": "0" * 64}):
+            with self.subTest(over=over):
+                self.qa(**over)
+                with self.assertRaises(R.Refused):
+                    R.validate_tree(self.root, self.master)
+        self.qa(native_sequence={"project": str(self.project), "name": "Show · not saved v09", "sequence_id": "q"})
+        with self.assertRaises(R.Refused):
+            R.validate_tree(self.root, self.master)
+        self.assertIsNone(C.load_versions(self.root))
+
+    def versions_with(self, policy):
+        recs = {}
+        for n in (1, 2, 3):
+            f = self.root / "exports" / f"Show v{n:02d}.mp4"
+            master(f)
+            recs[f"v{n:02d}"] = {"validated": {"master": str(f), "sha256": SP.digest_file(f)}, "artifacts": [str(f)]}
+        doc = {"schema": 1, "kind": C.VERSIONS_KIND, "films": {"Show": {"versions": recs}}}
+        if policy:
+            doc["retention"] = policy
+        self.write(doc)
+        return recs
+
+    def roles(self):
+        return {r["version"]: r["role"] for r in SP.version_state(self.root)["roles"]["Show"]}
+
+    def test_only_the_newest_verified_version_is_kept_under_the_policy(self):
+        self.versions_with(None)
+        self.assertEqual(self.roles(), {3: "current", 2: "rollback", 1: "superseded"})
+        self.versions_with({"rollback": "project-backup", "keep_rollback": 3})     # the policy wins over keep_rollback
+        self.assertEqual(self.roles(), {3: "current", 2: "superseded", 1: "superseded"})
+        self.assertEqual(SP.retention_kept(self.root)["Show"]["superseded"], [1, 2])
+
+    def test_under_the_policy_a_missing_old_master_is_superseded_but_a_missing_new_one_is_not(self):
+        recs = self.versions_with({"rollback": "project-backup"})
+        os.remove(recs["v02"]["validated"]["master"])
+        self.assertEqual(self.roles(), {3: "current", 2: "superseded", 1: "superseded"})
+        os.remove(recs["v03"]["validated"]["master"])
+        self.assertEqual(self.roles(), {3: "unverified", 2: "unverified", 1: "current"})
+
+    def test_approval_still_wins_under_the_policy(self):
+        self.versions_with({"rollback": "project-backup"})
+        doc = C.load_versions(self.root)
+        doc["films"]["Show"]["approved"] = "v02"
+        self.write(doc)
+        self.assertEqual(self.roles(), {3: "current", 2: "approved", 1: "superseded"})
+
+
 if __name__ == "__main__":
     unittest.main()

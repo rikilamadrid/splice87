@@ -1653,17 +1653,45 @@ def own_release_refusal(lease, env, generation):
         return f"the lease belongs to another holder (harness or thread differs: {describe(h)})"
     if not generation or lease.get("generation") != generation:
         return "the generation token does not match the lease (pass --generation with the exact token it records)"
-    if lease.get("state") != "uncertain":
+    import adobe_common
+    cause = lease.get("cause")
+    if lease.get("state") == "running":
+        # An operation process that died without recording its failure (killed, crashed). Releasable only on the
+        # same proof as an uncertain lease, read from the calls it wrote to disk as it dispatched them.
+        op = lease.get("operation") or {}
+        if not op.get("pid") or not op.get("pid_started"):
+            return ("the lease is 'running', not 'uncertain', and records no operation process, so it cannot be "
+                    "shown to have ended; it may be in flight")
+        gone = proc_status(op["pid"], op["pid_started"])
+        if gone["state"] not in ("absent", "zombie", "reused"):
+            return (f"the lease is 'running', not 'uncertain', and its operation process is {gone['state']} "
+                    f"({gone['why']}): the operation is in flight")
+        cause = adobe_common.failure_cause(lease, RuntimeError("the operation process is gone"))
+    elif lease.get("state") != "uncertain":
         return (f"the lease is {lease.get('state')!r}, not 'uncertain'; only an operation that ended with an error "
                 "is released here")
-    cause = lease.get("cause")
     if not isinstance(cause, dict):
         return "the lease records no cause, so it cannot show that osascript returned"
     if cause.get("osascript") == "timeout":
+        if adobe_common.late_readiness_evidence(dict(lease, cause=cause)):
+            return None          # only readiness probes timed out, and each one's marker proves it completed
         return "osascript timed out: the application may still be executing the script"
     if cause.get("osascript") != "returned":
         return f"the recorded cause does not show osascript returned ({cause.get('osascript')!r})"
     return None
+
+
+def own_release_basis(lease):
+    """What proves the release, for its receipt."""
+    import adobe_common
+    basis = {"state": lease.get("state"), "operation": lease.get("operation")}
+    calls = (lease.get("cause") or {}).get("calls") or lease.get("osascript") or []
+    evidence = [c.get("evidence") for c in calls if c.get("evidence")]
+    if any(c.get("state") == "timeout" for c in calls):
+        evidence += adobe_common.late_readiness_evidence(dict(lease, cause={"calls": calls})) or []
+    if evidence:
+        basis["readiness_evidence"] = evidence
+    return basis
 
 
 def output_listing(folder, limit=50):
@@ -1728,6 +1756,7 @@ def release_own_app_lease(app, env, generation, probe=None, note="", as_json=Fal
             receipt = {"event": "release-own-app-lease", "at": now(), "app": app, "lease": path.name,
                        "generation": lease.get("generation"), "holder": lease.get("holder"), "by": owner_of(env),
                        "claimed_at": lease.get("claimed_at"), "cause": lease.get("cause"), "probe": result,
+                       "basis": own_release_basis(lease),
                        "outputs": {"folder": lease.get("project"), "files": output_listing(lease.get("project"))},
                        "note": note}
             ledger = DATA / "leases" / "recoveries.jsonl"
@@ -1742,8 +1771,9 @@ def release_own_app_lease(app, env, generation, probe=None, note="", as_json=Fal
     if as_json:
         print(json.dumps({"released": True, "app": app, "generation": seen.get("generation"), "probe": result}))
     else:
-        print(f"released: this session's uncertain {path.name} (generation {seen.get('generation')}); "
-              f"osascript had returned, the operation lock was free, probe: {result.get('detail', result)}. "
+        print(f"released: this session's {seen.get('state')} {path.name} (generation {seen.get('generation')}); "
+              f"osascript had returned (or a readiness marker proved it), the operation lock was free, "
+              f"probe: {result.get('detail', result)}. "
               "Receipt in leases/recoveries.jsonl. Nothing was stopped.")
     return 0
 

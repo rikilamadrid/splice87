@@ -49,6 +49,31 @@ class HeavyQueue(unittest.TestCase):
         self.assertEqual(slept, [30, 30])
         self.assertEqual(st["done"]["a"]["waited_s"], 60)
 
+    def test_waits_are_bounded_and_a_deferred_queue_resumes_from_its_checkpoint(self):
+        import contextlib
+        import resource_broker as RB
+        ran = []
+        runner = lambda j: (ran.append(j["name"]) or {"exit": 0, "seconds": 0, "peak_rss_mb": 1, "tail": ""})
+        with tempfile.TemporaryDirectory() as d:
+            state = Path(d) / "s.json"
+            q = {"jobs": [job("a"), job("b")]}
+            # the memory gate never opens: the queue stops after --wait-max instead of waiting forever
+            st = Q.run(q, state, home=d, runner=runner, gate=lambda *a: (False, "memory free 5%"), poll=30,
+                       wait_max=90, sleep=lambda s: None, log=lambda m: None)
+            self.assertEqual((ran, st["deferred"]["job"]), ([], "a"))
+            # the host broker defers job b (another session holds the resources): a is checkpointed, b is not run
+            @contextlib.contextmanager
+            def busy(j, state_path, wait):
+                if j["name"] == "b":
+                    raise RB.Deferred("deferred: b could not start within 0 s: 1 heavy job(s) already run")
+                yield RB.Grant("r", None, None)
+            st = Q.run(q, state, home=d, runner=runner, gate=lambda *a: (True, ""), sleep=lambda s: None,
+                       log=lambda m: None, reserve=busy)
+            self.assertEqual((ran, sorted(st["done"]), st["deferred"]["job"]), (["a"], ["a"], "b"))
+            st = Q.run(q, state, home=d, runner=runner, gate=lambda *a: (True, ""), sleep=lambda s: None,
+                       log=lambda m: None)                          # resumed: only b runs, through the real broker
+            self.assertEqual((ran, sorted(st["done"]), st.get("deferred")), (["a", "b"], ["a", "b"], None))
+
     def test_the_gate_reads_free_memory_and_swap_and_never_blocks_on_unknowns(self):
         self.assertEqual(Q.gate_ok(35, 512, free=lambda: 20, swap=lambda: 4000)[0], False)
         self.assertEqual(Q.gate_ok(35, 512, free=lambda: 80, swap=lambda: 100)[0], False)
@@ -96,6 +121,28 @@ class RunJob(unittest.TestCase):
         time.sleep(0.3)
         left = subprocess.run(["/usr/bin/pgrep", "-f", "sleep 41.917"], capture_output=True, text=True).stdout
         self.assertEqual(left.split(), [])
+
+    def test_eperm_from_a_dying_group_means_wait_not_error(self):
+        # macOS answers EPERM, not ESRCH, while the group's last members are exiting (orphans launchd has not
+        # reaped yet): the stop must keep waiting, then see the group gone, never raise
+        import os
+        from unittest import mock
+        answers = iter([None, PermissionError(1, "dying"), PermissionError(1, "dying"), ProcessLookupError()])
+        calls = []
+
+        def fake_killpg(pgid, sig):
+            calls.append(sig)
+            a = next(answers)
+            if a is not None:
+                raise a
+
+        class P:
+            pid = 999999
+            def poll(self): return None
+            def wait(self, timeout=None): return 0
+        with mock.patch.object(os, "killpg", fake_killpg):
+            Q._stop_group(P(), grace=5.0)
+        self.assertEqual(calls[1:], [0, 0, 0])      # SIGTERM, then probes through the EPERM window; no SIGKILL
 
     def test_a_tail_cut_inside_a_multibyte_character_is_read(self):
         for extra in range(6):

@@ -75,7 +75,8 @@ def main():
     ap.add_argument('out'); ap.add_argument('files', nargs='*')
     ap.add_argument('--media', help='JSON map of clip id -> path')
     ap.add_argument('--step', type=float, default=1.5); ap.add_argument('--max', type=int, default=24)
-    ap.add_argument('--size', type=int, default=512); ap.add_argument('--workers', type=int, default=4)
+    ap.add_argument('--size', type=int, default=512); ap.add_argument('--workers', type=int, default=4,
+                    help='at most this many ffmpeg workers; the host resource broker may grant fewer (logged)')
     a = ap.parse_args()
     if not (shutil.which('ffmpeg') and shutil.which('ffprobe')):
         sys.exit('missing dependency: ffmpeg/ffprobe (install ffmpeg, e.g. `brew install ffmpeg`)')
@@ -87,7 +88,9 @@ def main():
     if not media:
         ap.error('no media given')
     os.makedirs(a.out, exist_ok=True)
-    with ThreadPoolExecutor(a.workers) as ex:
+    import resource_broker   # fewer workers when the host is busy (same frames, slower); never silent
+    workers = resource_broker.allowed_workers(per_worker_mem_gb=0.4, per_worker_cores=1, max_workers=max(1, a.workers))
+    with ThreadPoolExecutor(workers) as ex:
         frames = [f for fs in ex.map(lambda kv: sample(kv[0], kv[1], a.out, a.step, a.max, a.size), media.items()) for f in fs]
     with open(os.path.join(a.out, 'list.txt'), 'w') as fh:
         fh.write('\n'.join(frames) + '\n')

@@ -12,6 +12,11 @@ graphics sources, .prproj or originals). `splice.py status` reads the same repor
                                                                     unverified, in-flight, superseded) and the candidates
     retention.py validate --project ROOT --version v04 --master FILE [--film F] [--by WHO]
                                                                     record that v04's master is good (ffprobe + sha256)
+    retention.py validate-tree --project ROOT --master FILE [--by WHO]
+                                                                    the same for the sequence native_finish exported
+                                                                    (read from FILE.qa.json) and for every versioned
+                                                                    sequence it nests in the saved project, each under
+                                                                    its own film key (created from the name if absent)
     retention.py plan     --project ROOT [--film F] [--out FILE]    dry run; writes the plan and prints its id
     retention.py hold     --project ROOT --plan ID --yes            move that plan's files into the one reversible store
     retention.py restore  --project ROOT                            put held files back (the one recovery path)
@@ -118,7 +123,7 @@ def native_edition(root, master, digest, version, film):
     return ratio, {"project": project_rel, "sequence_id": info["sequence_id"], "name": info["name"]}
 
 
-def validate(root, film, version, master, by, now=None, *, auto_hold=True):
+def validate(root, film, version, master, by, now=None, *, auto_hold=True, digest=None):
     root = Path(root).resolve()
     master = Path(master)
     if not master.is_file() or master.is_symlink() or master.stat().st_size == 0:
@@ -130,7 +135,7 @@ def validate(root, film, version, master, by, now=None, *, auto_hold=True):
     n = SP._number(version)
     if n is None:
         raise Refused(f"{version!r} is not a version (v04)")
-    digest = SP.digest_file(master)
+    digest = digest or SP.digest_file(master)
     native = native_edition(root, master, digest, n, film)
     p = root / C.VERSIONS_FILE
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -155,6 +160,81 @@ def validate(root, film, version, master, by, now=None, *, auto_hold=True):
     if auto_hold and (doc.get("retention") or {}).get("auto") == "hold":
         rec["auto"] = hold_superseded(root, film, now)
     return rec
+
+
+def film_key_for(versions, name):
+    """(versions.json film key, None) for the sequence NAME, or (None, why). An existing key whose words equal the name's
+    parsed film wins (native_retention.match_film_key); otherwise the key is the name without its version token, which
+    match_film_key then finds. The catch-all key "*" is never used: a tree validation records named films only."""
+    from native_retention import match_film_key, parse_identity, words
+
+    ident = parse_identity(name)
+    if ident["kind"] != "version":
+        return None, "no film and version in the name (" + "; ".join(ident["problems"]) + ")"
+    keys = [k for k in ((versions or {}).get("films") or {}) if k != "*"]
+    key, why = match_film_key(name, keys) if keys else (None, None)
+    if key:
+        return key, None
+    if why and why.startswith("ambiguous"):
+        return None, why
+    derived = " ".join(C.VERSION_TOKEN.sub(" ", name).split()).strip(" -_·•")
+    if words(derived) != ident["film"]:
+        return None, f"no film key can be derived from {name!r}"
+    return derived, None
+
+
+def validate_tree(root, master, by=None, now=None):
+    """Validate the exported master for the sequence it was exported from and for every versioned sequence that sequence
+    nests in the saved project. The exported sequence is read from native_finish's QA sidecar (FILE.qa.json), which must
+    match the master's sha256 and record loudness and true peak within target. Each sequence is recorded under its own
+    film key with this master as its evidence (the exported one also binds its native edition when the sidecar allows).
+    A nested sequence's version is validated by the master that contains it: that is what passed QA. Names without a
+    version are reported, never guessed. Returns {master, sequence, recorded, skipped, auto}."""
+    import lifecycle as L
+
+    root = Path(root).resolve()
+    master = Path(master)
+    sidecar = Path(f"{master}.qa.json")
+    if sidecar.is_symlink() or not sidecar.is_file():
+        raise Refused(f"{sidecar} is missing: validate-tree needs native_finish's QA record of the export")
+    try:
+        qa = json.loads(sidecar.read_text())
+        info = qa["native_sequence"]
+        name, project = info["name"], Path(info["project"]).resolve(strict=True)
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        raise Refused(f"{sidecar} does not record the exported native sequence ({type(e).__name__})")
+    if qa.get("loudness_ok") is not True or qa.get("true_peak_ok") is not True:
+        raise Refused(f"{sidecar} does not record loudness and true peak within target: not validated")
+    try:
+        project.relative_to(root)
+    except ValueError:
+        raise Refused(f"the exported sequence's project {project} is not inside {root}")
+    digest = SP.digest_file(master) if master.is_file() and not master.is_symlink() else None
+    if digest is None or qa.get("sha256") != digest:
+        raise Refused(f"{master} does not match the sha256 its QA record holds: not validated")
+    try:
+        nested, in_file = L.sequence_nesting(project)
+    except (OSError, ValueError, SyntaxError) as e:
+        raise Refused(f"the saved project {project} cannot be read ({type(e).__name__}): its nested sequences are unknown")
+    if name not in in_file:
+        raise Refused(f"{name!r} is not in the saved project {project}: save the project, then validate")
+    from native_retention import parse_identity
+
+    recorded, skipped = [], []
+    for seq in [name, *sorted(nested.get(name, []))]:
+        key, why = film_key_for(C.load_versions(root), seq)
+        if key is None:
+            skipped.append(dict(sequence=seq, why=why))
+            continue
+        n = parse_identity(seq)["version"]
+        rec = validate(root, key, f"v{n:02d}", master, by, now, auto_hold=False, digest=digest)
+        recorded.append(dict(sequence=seq, film=key, version=f"v{n:02d}", native_edition=bool(rec.get("native_editions"))))
+    if not recorded or recorded[0]["sequence"] != name:
+        raise Refused(f"the exported sequence {name!r} could not be recorded: " + "; ".join(s["why"] for s in skipped[:1]))
+    auto = None
+    if ((C.load_versions(root) or {}).get("retention") or {}).get("auto") == "hold":
+        auto = hold_superseded(root, None, now)
+    return dict(master=str(master), sequence=name, recorded=recorded, skipped=skipped, auto=auto)
 
 
 def hold_superseded(root, film=None, now=None, limit=None, only=None):
@@ -203,7 +283,7 @@ def checkpoint(root, apply, film=None, limit=100, only=None):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("status", "plan", "gate", "restore", "hold", "purge", "validate"):
+    for name in ("status", "plan", "gate", "restore", "hold", "purge", "validate", "validate-tree"):
         s = sub.add_parser(name)
         s.add_argument("--project", required=True)
         if name in ("status", "plan", "gate", "validate"):
@@ -218,6 +298,9 @@ def main(argv=None):
         if name == "validate":
             s.add_argument("--version", required=True)
             s.add_argument("--master", required=True)
+            s.add_argument("--by")
+        if name == "validate-tree":
+            s.add_argument("--master", required=True, help="the delivered export; its .qa.json names the sequence")
             s.add_argument("--by")
     a = ap.parse_args(argv)
     try:
@@ -251,6 +334,9 @@ def main(argv=None):
             return 0
         if a.cmd == "validate":
             print(json.dumps(validate(a.project, a.film, a.version, a.master, a.by)["validated"]))
+            return 0
+        if a.cmd == "validate-tree":
+            print(json.dumps(validate_tree(a.project, a.master, a.by), indent=1))
             return 0
         g = gate(a.project, a.film)
         print(f"retention: {'clean' if g['ok'] else str(g['outstanding_files']) + ' superseded file(s) outstanding'}"
