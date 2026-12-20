@@ -23,6 +23,10 @@ For a match on action require compatible direction and phase. For a metaphor acr
 
 Name the two meanings in different verbs. A ring *stains* the desk and a line *completes* a drawing. Preserve one legible contour, change one relationship, then let the hand prove the new use. Try the last shot of [the cup](../storyboards.md#the-leaky-cup) once as a centred match and once as an ordinary overhead view with context. If viewers describe the objects but miss the changed judgement, use the contextual shot. Compare the [page at 01:20.80](../casebook.md#what-survives-a-change-of-scene) for an example of a thought surviving a change of surface.
 
+## Know where the analogy ends
+
+In [Wild line](../storyboards.md#wild-line) a leaf vein invites the eye to trace a journey. Two collection sites cannot prove one. On paper circle the last element that remains true in both images. In Illustrator keep the circles and remove the line between them. In Premiere compare the direct cut with a brief full specimen view before the map. Reject a beautiful match if the audience infers movement from a resemblance.
+
 ## Reference and traps
 
 [Tool to orbit, 19:46–20:08](../casebook.md#orbit). Rotation changes before the famous cut. The conceptual leap outlives exact geometric continuity. Avoid morphing a factual record, inventing rotation, sacrificing a face to centre a prop or repeating the match until it becomes decoration.

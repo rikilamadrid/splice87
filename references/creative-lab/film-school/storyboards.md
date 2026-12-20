@@ -1,6 +1,98 @@
-# Two cuts to try on paper
+# Storyboards for the edit suite
 
-**Experimental.** These fictional boards use 24 fps and exclusive out frames. No sources, performances, approvals or native evidence exist for them. Read the picture column first. Hide the last row, say what you expect and uncover it. A useful answer either revises that prediction or sharpens the question.
+**Experimental.** [Six genre studies](#six-films-on-paper) · [The leaky cup](#the-leaky-cup) · [Last crossing](#last-crossing) · [Listening worksheet](#listening-worksheet). All timing uses 24 fps and exclusive out frames. Actual sources, performances and native validation remain outstanding.
+
+## Six films on paper
+
+**Six original title studies · 6 seconds each.** Text holds for the full marked panel unless a shorter reading range is shown. The panels propose compositions. Their timing, source actions, type and colour are fictional. Nothing here is approved footage or a native proof. The editable SVG drawings are original to this project and covered by its MIT licence.
+
+[Low water](#low-water) · [Carbon copy](#carbon-copy) · [In reply](#in-reply) · [Plus one](#plus-one) · [The exchange](#the-exchange) · [Wild line](#wild-line)
+
+In the reader, hide the final panel and predict the next event. Then hide only the title lettering. Source labels and background geometry stay visible. If the scene no longer has a recognisable idea, choose a better source moment before designing another layer. [Study the references](casebook.md#art-direction-from-the-subject) or [run the paper preflight](field-guide.md#choose-an-identity).
+
+### Low water
+
+**Observational travel documentary.** A tide mark is both a clock and a baseline. Use sea glass, limestone and the rust already on the stair. Leave the left bank quiet.
+
+![Low water. A stair emerges between visits. A boat crosses after the words leave.](../../../examples/motion/film-school/low-water.svg)
+
+| Panel · frames | Picture and type | Sound and cut |
+|---|---|---|
+| Hide · 000–036 | A rail leads into water. Count the visible steps. | Keep the first visit's water. |
+| Measure · 036–108 | Same lens, later tide. Set a dark book serif above the old waterline. | Cut directly between visits. Let the new shore sound replace the first. |
+| Release · 108–144 | A boat takes the space the name vacates. | Clear type before the bow enters. Keep its real wake. |
+
+**Try in Premiere.** Compare the registered cut with the same two shots offset. Keep the match if a viewer sees elapsed time. Reject an artificial tide change or implied continuous journey. [Colour](color-science/SKILL.md) · [Transition](conceptual-transitions/SKILL.md)
+
+### Carbon copy
+
+**Investigative thriller.** A duplicate can keep a number and lose a signature. A pen's pressure gives the title its second impression. Keep the form's monospaced labels steady.
+
+![Carbon copy. A signed form lifts, the title slips, and the duplicate has a blank signature field.](../../../examples/motion/film-school/carbon-copy.svg)
+
+| Panel · frames | Picture and type | Sound and cut |
+|---|---|---|
+| Sign · 000–040 | Show the ink and folio together as a corner lifts. | Paper peels. Keep the scratch dry. |
+| Slip · 040–096 | The blue leaf fills the frame. Offset only the pale copy of the second word over four frames. Read f044–096. | Let the paper edge motivate the change. No extra hit. |
+| Doubt · 096–144 | Return to the same folio with an empty line. | A short paper tail gives way to room. |
+
+**Try in After Effects.** Compare a locked duplicate with one slip inside a single matte. Keep it only if the viewer spots the missing signature. Use authored props. Never alter a documentary record to create a clue. [Compositing](ae-compositing/SKILL.md) · [Evidence](archive-evidence/SKILL.md)
+
+### In reply
+
+**Live jazz short.** Hold the space between players. Brass supplies the warm arc and the stage supplies the indigo. A lilac square gives one breath the shape of an album sleeve.
+
+![In reply. One brass bell, a square sleeve between phrases, then the second player answers.](../../../examples/motion/film-school/in-reply.svg)
+
+| Panel · frames | Picture and type | Sound and cut |
+|---|---|---|
+| Call · 000–040 | Crop close on the opening bell and its three valves. | Keep the entire attack. |
+| Breath · 040–096 | Hold a square sleeve. Let the first word fill it. Set the answer on a single brass strip. | Carry the decay. Leave the incoming pickup uncovered. |
+| Reply · 096–144 | The wider view locates the second bell across the gap. | The picture leads the answering note by four frames. |
+
+**Try in Illustrator and Premiere.** Compare a live hold with the square insert at identical sound. If the players exchange a look during the rest, keep that look. The sleeve can live outside the film. [Type](kinetic-type/SKILL.md) · [Music](music-and-sound/SKILL.md)
+
+### Plus one
+
+**Romantic comedy.** A title is an invitation to guess the guest. The table sets the centre. Two curved words leave the right seat conspicuously vacant.
+
+![Plus one. Two places are set, a coat arrives on the left, and the guest on the right is a dog.](../../../examples/motion/film-school/plus-one.svg)
+
+| Panel · frames | Picture and type | Sound and cut |
+|---|---|---|
+| Expect · 000–032 | A pair of chairs and cups establish symmetry. | A café hum sets the scale. |
+| Delay · 032–096 | A green coat breaks the pair. Place the wine-coloured italic above the flowers. Read f032–084. | Let twelve clean frames pass. Withhold the collar sound. |
+| Pay off · 096–144 | The dog appears in the right seat. Stay wide. | Let the collar land with the guest. Leave room for a reaction. |
+
+**Try in Premiere.** Compare a title ending at f084 with one ending at f096. Keep the clean gap if the eye finds the guest faster without guessing early. No comedy sting. [Story](editorial-story/SKILL.md) · [Hierarchy](kinetic-type/SKILL.md)
+
+### The exchange
+
+**Relay sports film.** The line belongs to the track. The baton supplies the only gold accent. Keep the viewer's attention on who owns it.
+
+![The exchange. A baton approaches an open hand, both hands meet, and the title follows the lane.](../../../examples/motion/film-school/the-exchange.svg)
+
+| Panel · frames | Picture and type | Sound and cut |
+|---|---|---|
+| Reach · 000–040 | Enter on a diagonal with space between the hands. | Footfalls set the pulse. |
+| Commit · 040–088 | Stay in the same take through contact and release at f080. No ramp, trace or overlay. | Preserve effort and contact in sync. |
+| Name · 088–144 | Only after release, carry the lane angle into a heavy title. Hold still. | Carry one footfall across the cut. |
+
+**Try in Premiere.** Compare an ordinary cut on release with one eight frames later. If the audience cannot identify who has the baton, extend the real shot and displace the title. [Motion](motion-principles/SKILL.md) · [Quality control](creative-qc/SKILL.md)
+
+### Wild line
+
+**Natural-history essay.** A stem resembles a route. The record establishes only two collection sites. Give the specimen the wide column and the title a narrow margin.
+
+![Wild line. A stem is catalogued on a field plate, then two sites appear on opposite banks with no joining line.](../../../examples/motion/film-school/wild-line.svg)
+
+| Panel · frames | Picture and type | Sound and cut |
+|---|---|---|
+| Follow · 000–030 | The curved stem pulls the eye across a warm page. | Let leaf movement remain small. |
+| Index · 030–088 | Reduce the specimen intact. Use a book serif and fixed-width plate number 04. Keep the orange node in view. | A page turn marks the change of scale. |
+| Separate · 088–144 | Cut to sites 04 and 07. The river interrupts the visual rhyme. | No travelling sound between the pins. |
+
+**Try in Photoshop and Illustrator.** Preserve the specimen as one masked layer. Compare the locator with two plain place names. If a viewer infers migration, restore the collection context or remove the map. All geography here is invented. [Cartography](cinematic-maps/SKILL.md) · [Metaphor](graphic-metaphor/SKILL.md)
 
 ## The leaky cup
 

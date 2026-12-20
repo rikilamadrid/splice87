@@ -2,7 +2,7 @@
 
 **Experimental, local to this branch.** This is an opt-in teaching layer inside Creative Lab. No new editor, agent service, skill installation, production gate or automatic style selection. The [audit](audit.md) identifies what already exists. The [handoff](handoff.md) separates offline work from future native acceptance.
 
-**Start on paper.** [Storyboards and listening worksheet](storyboards.md) · [Six lessons from finished films](casebook.md#decisions-from-completed-films) · [Supervision check](#supervise-an-argument) · [Native handoff](handoff.md)
+**Start on paper.** [Six visual studies](storyboards.md#six-films-on-paper) · [Identity rehearsal](#choose-an-identity) · [Listening worksheet](storyboards.md#listening-worksheet) · [Six lessons from finished films](casebook.md#decisions-from-completed-films) · [Supervision check](#supervise-an-argument) · [Native handoff](handoff.md)
 
 ## One decision before one effect
 
@@ -26,6 +26,28 @@ An editor writes two sentences about the **viewer**. “The ticket still looks u
 | `continuity` | Two sources disagree in colour | Video or photo and a technical record | [Colour science](color-science/SKILL.md) |
 | `study` | A reference works for unclear reasons | A lawful reference or published account | [Reference analysis](reference-analysis/SKILL.md) |
 | `review` | A cut passes technical checks yet feels generic | A plan, then independent playback evidence | [Creative QC](creative-qc/SKILL.md) |
+
+## Choose an identity
+
+**Before commissioning a graphic, describe the film with its logo hidden.** Start from three existing observations, a material, a gesture and a sound. Protect the one moment that must play without interference. Use this five-minute rehearsal in the existing creative direction notes. Nothing needs to be generated.
+
+| Time | Decision | Evidence to keep |
+|---|---|---|
+| 0–1 min | Name what only this film could supply. Trade the opening with another film in the same genre. | One physical detail that makes the swap fail. If any shot could host it, go back to the material. |
+| 1–2 min | Draw the protected action at entry, midpoint and exit. Shade the area it occupies across all three. | A stable margin for type, or a decision to wait for the next shot. Reserve caption space. Recompose for vertical. |
+| 2–3 min | Choose a display voice from the subject and a restrained reading face. Assign a ground, ink and a single accent to a named action. | One real letterform or object behind the choice. Confirm a neutral reading without colour. Keep documentary colours intact. |
+| 3–4 min | Write what the opening promises, where the title becomes readable and which action reclaims the screen. | First and last clean frames, a sound that carries the handoff and a reason for any transition. |
+| 4–5 min | Hide the effect. Compare the direct cut with the same sound. Ask a reader to name the action and what changed. | One gain that justifies the treatment, or the decision to stay with the shot. Preserve any approved version. |
+
+Example for [Low water](storyboards.md#low-water) — the rust line stays fixed while steps return. The name borrows its baseline. The boat owns the first clean frame after the title. If the audience sees a decorative underline and misses the change of tide, remove the line.
+
+Put the choice and the rejected option in `editing/creative-direction.md`. Use the existing [cross-film identity comparison](../README.md#creative-identity-across-films) and `editing/art-direction.json` for production records. A similar palette can be justified. A different palette alone cannot make repeated staging original. [Compare the six title studies](storyboards.md#six-films-on-paper).
+
+### At a production boundary
+
+The v1.36.0 baseline includes `creative_identity.py`, [independent creative review](../../creative-review.md), [proof review](../../../scripts/review_gate.py) and [Adobe coordination](../../adobe-scheduling.md). These are separate from the experimental Film School lessons, paper checks and native studies on this branch.
+
+Use the questions only on an unresolved choice in a scheduled review. Do not start a parallel test, reopen a signed-off edit or break a production hold. Keep the current runtime pinned through live work. At a saved boundary with operations complete and leases handed back, the production and release owners can compare the approved release with the active version, review relevant compatibility and rollback notes and agree any change. Never upgrade merely to read this guide. A capability requires its own [native evidence and founder decision](handoff.md#evidence-and-integration).
 
 ## Offline rehearsal
 

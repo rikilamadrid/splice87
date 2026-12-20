@@ -19,6 +19,10 @@ Open [the interval plate](../motion-lab.md#six-plates). Anchor both bars at a co
 
 In the Speed Graph, keep the same endpoints and compare a constant rate with a brisk departure and a slower arrival. Inspect spacing at quarter intervals. In the Value Graph check for negative lengths and overshoot. For Position, inspect the spatial path separately for unintended loops. A second motion should start because the first is comprehensible.
 
+## Budget attention across a live action
+
+Mark preparation, irreversible contact and release in the source. In [The exchange](../storyboards.md#the-exchange) the hands supply all three. Give those frames to the athletes. The graphic can borrow the lane's angle after release without travelling along it. In AE compare a static hold to a move that has already settled by the first intended reading frame. If viewers track the title instead of ownership of the baton, remove the move. Leave the recorded action at source speed.
+
 ## Reference and traps
 
 [School of Motion, 03:51 and 14:23](../casebook.md#spacing). A change in one axis can hide behind a pleasant speed curve. Avoid copying one influence value to every property, moving labels with the measuring edge and adding spring overshoot to quantities.

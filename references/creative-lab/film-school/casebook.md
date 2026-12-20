@@ -99,6 +99,36 @@ Continue the [Every Frame a Painting transcript study](#reaction). The following
 
 In [Film Editing Pro's sound bridge comparisons](https://www.filmeditingpro.com/smooth-your-scene-transitions-with-a-sound-bridge/), a line anticipates its interior while the street remains visible. In another example, typing precedes the view of its source. In the first, speech names a social space. In the second, the listener has to solve a small mystery. Decide which question the audience should carry. Use [the music editing discussion](https://www.filmeditingpro.com/edit-tip-the-subtle-craft-of-music-editing/) to draw a separate contour for musical intensity. Try delaying its peak until after the visible effort. Keep the aligned version if a delay reads as commentary on someone's sincere response.
 
+## Art direction from the subject
+
+**Offline reference pass.** These notes use previously collected interviews, publication summaries and the timed samples below. A process description can explain a decision. It cannot establish a cut frame, a font licence or a velocity curve. All timings in the [six new boards](storyboards.md#six-films-on-paper) are proposals for original exercises. No artwork, recordings or title assets were imported.
+
+### From premise to title
+
+**Saul and Elaine Bass.** The [Art of the Title designer profile](https://www.artofthetitle.com/designer/saul-bass/) connects the opening to the mood and theme of the film. A useful test is to finish the sentence “Before the film begins, the audience should expect…” with a verb. In [Low water](storyboards.md#low-water), the viewer *counts* the uncovered steps before knowing the location. The line that measures absence can support the name. A borrowed period typeface or cut-paper silhouette would answer a different question.
+
+**Kyle Cooper.** The [Art of the Title study of Se7en](https://www.artofthetitle.com/title/se7en/) pairs hand-worked lettering with Helvetica and relates the marks to the character. The short cuts and score reinforce a disturbed act of making. Separate who **made the mark** from who **needs to read the credit**. For [Carbon copy](storyboards.md#carbon-copy), pressure produces a displaced impression. Keep the form and folio steady. Lose the displacement if viewers remember a tremor and miss the missing signature.
+
+**Editorial layout.** In [The Visual Language of Herbert Matter](https://cdn2.artofthetitle.com/title/the-visual-language-of-herbert-matter/), the designers discuss Clarendon in relation to Matter's own work and the curation of images across disciplines. In [We Are The Giant](https://www.artofthetitle.com/title/we-are-the-giant/), existing signs and headlines competed with credits. Give the source a column before assigning one to the editor. Hide the editorial layer. If the underlying document has become illegible, restore the record before revisiting type.
+
+### Sleeve, spread and screen
+
+A [published account of the physical Aleph release](https://en.wikipedia.org/wiki/Aleph_%28album%29), preserved in the studio's music research, describes the disc and printed case carrying the visual identity. Treat this as a secondary packaging account. The transferable decision is to let the object supply the design. Compare [the making of Toni Morrison: The Pieces I Am](https://www.artofthetitle.com/title/toni-morrison-the-pieces-i-am/) where a physical assembly makes authorship visible.
+
+| Constraint | Try on paper | Failure that changes the design |
+|---|---|---|
+| A square sleeve must work at a glance. | In [In reply](storyboards.md#in-reply) let the brass rim leave the crop. Reduce the square to a thumbnail and hide the small side label. | If only the colour survives, enlarge the decisive contour or remove the secondary line. |
+| A spread must reward a second look. | In [Wild line](storyboards.md#wild-line) reserve a narrow index column. Place the specimen and the catalogue identifier on independent layers. | If the title looks like a specimen annotation, separate the editorial baseline from the record. |
+| A shot changes while the viewer reads. | In [Plus one](storyboards.md#plus-one) hold the eye over the table, then return the right seat to the viewer before the reveal. | If the joke depends on seeing through text, move the credit earlier. A beautiful still can fail across time. |
+
+### What carries the cut
+
+At [00:41.46–00:42.23 and 01:20.80–01:21.64](#what-survives-a-change-of-scene) in KaptainKristian's *Frank Ocean – Musical Identity*, one sample pair preserves an edge and the other preserves words. Ask which element the eye needs to recover first. Compare the [Watchmen discussion near 01:36](#archive) where a repeatable graphic structure carries meaning. Let a rule repeat while the argument holds. Breaking the rule should announce new evidence.
+
+For [The exchange](storyboards.md#the-exchange), trace one lane from the opening view. Hold the source through the pass. Let the lane return as a title axis after the last hand releases. In [Wild line](storyboards.md#wild-line), deliberately break the visual rhyme between a stem and a possible route. The viewer needs to understand two places without inferring travel.
+
+[Ordinary Folk's process account](https://www.ordinaryfolk.co/process) makes sound part of the design conversation early. Use [School of Motion's 06:26 and 14:23 checks](#spacing) to inspect the speed graph only after the staging works. Mark the physical action, the first fully readable frame and the exit. Change spacing on a graphic only when it moves one of those events for a reason. Keep the original motion of evidence intact.
+
 ## Decisions from completed films
 
 Six anonymised comparisons drawn from approval histories, listening notes and retrospectives. The middle column describes the scope of the record. The right column is a proposed test. An approval of one version establishes neither causation nor a universal taste. These notes do not claim a fresh screening.

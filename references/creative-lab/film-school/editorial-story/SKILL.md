@@ -29,6 +29,10 @@ Read the script cold without a temp score. Underline the verb in each beat and n
 
 Choose between candidate shots by asking what each can prove, what it would wrongly imply and what it gives the ear. An establishing view can show responsibility. A detail can prove mechanism. A reaction can show cost. Prefer the shortest combination that preserves all three when they matter. See [the interrupted narrator at 06:22](../casebook.md#let-a-demonstration-interrupt-the-narrator) and the [optional supervision check](../field-guide.md#supervise-an-argument).
 
+## Write a title that changes the next shot
+
+At the top of the paper edit write the expectation a stranger should form, the thing they should watch and the event that will prove them wrong. [Plus one](../storyboards.md#plus-one) asks the viewer to count two settings, imagine a date and discover a dog. In Premiere mark the last frame of the name and the first frame of the payoff. Roll only the title out. If a reader has already guessed the joke, remove the hint that gave it away. If the title supplies the punchline twice, stop on the performance.
+
 ## Reference and traps
 
 [Every Frame a Painting, 02:16–02:56 and 03:59](../casebook.md#reaction). The same face accrues a different reading when more time survives. Counting words, cutting at every line end and treating a four-second difference as a prescription all miss the decision.

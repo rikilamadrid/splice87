@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="984" height="180" viewBox="0 0 984 180" role="img">
+  <title>Carbon copy. A second impression fails to repeat a mark.</title>
+  <svg x="0" y="0" width="320" height="180" viewBox="0 0 320 180" overflow="hidden" role="img">
+    <title>A signed top sheet lifts to expose blue carbon paper.</title>
+    <rect width="320" height="180" fill="#efe9d9"/>
+    <path d="M25 0V180M291 0V180" stroke="#647694" stroke-width="1" stroke-dasharray="3 4"/>
+    <g fill="#211e27"><circle cx="12" cy="18" r="5"/><circle cx="306" cy="18" r="5"/><circle cx="12" cy="46" r="5"/><circle cx="306" cy="46" r="5"/><circle cx="12" cy="74" r="5"/><circle cx="306" cy="74" r="5"/><circle cx="12" cy="102" r="5"/><circle cx="306" cy="102" r="5"/><circle cx="12" cy="130" r="5"/><circle cx="306" cy="130" r="5"/><circle cx="12" cy="158" r="5"/><circle cx="306" cy="158" r="5"/></g>
+    <path d="M36 29H278M36 40H278M36 92H278M36 103H278M36 114H278M36 125H278M36 136H278M36 147H278M36 158H278M181 92V158M238 92V158" fill="none" stroke="#8e8d92" stroke-width="0.85"/>
+    <g font-family="monospace" fill="#292735" font-size="9" letter-spacing="1.5"><text x="36" y="21">FOLIO</text><text x="229" y="21">0174</text></g>
+    <path fill="none" stroke="#332d35" stroke-width="3" d="M42 99H123M43 110H98M42 121H116M42 132H166M43 143H121M245 99H268M245 110H259M245 121H261M245 132H269M245 143H260"/>
+    <path d="M50 72C64 76 63 39 55 56S92 89 83 56C75 33 65 96 108 57Q95 74 119 61L101 71L145 61" fill="none" stroke="#26293c" stroke-width="2.3" stroke-linecap="round"/>
+    <path d="M-5 169L320 55V180H0Z" fill="#223075"/>
+    <path d="M-5 169L320 55L247 37L119 105Z" fill="#c6bdab"/>
+    <path d="M-5 168L320 54" stroke="#fff9ee" stroke-width="2"/>
+    <path d="M217 147H266M154 161H214" stroke="#6676b7" stroke-width="1.5"/>
+  </svg>
+  <svg x="332" y="0" width="320" height="180" viewBox="0 0 320 180" overflow="hidden" role="img">
+    <title>A duplicate impression slips beneath the word COPY while the first word stays aligned.</title>
+    <rect width="320" height="180" fill="#222e78"/>
+    <path d="M0 39L320 14V0H0Z" fill="#efe9d9"/>
+    <path d="M28 0L42 180M287 0L300 180" stroke="#7084cc" stroke-dasharray="2 5"/>
+    <g transform="rotate(-4 160 85)" font-family="Courier New, monospace" font-weight="700">
+    <text class="film-name" x="46" y="77" fill="#ebe5d6" font-size="32" letter-spacing="2">CARBON</text>
+    <text class="film-name" x="53" y="139" fill="#697cd3" font-size="66" letter-spacing="-2">COPY</text>
+    <text class="film-name" x="43" y="133" fill="#fff9e8" font-size="66" letter-spacing="-2">COPY</text>
+    <path d="M214 106L277 104M202 114L255 114M208 122L267 119" stroke="#8c9ada" stroke-width="2"/>
+    </g>
+  </svg>
+  <svg x="664" y="0" width="320" height="180" viewBox="0 0 320 180" overflow="hidden" role="img">
+    <title>The second sheet retains the folio number and a blank signature field.</title>
+    <rect width="320" height="180" fill="#efe9d9"/>
+    <path d="M25 0V180M291 0V180" stroke="#647694" stroke-width="1" stroke-dasharray="3 4"/>
+    <g fill="#211e27"><circle cx="12" cy="18" r="5"/><circle cx="306" cy="18" r="5"/><circle cx="12" cy="46" r="5"/><circle cx="306" cy="46" r="5"/><circle cx="12" cy="74" r="5"/><circle cx="306" cy="74" r="5"/><circle cx="12" cy="102" r="5"/><circle cx="306" cy="102" r="5"/><circle cx="12" cy="130" r="5"/><circle cx="306" cy="130" r="5"/><circle cx="12" cy="158" r="5"/><circle cx="306" cy="158" r="5"/></g>
+    <path d="M36 29H278M36 40H278M36 92H278M36 103H278M36 114H278M36 125H278M36 136H278M36 147H278M36 158H278M181 92V158M238 92V158" fill="none" stroke="#8e8d92" stroke-width="0.85"/>
+    <g font-family="monospace" fill="#292735" font-size="9" letter-spacing="1.5"><text x="36" y="21">FOLIO</text><text x="229" y="21">0174</text></g>
+    <path fill="none" stroke="#2d4287" stroke-width="3" d="M42 99H123M43 110H98M42 121H116M42 132H166M43 143H121M245 99H268M245 110H259M245 121H261M245 132H269M245 143H260"/>
+    <path d="M46 76H166" stroke="#304585" stroke-width="1.7"/>
+    <path d="M44 76V51H50M166 76V51H159" fill="none" stroke="#304585" stroke-width="1.7"/>
+    <g font-family="monospace" fill="#2b4089" font-size="8" letter-spacing="1.2"><text x="47" y="86">SIGNATURE</text></g>
+    <rect x="223" y="11" width="38" height="13" fill="none" stroke="#304585" stroke-width="0.8"/>
+  </svg>
+</svg>

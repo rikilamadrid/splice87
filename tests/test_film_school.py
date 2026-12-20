@@ -22,6 +22,7 @@ import adobe_ae_lab as lab
 import adobe_qa
 import creative_recipes
 import film_school as school
+import motion_lifecycle
 import story_review
 
 
@@ -349,7 +350,8 @@ class ReadingRoom(unittest.TestCase):
         parsed.close()
         self.assertFalse(set(tags) & {'script', 'iframe', 'object', 'form', 'embed', 'image', 'img', 'link'})
         self.assertNotRegex(page, r'(?i)@import|url\(')
-        self.assertEqual(tags.count('svg'), 9)
+        self.assertEqual(tags.count('figure'), 9 + 6 * 3)
+        self.assertEqual(tags.count('figcaption'), tags.count('figure'))
         self.assertEqual(tags.count('details'), len(list(FIXTURES.glob('*.json'))))
         self.assertGreaterEqual(tags.count('textarea'), 4)
         self.assertIn('storyboards-listening-worksheet', ids)
@@ -357,6 +359,81 @@ class ReadingRoom(unittest.TestCase):
         self.assertFalse([h for h in links if not h.startswith('https://')
                           and not (h.startswith('#') and h[1:] in ids)])
         self.assertNotIn(str(school.ROOT), page)
+
+    def test_six_art_studies_reuse_the_same_editable_drawings(self):
+        names = {path.stem for path in FIXTURES.glob('*.svg')}
+        self.assertEqual(len(names), 6)
+        chapter = reader.BOOK / 'storyboards.md'
+        page = reader.markup(chapter, chapter.read_text())
+        self.assertEqual(page.count('class="triptych"'), len(names))
+        labels = set()
+        for name in names:
+            self.assertIn(f'id="storyboards-{name}"', page)
+            panels = reader.panel_nodes(name)
+            self.assertEqual(len(panels), 3)
+            for style in ('no-name', 'predict'):
+                self.assertIn(f'id="{style}-{name}" aria-controls="panels-{name}"', page)
+                self.assertIn(f'for="{style}-{name}"', page)
+            display = [t.text.lower() for p in panels for t in p.iter('text') if t.get('class') == 'film-name']
+            self.assertEqual(list(dict.fromkeys(display)), name.split('-'))
+            for panel in panels:
+                self.assertNotIn('x', panel.attrib)
+                self.assertEqual(panel.get('viewBox'), '0 0 320 180')
+                self.assertEqual(panel.get('role'), 'img')
+                label = panel.findtext('title')
+                self.assertNotIn(label, labels)
+                labels.add(label)
+                self.assertIn('<title>' + label + '</title>', page)
+        self.assertEqual(len(labels), 18)
+
+    def test_an_edit_must_account_for_every_frame_and_match_its_drawing(self):
+        chapter = reader.BOOK / 'storyboards.md'
+        source = chapter.read_text()
+        for original, changed in (('036–108', '035–108'), ('036–108', '037–108'),
+                                  ('108–144', '108–145'), ('108–144', '108–143'),
+                                  ('low-water.svg', 'carbon-copy.svg')):
+            with self.subTest(changed=changed), self.assertRaises(ValueError):
+                reader.markup(chapter, source.replace(original, changed, 1))
+
+    def test_title_and_supporting_labels_fit_their_clean_reading_windows(self):
+        source = (reader.BOOK / 'storyboards.md').read_text()
+        inspected = 0
+        for path in FIXTURES.glob('*.svg'):
+            study = source.split('/' + path.name + ')', 1)[1].split('**Try in', 1)[0]
+            rows = re.findall(r'^\| [^|\n]+ · (\d+)–(\d+) \| ([^|]+) \|', study, re.M)
+            self.assertEqual(len(rows), 3)
+            for panel, (first, last, action) in zip(reader.panel_nodes(path.stem), rows):
+                # Include secondary labels. A ghost impression counts again conservatively.
+                words = sum(len(t.text.split()) for t in panel.iter('text'))
+                if not words:
+                    continue
+                lo, hi = int(first), int(last)
+                hold = re.search(r'Read f(\d+)–(\d+)', action)
+                if hold:
+                    lo, hi = int(hold[1]), int(hold[2])
+                self.assertTrue(int(first) <= lo < hi <= int(last))
+                self.assertGreaterEqual(hi - lo, math.ceil(24 * motion_lifecycle.reading_time(words)), path.name)
+                inspected += 1
+        self.assertEqual(inspected, 9)
+
+    def test_record_sleeve_remains_square_in_a_wide_frame(self):
+        page = reader.reader()
+        sleeve = reader.panel_nodes('in-reply')[1].find('svg')
+        self.assertEqual(sleeve.get('width'), sleeve.get('height'))
+        self.assertEqual(int(sleeve.get('x')) * 2 + int(sleeve.get('width')), 320)
+        self.assertEqual(sleeve.get('viewBox'), '0 0 180 180')
+        # The nested square must not inherit the wide frame sizing rules.
+        self.assertNotRegex(page, r'(?:^|[\s}])svg\s*\{[^}]*width\s*:')
+
+    def test_only_local_inert_shapes_enter_the_reader(self):
+        with self.assertRaises(ValueError):
+            reader.panel_nodes('../other')
+        original = (FIXTURES / 'low-water.svg').read_text()
+        for part in ('<script/>', '<image/>', '<g onload="x"/>', '<rect fill="url(#external)"/>'):
+            with self.subTest(part=part), patch.object(Path, 'read_text',
+                                                       return_value=original.replace('<title>', part + '<title>', 1)):
+                with self.assertRaises(ValueError):
+                    reader.panel_nodes('low-water')
 
     def test_escaped_text_and_stale_board(self):
         source = reader.BOOK / 'storyboards.md'

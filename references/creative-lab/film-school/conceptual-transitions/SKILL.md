@@ -27,6 +27,10 @@ If a viewer needs to recognise a destination, let a sound with a unique source a
 
 At [00:41.46 and 01:20.80](../casebook.md#what-survives-a-change-of-scene) compare the boundary that travels with the word that stays. In the [roll study](../storyboards.md#the-leaky-cup) move only the audible entrance. Ask what the viewer predicted before the source appeared. A bridge that changes the apparent cause of a factual event fails.
 
+## Distinguish an ellipse in time from continuous action
+
+In [Low water](../storyboards.md#low-water), align the rail across two visits in a Premiere duplicate. The hard edit makes the changing step count apparent. Preserve both visits' sound perspectives. If the result suggests that the tide fell while someone took a step, widen the second view or state the interval. Use a matched edge when it helps the eye find a change. Leave a visible break when the audience needs to question continuity.
+
 ## Reference and traps
 
 [Lake to road, 00:32–00:35](../casebook.md#ascent). A curve survives an enormous scale change. Test the two pictures at half overlap. A whip to hide a continuity mistake, an added hit on every join or an unidentified source noise can make the cut announce itself.

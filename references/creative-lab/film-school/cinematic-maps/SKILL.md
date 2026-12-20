@@ -17,6 +17,10 @@ Resolve real names, dates, disputed borders, source licence and coordinates with
 
 For [the fictional locator](../motion-lab.md#six-plates), the generator reuses `motion_kit.fit_view` and `Proj`. Inspect the four native polygons at 14f, origin at 32f, destination at 58f. The descending cue sits in the legend. No line on the land implies travel. In Premiere return to an actual identifying detail, carrying the destination sound into the exit if justified.
 
+## Let the locator contradict a seductive line
+
+In [Wild line](../storyboards.md#wild-line), pin two independent sites on an unchanged base in Illustrator. Put identifiers beside the sites and the interpretive title outside the cartographic field. On the Premiere comparison hold both labels together. Avoid a travelling dot, a panned sound or a timed reveal that suggests a survey itinerary. Ask which sites are known and what connects them. If a viewer names a journey, try two captions over the records and leave the map out.
+
 ## Reference and traps
 
 [Reveals at 00:09.9 and 00:14, move at 00:37–00:49](../casebook.md#archive). Orientation survives a change of scale if the landmarks stay legible. Avoid invented tracks, city pins on country centroids, a border without a date, upside-down latitudes, names that grow with zoom or a move during the only reading interval.

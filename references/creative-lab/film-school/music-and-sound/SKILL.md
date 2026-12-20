@@ -37,6 +37,10 @@ For a three-way audition use the same picture and take. A gives the handover to 
 
 Reject false sync, an unintended restart, a doubled attack, phase loss, a clipped tail, a hole in ambience or a masked word or featured entry. Log the exact affected layer and range, heard observation, separate meter evidence and a single repair. Have an independent listener recheck the complete revised passage on the exact candidate. Keep the simpler version on a tie. Leave unresolved or unheard evidence open for the existing gate.
 
+## Let a graphic occupy a rest
+
+In [In reply](../storyboards.md#in-reply) mark the last attack, decay, shared breath and next pickup in Premiere. Place a square sleeve between them only if the listening space also exists in the picture. The wide returns at f096 for a proposed f100 answer. Keep the performance continuous. If a glance already passes the phrase to the second player, preserve that exchange and use the square only as cover art. A cut to a sleeve never earns a record scratch by itself.
+
 ## Reference and traps
 
 [Film Editing Pro and the score change at 19:53](../casebook.md#orbit). A new phrase can change scale without an impact effect. Avoid bar-line cuts that amputate a pickup, room tone replaced with digital zero, a generic whoosh and a louder comparison masquerading as a better one.

@@ -21,6 +21,10 @@ For [the three-print study](../motion-lab.md#six-plates), vary priority by scale
 
 Test the [two panel decisions](../casebook.md#decisions-from-completed-films). Show the first pose alone, add a second that changes direction, then the moment of release. Ask which relationship disappears if the middle panel is hidden. In a character introduction try the same frame around two different people. If names and action could trade places, remove the frame and find an individual gesture. Keep low-resolution material at a supported scale. A grid earns its area through comparison.
 
+## Design a spread before separating planes
+
+Use [Wild line](../storyboards.md#wild-line) to compare a full specimen with a specimen and narrow editorial margin. In Photoshop place the intact original as a Smart Object. Hold its scale constant while testing the line of type. Keep a second crop only if it reveals a different fact such as the catalogue number. If the audience takes a crop for another specimen, show the full plate again. A readable relationship can stay completely still.
+
 ## Reference and traps
 
 [The Morrison title study and the 00:26 archival detail](../casebook.md#archive) show how the act of assembly can give fragments meaning. Avoid distressed paper as a default, identical diagonal drifts, fake handwritten facts, orphan shadows and cropping dates under another card.

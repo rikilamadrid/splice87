@@ -21,6 +21,10 @@ Start with one question, such as “When does the camera stop explaining the rou
 
 At [05:48, 06:22 and 06:56](../casebook.md#let-a-demonstration-interrupt-the-narrator) mark a rule, an example and its exception. Under the words draw a separate line for the event that would still be intelligible if narration stopped. Identify which channel owns the thought before and after each cut. A transcript can locate the argument. Keep shot timing, accent, easing and musical mix unknown until directly established. In an original comparison remove the second line of explanation. Keep the shorter cut only if a new viewer can state the exception.
 
+## Transfer the decision across media
+
+Use [the title and sleeve study](../casebook.md#art-direction-from-the-subject). On three index cards draw the same proposition as a square cover, a spread and a six-second opening. Mark what each format must omit. A cover needs silhouette, a spread can defer a label, and a shot must eventually return attention to action. Name an element that came from the new film and a surface trait you deliberately left with the reference. If only the palette changed, repeat the exercise with the source hidden.
+
 ## Reference and traps
 
 Compare [the withheld title, 00:52–01:41](../casebook.md#ascent), with [the abrupt change of scale at 19:53](../casebook.md#orbit). One sustains pursuit, the other compresses an argument. Neither licenses the imagery, cue, layout or shot order. Avoid precision beyond the source, invented sound judgements or an edit decision list copied from a reference.

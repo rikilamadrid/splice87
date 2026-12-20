@@ -21,6 +21,10 @@ In AE `type_stagger` keep the preparation and the accent on separate editable la
 
 In the [page study at 01:20.80](../casebook.md#what-survives-a-change-of-scene) the attention target lasts beyond the surface. In a fresh composition pin one word to its baseline while only the plate changes. Retain the source attribution and enough of the clause to preserve its meaning. If the word acquires a different speaker or loses a negation, hold the complete statement instead. Do not animate an explanatory restatement over a final gesture.
 
+## Cast the display face and the reader separately
+
+Name the person or material that could have made the title. Give the supporting line a distinct job such as identifying the edition or time. On [Carbon copy](../storyboards.md#carbon-copy), retain a fixed monospaced folio while an imperfect second impression belongs only to the prop. On [In reply](../storyboards.md#in-reply), the small side label may disappear at sleeve size. The name still has to read. Try a single weight first, then change just size or alignment. In Illustrator check the counterforms at thumbnail size. Preserve live type for later AE fitting and verify every substituted glyph.
+
 ## Reference and traps
 
 [Opening titles, 01:20 and 01:36](../casebook.md#ascent). A credit can enter once the audience has learned where to look. A title need not land on the first frame. Avoid generic centred all-caps without a hierarchy, character-by-character captions competing with speech and decorative tracking that breaks a name.

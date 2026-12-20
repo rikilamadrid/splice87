@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="984" height="180" viewBox="0 0 984 180" role="img">
+  <title>The exchange. Hold the pass and move the title downstream.</title>
+  <svg x="0" y="0" width="320" height="180" viewBox="0 0 320 180" overflow="hidden" role="img">
+    <title>The baton closes on a waiting hand in the next lane of the composition.</title>
+    <rect width="320" height="180" fill="#ae3726"/>
+    <path d="M-9 112L321 18V89L-1 178Z" fill="#c24426"/>
+    <path d="M-12 38L164 -9M-21 116L330 15M-16 183L335 85M83 183L336 116" stroke="#ffe0bd" stroke-width="2.3" fill="none"/>
+    <path d="M85 105L112 91L89 89M252 121L280 108L254 105" fill="none" stroke="#fff1b1" stroke-width="3"/>
+    <g transform="translate(-33 9)"><path d="M-8 119L56 98L80 80L116 74L124 103L95 112L62 119L-5 160Z" fill="#543040"/>
+    <path d="M-5 118L50 99L46 131L-6 164Z" fill="#25252b"/>
+    <path d="M87 102L186 68" stroke="#fac747" stroke-width="13" stroke-linecap="round"/>
+    <path d="M131 83L181 66" stroke="#fff47e" stroke-width="2.1" stroke-linecap="round"/>
+    <path d="M79 89Q83 77 91 78L115 74C121 74 119 80 114 82L99 87L118 98L112 106L88 103Z" fill="#693648"/>
+    <path d="M92 83L95 97M102 80L106 93M112 79L116 91" stroke="#824355" stroke-width="5.5" stroke-linecap="round"/></g>
+    <g transform="translate(39 0)"><path d="M335 25L231 57L208 59L189 75L166 84Q157 86 158 80L184 66L166 69Q152 70 157 64L187 54L168 54Q157 53 162 48L195 42L218 45L331 -9Z" fill="#cf8657"/>
+    <path d="M243 30L292 9L303 34L257 50Z" fill="#232229"/>
+    <path d="M242 29L249 26L262 49L255 52Z" fill="#fff1bc"/></g>
+  </svg>
+  <svg x="332" y="0" width="320" height="180" viewBox="0 0 320 180" overflow="hidden" role="img">
+    <title>Both hands meet on an unobstructed baton in the same take.</title>
+    <rect width="320" height="180" fill="#ae3726"/>
+    <path d="M-9 112L321 18V89L-1 178Z" fill="#c24426"/>
+    <path d="M-12 38L164 -9M-21 116L330 15M-16 183L335 85M83 183L336 116" stroke="#ffe0bd" stroke-width="2.3" fill="none"/>
+    <path d="M85 105L112 91L89 89M252 121L280 108L254 105" fill="none" stroke="#fff1b1" stroke-width="3"/>
+    <path d="M335 25L231 57L208 59L189 75L166 84Q157 86 158 80L184 66L166 69Q152 70 157 64L187 54L168 54Q157 53 162 48L195 42L218 45L331 -9Z" fill="#cf8657"/>
+    <path d="M243 30L292 9L303 34L257 50Z" fill="#232229"/>
+    <path d="M242 29L249 26L262 49L255 52Z" fill="#fff1bc"/>
+    <path d="M-8 119L56 98L80 80L116 74L124 103L95 112L62 119L-5 160Z" fill="#543040"/>
+    <path d="M-5 118L50 99L46 131L-6 164Z" fill="#25252b"/>
+    <path d="M87 102L186 68" stroke="#fac747" stroke-width="13" stroke-linecap="round"/>
+    <path d="M131 83L181 66" stroke="#fff47e" stroke-width="2.1" stroke-linecap="round"/>
+    <path d="M79 89Q83 77 91 78L115 74C121 74 119 80 114 82L99 87L118 98L112 106L88 103Z" fill="#693648"/>
+    <path d="M92 83L95 97M102 80L106 93M112 79L116 91" stroke="#824355" stroke-width="5.5" stroke-linecap="round"/>
+    <path d="M161 67L165 78M169 63L173 76M177 60L182 71M185 59L190 68" stroke="#e9a475" stroke-width="6" stroke-linecap="round"/>
+    <path d="M174 80L200 63" stroke="#d88e61" stroke-width="7" stroke-linecap="round"/>
+  </svg>
+  <svg x="664" y="0" width="320" height="180" viewBox="0 0 320 180" overflow="hidden" role="img">
+    <title>A lane rule sets the angle of the delayed title after the pass.</title>
+    <rect width="320" height="180" fill="#ae3726"/>
+    <path d="M-9 112L321 18V89L-1 178Z" fill="#c24426"/>
+    <path d="M-12 38L164 -9M-21 116L330 15M-16 183L335 85M83 183L336 116" stroke="#ffe0bd" stroke-width="2.3" fill="none"/>
+    <path d="M85 105L112 91L89 89M252 121L280 108L254 105" fill="none" stroke="#fff1b1" stroke-width="3"/>
+    <path d="M-10 48L330 -49V65L-10 161Z" fill="#27262b"/>
+    <g transform="rotate(-16 160 90)" fill="#ffefcc" font-family="Helvetica, Arial, sans-serif" font-weight="900">
+     <text class="film-name" x="35" y="52" font-size="16" letter-spacing="3.1">THE</text>
+     <text class="film-name" x="32" y="94" font-size="42" letter-spacing="-2.5">EXCHANGE</text>
+     <path d="M99 48H270" stroke="#fac747" stroke-width="6.5"/>
+    </g>
+  </svg>
+</svg>

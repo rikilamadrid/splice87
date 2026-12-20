@@ -41,6 +41,12 @@ Start with the smallest available comparison. Reuse an unchanged source package,
 | Locked comparison picture plus original stems | [Sound](music-and-sound/SKILL.md) · remove only the pulse. | Levels, true peak, source sync and a human report of the turn, any click or masked word. |
 | Same proof, independent review | [Reference study](reference-analysis/SKILL.md) · test one transferred decision. [Creative QC](creative-qc/SKILL.md) · review blind against the earlier cut. | Basis for every claim and two original departures. Separately record what the paper check missed and what must survive revision. |
 
+## Art direction at the next boundary
+
+The [six illustrated genre studies](storyboards.md#six-films-on-paper) are paper choices. They add no approved plates to the [six Motion Lab inputs](motion-lab.md#six-plates). Keep the interval comparison first. For a later composition question choose **one** scene, one variable and a clean control. Use editorial timing and editable source layers in the admitted native project. Never import a storyboard thumbnail as finished artwork.
+
+If a shot is already approved, preserve it. Check the [identity rehearsal](field-guide.md#choose-an-identity) only for an unresolved beat. Carry forward the approved strengths, exact timing, the first fully readable frame, the protected gesture, the result of removing the effect and the independent reviewer's account. If controls tie, keep the direct edit. Stop after the scheduled proof and return the resource. These notes grant no access and require no runtime upgrade.
+
 ## Evidence and integration
 
 For each lesson keep a row in the existing **private** creative review with the question, control, exact evidence, timecodes, native editability/readback, test outcome, uncertainty and founder decision. Store any generated media only at the admitted external root. Use the existing artifact approval and review checks. An imported file, clean test run, transport seal or unreviewed output cannot promote a skill.

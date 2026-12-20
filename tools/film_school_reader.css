@@ -59,7 +59,7 @@ details:target{background:var(--sage);padding:.8rem}
 @media print{body{font:10.3pt/1.4 sans-serif;background:#fff}.shell{display:block}main{padding:0}aside,article footer,article header a,#cover .links{display:none}#cover{background:transparent;color:var(--ink);padding:0}#cover .eyebrow{color:var(--accent)}article{break-before:page;margin-top:0}h1{font-size:29pt}h2{font-size:18pt}h1,h2,h3{break-after:avoid}.table{overflow:visible}table{min-width:0;font-size:8.4pt}tr{break-inside:avoid}th{color:var(--ink);border:1px solid var(--ink)}pre{color:var(--ink);border:1px solid var(--hair);break-inside:avoid}a{color:inherit}}
 .strip{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,225px),1fr));gap:1.2rem .8rem;margin:1.6rem 0 2rem}
 figure{margin:0;break-inside:avoid}
-svg{display:block;width:100%;height:auto;background:var(--sage);border:1px solid var(--hair)}
+figure>svg{display:block;width:100%;height:auto;background:var(--sage);border:1px solid var(--hair)}
 figcaption{font-size:.76rem;display:flex;justify-content:space-between;margin-top:.4em;letter-spacing:.04em}
 figcaption b{color:var(--accent);text-transform:uppercase}
 .notes{padding:1.3em 1.5em;background:var(--sage);margin:1.7rem 0;break-inside:avoid}
@@ -69,3 +69,23 @@ textarea{display:block;width:100%;font:inherit;font-weight:400;background:var(--
 :target:is(h2,h3){border-left:3px solid var(--accent);padding-left:.5em}
 .source{border-bottom:1px dotted var(--ink)}
 @media print{.strip{grid-template-columns:repeat(3,1fr)}.notes textarea{border:1px solid #777}}
+#storyboards h3{font:500 clamp(30px,3vw,49px)/1.1 var(--serif);letter-spacing:-.03em;padding-top:.7em;border-top:1px solid var(--hair);margin:1.55em 0 .25em}
+.triptych{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1.05rem;margin:1.5rem 0 1rem}
+.triptych figure>svg{aspect-ratio:16/9;overflow:hidden;border:0}
+.triptych figcaption{display:block;font:inherit;letter-spacing:normal}
+.triptych figcaption span{display:block;line-height:1.42;font-size:.93rem;margin:.5rem 0}
+.triptych figcaption span:first-child{display:flex;justify-content:space-between;font:600 .75rem/1.5 var(--mono);letter-spacing:.03em;padding-bottom:.35rem;border-bottom:1px solid var(--hair);margin:.7rem 0}
+.triptych figcaption span:last-child{font-family:var(--serif);font-size:1.03rem;font-style:italic;color:#405751}
+.study+p{padding:.8rem 1rem;background:#edece3;font-size:.93rem;max-width:none}
+@media screen and (min-width:891px) and (max-width:1070px),screen and (max-width:725px){.triptych{grid-template-columns:1fr;max-width:520px;gap:1.1rem}}
+@media print{.triptych{break-inside:avoid;gap:8pt}.triptych figcaption span,.triptych figcaption span:last-child,.study+p{font-size:9pt}#storyboards h3{break-before:page;border:0;padding:0;margin-top:0}}
+.study{margin:1rem 0 0}
+.study input{width:1rem;height:1rem;margin:0 .4rem 0 0;vertical-align:middle;accent-color:var(--ink);cursor:pointer}
+.study label{display:inline-block;font-size:.86rem;font-weight:550;margin:.35rem 1.4rem .35rem 0;cursor:pointer}
+.study .triptych{margin-top:.7rem}
+.study .question{display:none}
+@media screen{
+  .no-name:checked~.triptych .film-name,.predict:checked~.triptych figure:last-of-type{display:none}
+  .predict:checked~.triptych .question{align-self:start;display:grid;align-content:center;aspect-ratio:16/9;padding:1.2rem;border:1px dashed #829183;background:var(--sage);font:italic 1.05rem/1.48 var(--serif)}
+}
+@media print{.study input,.study label{display:none}}

@@ -17,6 +17,10 @@ Separate interpretation, shot matching and the look. A washed image might be an 
 2. In Photoshop preserve the embedded profile. Convert a proof copy when required. Assigning a profile changes interpretation. In AE record working space, bit depth, linearisation, footage profile and straight versus premultiplied alpha. Inspect the same graphic on black, mid-grey and white in Premiere.
 3. Match a common neutral on RGB Parade, protect texture on the Luma Waveform and compare accents on the Vectorscope. Trim the individual shot in Lumetri before placing a shared look. Inspect the post-output scope and reimport one proof under the agreed interpretation.
 
+## Derive a palette without repainting the evidence
+
+Read a shadow, a diffuse midtone and the object that should win attention from the same managed shot. In [Low water](../storyboards.md#low-water) limestone gives the light field, deep water suggests ink and rust earns the accent. These are functions. The sketch's screen colours do not define a grade. Check a monochrome proof and the brightest background under the name. If the hierarchy collapses, change value, weight or placement in the graphic before tinting the footage. Verify the return to clean picture on scopes.
+
 ## Reference and traps
 
 [Turquoise credit over terrain at 01:20](../casebook.md#ascent) and [the map at 00:35](../casebook.md#archive) demonstrate colour as a cue. Neither reveals a source gamut or LUT. Avoid inferring transforms from a thumbnail, double tone mapping, neutralising a purposeful tint or accepting an alpha halo as contrast treatment.

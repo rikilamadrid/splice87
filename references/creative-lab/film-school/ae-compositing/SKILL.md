@@ -24,6 +24,10 @@ var r = thisComp.layer("Title / editable").sourceRectAtTime(time, false);
 
 Keep the layer name stable. If the title is scaled or parented, measure endpoints in comp space before applying this technique. If copy changes, regenerate the mask with the new measured bounds. The rule alone is responsive. Never paste user text into an expression.
 
+## Use the material as the matte
+
+For the fictional [Carbon copy](../storyboards.md#carbon-copy) isolate the turning corner in Photoshop. Retain the uncut page and a registered reference. In After Effects make the paper edge the only reveal boundary. Give the pale duplicate a separate position control. Put the pressure slip on that layer over f040–044 and leave the main word locked. Step the overlap and final hold against the clean page. A crawling baseline or displaced folio breaks the distinction between the clerk's mark and the title.
+
 ## Reference and traps
 
 [School of Motion at 06:26](../casebook.md#spacing) and [the map window at 00:14](../casebook.md#archive). A changing boundary can carry the eye while the field holds. Avoid double-premultiplication, multiplying by scale twice, expression loops, fake cutout edges and hidden substitutions for a missing font.

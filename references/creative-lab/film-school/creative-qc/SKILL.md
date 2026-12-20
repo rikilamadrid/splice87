@@ -36,6 +36,14 @@ For each issue give a range, observed fact, inference, one change, a simpler con
 
 Log the first correct account of the change, unsupported inferences, last intelligible word and unnecessary layers removed. A shorter cut can still fail if a landing or qualifier is missing. Compare against the earlier approved strength before requesting another pass.
 
+## Run the swap and removal tests
+
+Use [the identity rehearsal](../field-guide.md#choose-an-identity) on an open question. Hide the logo. Swap the title with one from an unrelated board. If both still fit, name the subject-specific feature that is missing. On the later native proof mark where the eye goes at entry, stable hold and exit. Bypass the graphic with the same sound. A treatment that costs a glance, a qualifier, a punchline or a featured attack needs a specific compensating gain. If the simpler cut communicates the same idea, keep it. Leave approved passages intact.
+
+## Count what the audience must read
+
+On [the six boards](../storyboards.md#six-films-on-paper) count the supporting labels as well as the headline. Use `motion_lifecycle.reading_time` on the stable hold after entry and before the exit. At 24 fps a four-word field needs at least 53 frames under the existing rule. The original sleeve allowed 52 frames. The paper revision gives it 56. The duplicate form loses a redundant page count, and the locator now carries just two site numbers and a heading. When the live phrase is shorter, simplify the card before stretching performance. A sufficient budget still needs a real reader.
+
 ## Reference and traps
 
 [Every Frame a Painting at 02:56 and 03:59](../casebook.md#reaction) puts duration under pressure. A longer hold can be the fix. Avoid a points score, mandatory variety, automated listening claims and approving your own edit.
