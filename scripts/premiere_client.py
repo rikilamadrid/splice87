@@ -120,6 +120,11 @@ class ExportObservation:
             raise self.unconfirmed("Premiere panel disconnected", 5)
 
 
+def session_environment():
+    import session
+    return session.environment()
+
+
 def is_storage_sensitive(tool):
     return tool == "save_project" or tool.startswith("export_")
 
@@ -292,9 +297,6 @@ class Client:
     def request(self, method, params=None, timeout=None, label=None):
         tool = (params or {}).get("name", "") if method == "tools/call" else ""
         thread = os.environ.get("CODEX_THREAD_ID")
-        if tool and not tool.startswith(("get_", "find_", "list_")):
-            import adobe_scheduler        # last Premiere mutation: decides whether the lease is safely releasable
-            adobe_scheduler.note_activity("premiere", self.project, tool)
         if thread and tool and not tool.startswith(("get_", "find_", "list_")):
             import session
             with session.locked(session.PREMIERE_LEASE):
@@ -312,8 +314,29 @@ class Client:
                         raise ClientError("mutation needs both production leases for the same thread", 2)
                 except (OSError, ValueError) as exc:
                     raise ClientError("the production thread fence could not be verified", 2) from exc
-                return self._request(method, params, timeout, label, tool)
+                import adobe_scheduler    # the Adobe write boundary, as the fenced thread, under the lease lock
+                refusal = adobe_scheduler.write_gate(lease["holder"], tool, self.project, release=False)
+                if refusal:
+                    raise ClientError(refusal, 2)
+                return self._saved(tool, lease["holder"], self._request(method, params, timeout, label, tool))
+        if tool and not tool.startswith(("get_", "find_", "list_")):
+            import adobe_scheduler        # the Adobe write boundary: scheduler participation is not optional
+            refusal = adobe_scheduler.write_gate(session_environment(), tool, self.project)
+            if refusal:
+                raise ClientError(refusal, 2)
+            return self._saved(tool, None, self._request(method, params, timeout, label, tool))
         return self._request(method, params, timeout, label, tool)
+
+    def _saved(self, tool, holder, reply):
+        """After a successful save, a persistent checkpoint, written by the client rather than remembered by the
+        agent, so a compaction or a lost process always finds the last saved state recorded."""
+        if "save" in tool.lower() and self.project:
+            try:
+                import adobe_scheduler
+                adobe_scheduler.saved_checkpoint(self.project, holder or session_environment(), tool)
+            except Exception:
+                pass
+        return reply
 
     def _request(self, method, params, timeout, label, tool):
         self.next_id += 1

@@ -17,7 +17,12 @@ All notable changes to SPLICE87 (formerly Film Editor), by Lamadrid Labs. The fo
   last mutation, generation re-checked under the lease lock; no process signalled); `precompact` (PreCompact hook,
   `install-hook`) writes a persistent checkpoint before compaction. `session.py claim --premiere` honours grants and
   better-priority waiters; `premiere_client.py` records each mutation. `references/adobe-scheduling.md`.
-  Tests: `tests/test_adobe_scheduler.py` (19).
+  Enforced at the write boundary: `write_gate` in `premiere_client.py` and a Premiere MCP PreToolUse hook;
+  `op_gate` before every new After Effects / Photoshop operation (no starvation); a Codex thread whose last turn
+  ended over 2 h ago no longer owns its leases, though the shared app-server pid lives (`session.py`); tokens
+  measured from the Codex rollout or the Claude Code transcript, with a measured whole-hold budget; PreCompact hooks
+  for Claude Code and Codex (`install-hook [--codex]`, existing hooks kept).
+  Tests: `tests/test_adobe_scheduler.py` (37).
 
 ### Added (review gate and lesson register, from the 2026-12-20 studio retrospective)
 

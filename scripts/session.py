@@ -377,13 +377,66 @@ def project_dir(path, strict=True):
     return p
 
 
+CODEX_THREAD_GONE_S = 2 * 3600            # a Codex thread whose last turn ended this long ago no longer owns a lease
+
+
+def codex_rollout(holder):
+    """The local rollout of a Codex holder's thread, or None (not Codex, no thread, not exactly one file)."""
+    thread, cfg = (holder or {}).get("thread_id"), (holder or {}).get("config_dir")
+    if (holder or {}).get("harness") != "codex" or not thread or not cfg or not THREAD_ID.fullmatch(thread):
+        return None
+    found = list((Path(cfg).expanduser() / "sessions").glob(f"*/*/*/*-{thread}.jsonl"))
+    return found[0] if len(found) == 1 else None
+
+
+def codex_thread_state(holder, tail_bytes=262144):
+    """Session-level state of a Codex holder, which shares its app-server pid with every other thread:
+    ("active" | "idle" | "unknown", seconds since the rollout last changed). Idle means the latest turn has a
+    terminal event; a turn that started and never ended is active, however quiet."""
+    path = codex_rollout(holder)
+    if path is None:
+        return "unknown", None
+    try:
+        st = path.stat()
+        with path.open("rb") as f:
+            f.seek(max(0, st.st_size - tail_bytes))
+            lines = f.read().splitlines()
+    except OSError:
+        return "unknown", None
+    state = "unknown"
+    for raw in lines:
+        if b'"task_started"' in raw:
+            state = "active"
+        elif b'"task_complete"' in raw or b'"turn_aborted"' in raw:
+            state = "idle"
+    return state, max(0.0, time.time() - st.st_mtime)
+
+
+def codex_thread_gone(holder):
+    """A Codex thread that ended its last turn more than CODEX_THREAD_GONE_S ago no longer owns its leases, even
+    though the shared app-server pid lives on (2026-12-20: every Codex lease otherwise looks alive forever).
+    SPLICE87_CODEX_THREAD_GONE_S overrides the threshold. It returns a reason, or None."""
+    state, quiet = codex_thread_state(holder)
+    try:
+        limit = float(os.environ.get("SPLICE87_CODEX_THREAD_GONE_S", CODEX_THREAD_GONE_S))
+    except ValueError:
+        limit = CODEX_THREAD_GONE_S
+    if state == "idle" and quiet is not None and quiet >= limit:
+        return (f"Codex thread {holder.get('thread_id')} ended its last turn and has been silent {quiet / 3600:.1f} h; "
+                "the shared app-server pid is not its owner")
+    return None
+
+
 def alive(holder):
-    """True unless the holder is positively gone: absent, an exited zombie, or a pid reused by another process.
-    Anything unreadable counts as alive (fail closed)."""
+    """True unless the holder is positively gone: absent, an exited zombie, a pid reused by another process, or a
+    Codex thread that ended its last turn long ago (its app-server pid is shared). Anything unreadable counts as
+    alive (fail closed)."""
     pid = (holder or {}).get("pid")
     if not pid:
         return False
-    return proc_status(pid, holder.get("pid_started"))["state"] in ("alive", "unknown")
+    if proc_status(pid, holder.get("pid_started"))["state"] not in ("alive", "unknown"):
+        return False
+    return codex_thread_gone(holder) is None
 
 
 def gone(holder):
@@ -398,7 +451,7 @@ def gone(holder):
         return st["why"]
     if st["state"] == "reused" and started:
         return st["why"]
-    return None
+    return codex_thread_gone(holder)
 
 
 def describe(holder):
@@ -469,6 +522,8 @@ def lease_state(path, env):
     process = proc_status(holder["pid"], holder.get("pid_started"))["state"]
     if process == "unknown":
         return "held", lease
+    if process == "alive" and codex_thread_gone(holder):
+        return "stale", lease
     if process == "alive":
         same_account = (holder.get("account") or "unknown") == (env.get("account") or "unknown")
         identified = same_account and same_process(holder, env) and all(

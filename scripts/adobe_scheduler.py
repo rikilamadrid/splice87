@@ -69,6 +69,7 @@ DEFAULT_POLICY = {
         "closeout": {"minutes": 30, "tokens": 120_000},
     },
     "max_cycles": {"qc": 2, "correction": 2},
+    "lease_budget": {"minutes": 90, "tokens": 600_000},   # whole Premiere hold, measured, with or without phases
     "max_hold_while_waiting_s": 2700,    # 45 min of Premiere while another production waits
     "preempt_grace_s": 600,              # time a preempted holder has to reach a checkpoint before it is logged overdue
     "idle_release_s": 300,               # no Premiere mutation this long + saved + nothing in flight = safely releasable
@@ -199,8 +200,43 @@ def codex_tokens(holder):
     return int(total.get("input_tokens", 0)) - int(total.get("cached_input_tokens", 0)) + int(total.get("output_tokens", 0))
 
 
+def claude_tokens(transcript):
+    """New tokens of a Claude Code session (input + cache writes + output, cache reads excluded), or None."""
+    if not transcript:
+        return None
+    total, seen = 0, set()
+    try:
+        with open(os.path.expanduser(transcript), "rb") as f:
+            for raw in f:
+                if b'"usage"' not in raw:
+                    continue
+                try:
+                    msg = (json.loads(raw).get("message") or {})
+                except ValueError:
+                    continue
+                u, mid = msg.get("usage") or {}, msg.get("id")
+                if not u or (mid and mid in seen):     # one API message is logged once per content block
+                    continue
+                seen.add(mid)
+                total += int(u.get("input_tokens", 0)) + int(u.get("cache_creation_input_tokens", 0)) \
+                    + int(u.get("output_tokens", 0))
+    except OSError:
+        return None
+    return total
+
+
+def transcript_of(holder):
+    """The Claude Code transcript a PreToolUse hook recorded for this holder, if any."""
+    return (S.load(home() / "transcripts.json", {}) or {}).get(str((holder or {}).get("pid")))
+
+
 def tokens_of(holder, reported=None):
-    return reported if reported is not None else codex_tokens(holder)
+    """Measured first: the Codex rollout of the thread, else the Claude Code transcript the hook recorded. A number
+    the agent reports is used only when nothing can be measured."""
+    measured = codex_tokens(holder)
+    if measured is None:
+        measured = claude_tokens(transcript_of(holder))
+    return measured if measured is not None else reported
 
 
 def newest_prproj(project):
@@ -279,7 +315,8 @@ def occupancy(q, lease):
     if o is None:
         o = {"generation": gen, "project": lease.get("project"), "holder": lease.get("holder"),
              "since": lease.get("claimed_at") or S.now(), "priority": holder_priority(q, lease),
-             "phase": None, "cycles": {}, "preempt": None, "state": "active"}
+             "phase": None, "cycles": {}, "preempt": None, "state": "active",
+             "tokens_at_claim": tokens_of(lease.get("holder"))}
         q["occupancy"] = {k: v for k, v in q["occupancy"].items() if k == gen or v.get("project")}
         q["occupancy"][gen] = o
     return o
@@ -332,7 +369,7 @@ def notice_path(holder):
     return home() / "notices" / f"{key}.json"
 
 
-def tick(q, pol=None, now_s=None):
+def tick(q, pol=None, now_s=None, allow_release=True):
     """One scheduling pass under the queue lock: expire, mark preemptions, release safely releasable idle leases,
     grant. Returns a list of what it did."""
     pol = pol or policy()
@@ -364,6 +401,7 @@ def tick(q, pol=None, now_s=None):
             budget = pol["phase_budgets"].get(ph.get("name") or "", {})
             if ph and budget and (age_s(ph.get("started")) or 0) > budget.get("minutes", 1e9) * 60:
                 reasons.append(f"phase {ph['name']} over its {budget['minutes']} min budget")
+            reasons += lease_over_budget(o, pol, lease.get("holder"))
             if reasons and not o.get("preempt"):
                 o["preempt"] = {"at": S.now(), "reason": "; ".join(reasons), "for": top["id"]}
                 S.save(notice_path(lease.get("holder")), {"at": S.now(), "kind": "preempt", "reason": o["preempt"]["reason"],
@@ -372,7 +410,10 @@ def tick(q, pol=None, now_s=None):
                 did.append(f"preempt requested: {o['preempt']['reason']}")
             idle = idle_s() or 0
             safe, why = releasable(lease)
-            if safe and (o.get("state") in ("compacting", "offline") or idle >= pol["idle_release_s"]):
+            thread, quiet = S.codex_thread_state(lease.get("holder"))
+            if thread == "idle" and (quiet or 0) >= pol["idle_release_s"]:
+                o["state"] = "offline"          # the Codex turn ended: nobody is driving Premiere
+            if allow_release and safe and (o.get("state") in ("compacting", "offline") or idle >= pol["idle_release_s"]):
                 reason = (f"holder {o.get('state')}" if o.get("state") in ("compacting", "offline")
                           else f"no Premiere change for {idle / 60:.0f} min") + f" while {top['production']} waits"
                 if release_on_behalf(lease, reason):
@@ -400,7 +441,129 @@ def tick(q, pol=None, now_s=None):
             top["state"], top["granted_at"] = "granted", S.now()
             log({"event": "grant", "request": top["id"], "production": top["production"]})
             did.append(f"granted Premiere to {top['production']}")
+    grant_ops(q, did)
     return did
+
+
+def lease_over_budget(o, pol, holder):
+    """Measured whole-hold budget (time from the claim, tokens from the rollout or transcript): never self-reported."""
+    b, out = pol.get("lease_budget") or {}, []
+    held = (age_s(o.get("since")) or 0) / 60
+    if b.get("minutes") and held > b["minutes"]:
+        out.append(f"held {held:.0f} min, over the {b['minutes']} min hold budget")
+    now_t, start = tokens_of(holder), o.get("tokens_at_claim")
+    if b.get("tokens") and now_t is not None and start is not None and now_t - start > b["tokens"]:
+        out.append(f"{now_t - start:,} tokens since the claim, over the {b['tokens']:,} hold budget")
+    return out
+
+
+OP_APPS = ("after-effects", "photoshop")
+
+
+def op_busy(app):
+    """True while an After Effects / Photoshop operation lease exists and its holder is alive (or it is uncertain)."""
+    lease = S.load(S.application_lease_path(app), None)
+    if not lease:
+        return False
+    return lease.get("state") == "uncertain" or S.alive(lease.get("holder"))
+
+
+def grant_ops(q, did):
+    """AE and Photoshop have per-operation leases. A waiting request for one of them is granted when no operation
+    runs; from then on op_gate keeps other sessions from starting new operations until it has had its turn."""
+    for app in OP_APPS:
+        rows = waiting(q, app)
+        if not rows or any(r["state"] == "granted" for r in rows) or op_busy(app):
+            continue
+        ready = [r for r in rows if (r.get("deferred_until") or 0) <= time.time()] or rows
+        top = ready[0]
+        if "premiere" in top["apps"]:
+            continue                            # granted with Premiere, through the Premiere lease
+        top["state"], top["granted_at"] = "granted", S.now()
+        log({"event": "grant", "request": top["id"], "production": top["production"], "app": app})
+        did.append(f"granted {app} to {top['production']}")
+
+
+def op_gate(app, env, project=None):
+    """For adobe_common.application_operation: a reason to refuse starting a NEW After Effects / Photoshop
+    operation, or None. A running operation always finishes; what stops starvation is that nobody may start the
+    next one while a better-priority request waits, while a grant belongs to someone else, or once another
+    production has waited longer than max_hold_while_waiting_s. With an empty queue it is always None."""
+    try:
+        with S.locked(queue_path(), wait=5.0):
+            q = load_queue()
+            tick(q)
+            me = ident(env)
+            rows = waiting(q, app)
+            mine = next((r for r in rows if same(r["holder"], me)), None)
+            reason = None
+            for r in rows:
+                if same(r["holder"], me):
+                    continue
+                if r["state"] == "granted":
+                    reason = f"{app} is granted to {r['production']}"
+                elif mine is None and r["priority"] < q["priorities"].get(Path(project or "").name, PRIORITIES["normal"]) \
+                        or mine is not None and r["priority"] < mine["priority"]:
+                    reason = f"{r['production']} waits for {app} at a better priority"
+                elif (age_s(r["requested_at"]) or 0) > policy()["max_hold_while_waiting_s"]:
+                    reason = f"{r['production']} has waited {(age_s(r['requested_at']) or 0) / 60:.0f} min for {app}"
+                if reason:
+                    break
+            if reason is None and mine is not None:
+                mine["state"], mine["claimed_at"] = "claimed", S.now()
+            S.save(queue_path(), q)
+    except SystemExit:
+        return None
+    if reason:
+        log({"event": "op-refused", "app": app, "reason": reason})
+        return f"{reason}. Queue with `adobe_scheduler.py request --apps {app}` and `wait`; the handover is automatic."
+    return None
+
+
+SAVE_TOOLS = ("save",)
+
+
+def write_gate(env, tool, project=None, transcript=None, release=True):
+    """The Adobe write boundary (premiere_client.py and the Premiere MCP PreToolUse hook): a reason to refuse this
+    Premiere mutation, or None. It records the mutation, and the Claude Code transcript for measured budgets.
+    Refuses: a writer that does not hold an existing Premiere lease; a grant that belongs to someone else; a
+    preempted holder past its grace (only saving stays allowed, so it can reach its checkpoint). With no lease and
+    no queue it never refuses, so tools that predate the scheduler behave as before."""
+    if transcript and env.get("pid"):
+        try:
+            with S.locked(home() / "transcripts.json", wait=2.0):
+                t = S.load(home() / "transcripts.json", {}) or {}
+                t[str(env["pid"])] = transcript
+                S.save(home() / "transcripts.json", t)
+        except SystemExit:
+            pass
+    reason = None
+    try:
+        with S.locked(queue_path(), wait=5.0):
+            q = load_queue()
+            tick(q, allow_release=release)       # under the caller's Premiere lease lock: never release from here
+            lease = S.load(S.PREMIERE_LEASE, None)
+            if lease and S.alive(lease.get("holder")) and not same(lease.get("holder"), env):
+                reason = f"Premiere is held by {S.describe(lease.get('holder'))} for {Path(lease.get('project') or '').name}"
+            elif lease and same(lease.get("holder"), env):
+                o = occupancy(q, lease)
+                pre = o.get("preempt") or {}
+                saving = any(k in tool.lower() for k in SAVE_TOOLS)
+                if pre and not saving and (age_s(pre.get("at")) or 0) > policy()["preempt_grace_s"]:
+                    reason = (f"preempted {pre.get('at')} ({pre.get('reason')}) and past the grace period: save, then "
+                              "`adobe_scheduler.py checkpoint` releases Premiere")
+            elif not lease:
+                g = next((r for r in waiting(q) if r["state"] == "granted"), None)
+                if g and not same(g["holder"], env):
+                    reason = f"Premiere is granted to {g['production']}"
+            S.save(queue_path(), q)
+    except SystemExit:
+        return None
+    if reason:
+        log({"event": "write-refused", "tool": tool, "reason": reason, "by": ident(env)})
+        return "BLOCKED by the Adobe scheduler: " + reason
+    note_activity("premiere", project or (S.load(S.PREMIERE_LEASE, {}) or {}).get("project"), tool, env)
+    return None
 
 
 def run_tick():
@@ -454,7 +617,7 @@ def claimed(env, project, generation):
                     r["state"], r["claimed_at"], prio = "claimed", S.now(), r["priority"]
             o = q["occupancy"].setdefault(str(generation), {
                 "generation": str(generation), "project": str(project), "holder": me, "since": S.now(),
-                "phase": None, "cycles": {}, "preempt": None, "state": "active"})
+                "phase": None, "cycles": {}, "preempt": None, "state": "active", "tokens_at_claim": tokens_of(me)})
             o["priority"] = prio if prio is not None else q["priorities"].get(Path(project).name, PRIORITIES["normal"])
             S.save(queue_path(), q)
     except SystemExit:
@@ -490,6 +653,13 @@ def persistent_checkpoint(project, env, note, kind, tokens=None, extra=None):
     with (path.parent / "checkpoints.jsonl").open("a") as f:
         f.write(json.dumps(doc) + "\n")
     return path
+
+
+def saved_checkpoint(project, env, tool):
+    """Called by premiere_client.py after every successful Premiere save: needs no agent and no hook."""
+    lease = S.load(S.PREMIERE_LEASE, {}) or {}
+    safe, why = releasable(lease) if lease.get("project") else (True, "no Premiere lease")
+    return persistent_checkpoint(project, env, f"after {tool}", "save", tokens_of(env), {"safe": safe, "safe_why": why})
 
 
 def yield_lease(q, env, lease, reason):
@@ -723,6 +893,8 @@ def cmd_precompact(a):
             hook = {}
     try:
         env = S.environment(a.harness)
+        if env.get("harness") == "codex" and not env.get("thread_id") and hook.get("session_id"):
+            env = dict(env, thread_id=str(hook["session_id"]))     # the hook names the thread being compacted
         note = a.note or f"before context compaction ({hook.get('trigger', 'auto')})"
         ok, why = release_if_safe(env, "compacting", note, a.project)
         if ok is None:
@@ -825,20 +997,65 @@ def cmd_tick(a):
     return 0
 
 
+PREMIERE_MCP = "mcp__premiere-connector__"
+
+
+def cmd_pretool(a):
+    """PreToolUse hook for the Premiere connector's MCP tools. Fail-open on any error; denies only on a decision."""
+    try:
+        hook = json.loads(sys.stdin.read() or "{}")
+        tool = str(hook.get("tool_name") or "")
+        if not tool.startswith(PREMIERE_MCP):
+            return 0
+        name = tool[len(PREMIERE_MCP):]
+        if name.startswith(("get_", "find_", "list_")):
+            return 0
+        env = S.environment(a.harness)
+        reason = write_gate(env, name, None, hook.get("transcript_path"))
+        if reason:
+            print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                                     "permissionDecisionReason": reason}}))
+    except Exception:
+        pass
+    return 0
+
+
+HOOK_SCRIPT = "~/.agents/skills/splice87/scripts/adobe_scheduler.py"
+
+
+def hook_command(verb):
+    """Through the stable skill link, so a runtime switch never breaks the hook; silent when the link is absent."""
+    return (f'f={HOOK_SCRIPT}; p=$(command -v /opt/homebrew/bin/python3 || command -v python3); '
+            f'[ -f "$f" ] && [ -n "$p" ] && "$p" "$f" {verb} || true')
+
+
 def cmd_install_hook(a):
     """Add the PreCompact hook to a Claude Code settings file (idempotent)."""
     path = Path(a.settings).expanduser()
     doc = S.load(path, {}) or {}
-    command = f"python3 {Path(__file__).resolve()} precompact"
-    hooks = doc.setdefault("hooks", {}).setdefault("PreCompact", [])
-    if any(command in json.dumps(h) for h in hooks):
-        print(f"already installed in {path}")
-        return 0
-    hooks.append({"matcher": "", "hooks": [{"type": "command", "command": command, "timeout": 60}]})
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(doc, indent=2) + "\n")
-    os.replace(tmp, path)
-    print(f"PreCompact hook installed in {path}")
+    if path.exists():
+        backup = path.with_name(path.name + ".bak-adobe-scheduler")
+        if not backup.exists():
+            backup.write_bytes(path.read_bytes())
+    wanted = [("PreCompact", "", "precompact", 60)]
+    if not a.codex:
+        wanted.append(("PreToolUse", PREMIERE_MCP + ".*", "pretool", 15))
+    added = []
+    for event, matcher, verb, timeout in wanted:
+        hooks = doc.setdefault("hooks", {}).setdefault(event, [])
+        if any("adobe_scheduler.py" in str(c.get("command")) and f'" {verb}' in str(c.get("command"))
+               for h in hooks for c in (h.get("hooks") or [])):
+            continue
+        entry = {"hooks": [{"type": "command", "command": hook_command(verb), "timeout": timeout}]}
+        if matcher or not a.codex:
+            entry = {"matcher": matcher, **entry}
+        hooks.append(entry)
+        added.append(event)
+    if added:
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        tmp.write_text(json.dumps(doc, indent=2) + "\n")
+        os.replace(tmp, path)
+    print(f"{path}: " + (f"installed {', '.join(added)}" if added else "already installed"))
     return 0
 
 
@@ -869,10 +1086,13 @@ def main(argv=None):
     st = sub.add_parser("status"); st.add_argument("--json", action="store_true")
     sub.add_parser("tick")
     ih = sub.add_parser("install-hook"); ih.add_argument("--settings", required=True)
+    ih.add_argument("--codex", action="store_true", help="a Codex hooks.json: PreCompact only")
+    sub.add_parser("pretool")
     a = p.parse_args(argv)
     return {"request": cmd_request, "wait": cmd_wait, "cancel": cmd_cancel, "phase": cmd_phase, "cycles": cmd_cycles,
             "budget": cmd_budget, "checkpoint": cmd_checkpoint, "precompact": cmd_precompact, "offline": cmd_offline,
-            "priority": cmd_priority, "status": cmd_status, "tick": cmd_tick, "install-hook": cmd_install_hook}[a.cmd](a)
+            "priority": cmd_priority, "status": cmd_status, "tick": cmd_tick, "install-hook": cmd_install_hook,
+            "pretool": cmd_pretool}[a.cmd](a)
 
 
 if __name__ == "__main__":
