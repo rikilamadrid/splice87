@@ -79,6 +79,47 @@ class Policy(unittest.TestCase):
         with self.assertRaises(SystemExit):
             S.load_policy()
 
+    def test_host_policy_is_the_single_source_of_the_floor(self):
+        """The live SPLICE87 policy once refused only below 8 GB while the workstation minimum was 100 GiB: a
+        policy that names the host policy takes the floor from it, raising (never lowering) the refusing tier."""
+        host = HOME / "host-policy.json"
+        host.write_text(json.dumps({"permanent_minimum_free_gib": 100,
+                                    "thresholds_gib": {"maintenance": 120, "warning": 110, "critical": 100}}))
+        try:
+            (HOME / "storage-policy.json").write_text(json.dumps({
+                "tiers_gb": {"healthy": 120, "warning": 20, "restricted": 8, "critical": 8},
+                "host_policy": str(host)}))
+            pol = S.load_policy()
+            t = pol["tiers_gb"]
+            self.assertEqual(t, {"healthy": 120, "warning": 110, "restricted": 100, "critical": 8})
+            self.assertEqual(pol["host_floor"], {"gib": 100, "source": str(host), "refusing_tier": "restricted"})
+            self.assertEqual(S.tier_of(99.9, t), "restricted")              # refused below the host minimum
+            self.assertEqual(S.tier_of(100, t), "warning")
+            # a stricter local tier is kept: the host floor never lowers anything
+            (HOME / "storage-policy.json").write_text(json.dumps({
+                "tiers_gb": {"healthy": 300, "warning": 250, "restricted": 200, "critical": 25},
+                "host_policy": str(host)}))
+            self.assertEqual(S.load_policy()["tiers_gb"]["restricted"], 200)
+            # a named host policy that cannot be read fails closed instead of falling back to local numbers
+            host.unlink()
+            with self.assertRaises(SystemExit):
+                S.load_policy()
+        finally:
+            host.unlink(missing_ok=True)
+
+    def test_host_policy_floor_refuses_through_the_gate(self):
+        host = HOME / "host-policy.json"
+        host.write_text(json.dumps({"permanent_minimum_free_gib": 100}))
+        try:
+            (HOME / "storage-policy.json").write_text(json.dumps({"host_policy": str(host)}))
+            with mock.patch.object(S, "disk", fake_disk(99)):
+                with self.assertRaises(S.StorageRefused):
+                    S.gate(HOME, "render", internal=HOME)
+            with mock.patch.object(S, "disk", fake_disk(150)):
+                S.gate(HOME, "render", internal=HOME)
+        finally:
+            host.unlink(missing_ok=True)
+
     def test_free_space_comes_from_statvfs(self):
         st = os.statvfs(HOME)
         self.assertAlmostEqual(S.disk(HOME)["free_gb"], st.f_bavail * st.f_frsize / GB, delta=0.5)
