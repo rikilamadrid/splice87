@@ -4,6 +4,8 @@ Status: experimental generated recipes. Offline tests verify validation, source 
 package integrity and refusal behavior; they do not prove an After Effects render. Only the
 root operator may run Adobe, through the guarded transport. Never give a specialist agent app access.
 
+The [Motion Lab exercises](creative-lab/film-school/motion-lab.md) are branch-only studies. Read the [Phase 2 handoff](creative-lab/film-school/handoff.md) before considering native work.
+
 ## Build and run
 
 ```sh

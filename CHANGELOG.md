@@ -6,6 +6,14 @@ All notable changes to SPLICE87 (formerly Film Editor), by Lamadrid Labs. The fo
 - **MINOR**: new backward-compatible capabilities and integrations.
 - **MAJOR**: breaking changes, with migration instructions.
 
+## Unreleased
+
+### Added (Film School and Motion Lab, experimental)
+
+- [Thirteen opt-in lessons](references/creative-lab/film-school/field-guide.md), timecoded studies, narrative briefs and paper-edit review alongside the existing Creative Lab.
+- Six [native exercise specifications](references/creative-lab/film-school/motion-lab.md) including new editable After Effects diagram, locator and title generators. Native proof and founder review remain pending.
+- Two [paper storyboards](references/creative-lab/film-school/storyboards.md), narration and listening exercises, optional checks on the order of evidence and locally readable HTML from the same sources.
+
 ## 1.36.1 — 2026-12-20
 
 Release notes: [docs/releases/1.36.1.md](docs/releases/1.36.1.md).

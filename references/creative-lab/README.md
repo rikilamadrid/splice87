@@ -4,6 +4,9 @@ The Creative Lab gives SPLICE87 creative judgement that runs by default: how gra
 serves a cut, which sounds are earned and exactly where they sit, and which technique fits a moment. Read this page
 when choosing techniques for a film; do not load the recipe index whole.
 
+**Offline studies** · [Film School and Motion Lab](film-school/field-guide.md) is an opt-in experimental curriculum.
+Use the [Phase 2 handoff](film-school/handoff.md) for admission and native proof. All thirteen lessons await validation.
+
 ## Use in a production (stage 1-6, without being asked)
 
 1. **Tone once per film.** Put `"tone"` (calm, nostalgic, neutral, energetic, comedic, tense) in

@@ -12,6 +12,10 @@ Standard library only (ffmpeg only for `extracts` and `qa --export`). Two halves
       fail with its numbers; a title behind a subject is held to its orientation's readable share (vertical is
       stricter). Exit 0 clean, 2 findings with severity `fail`. Warnings never fail.
 
+  story_review.py qa PLAN --school-notes NOTES.json [--json]
+      Experimental Film School questions bound to the exact plan. Advisory only. Additional --pkg files receive
+      the usual technical QA and are outside the observation sheet.
+
   story_review.py review-init  --export FILE --reviewer R --author A [--plan PLAN] [--project ROOT] [--out FILE]
   story_review.py review-check REVIEW --export FILE [--plan PLAN]
   story_review.py review-carry OLD NEW --plan PLAN
@@ -110,6 +114,13 @@ def detail_in_sequence(item, rect):
     return [box[0] + (rect[0] - x0) * sx, box[1] + (rect[1] - y0) * sy, rect[2] * sx, rect[3] * sy]
 
 
+def plan_items(plan):
+    items = plan.get("video", [])
+    graphics = [i for i in items if i.get("kind") == "mov" or i.get("role") in GRAPHIC_ROLES]
+    pictures = [i for i in items if i.get("kind") != "mov" and i.get("role") not in GRAPHIC_ROLES]
+    return pictures, graphics
+
+
 def load(plan_path, pkgs=()):
     plan = json.loads(Path(plan_path).read_text())
     layers = []
@@ -120,10 +131,8 @@ def load(plan_path, pkgs=()):
             if t0 is None or t1 is None:
                 raise ValueError(f"graphics layer {g.get('id') or g.get('file')!r} has no seq_in/seq_out")
             layers.append(dict(g, kind="mov", t0=t0, t1=t1))
-    items = plan.get("video", [])
-    graphics = [i for i in items if i.get("kind") == "mov" or i.get("role") in GRAPHIC_ROLES] + layers
-    pictures = [i for i in items if i not in graphics and i.get("kind") != "mov"]
-    return plan, pictures, graphics
+    pictures, graphics = plan_items(plan)
+    return plan, pictures, graphics + layers
 
 
 PANEL_ROLES = {"tile", "grid", "panel", "split", "left", "right"}
@@ -613,6 +622,7 @@ def main(argv=None):
                    help="override: words per second over the whole time on screen (default: motion_lifecycle reading time)")
     q.add_argument("--export", help="also measure every placed title's readable hold on this decoded export")
     q.add_argument("--json", action="store_true")
+    q.add_argument("--school-notes", help="experimental Film School observations bound to this plan (advisory)")
     i = sub.add_parser("review-init")
     i.add_argument("--export", required=True)
     i.add_argument("--reviewer", required=True)
@@ -659,6 +669,11 @@ def main(argv=None):
         if a.cmd == "qa":
             plan, pictures, graphics = load(a.plan, a.pkg)
             found = qa(plan, pictures, graphics, a.min_dwell_wps)
+            if a.school_notes:
+                import film_school
+                notes = json.loads(Path(a.school_notes).read_text(encoding="utf-8"))
+                # External --pkg layers aren't covered by the plan digest. Standard QA still inspects them.
+                found += film_school.review(*plan_items(plan), notes, sha256_file(a.plan), finding, PANEL_ROLES)
             held = None
             if a.export:
                 if not Path(a.export).is_file():
@@ -668,8 +683,11 @@ def main(argv=None):
             fails = [f for f in found if f["severity"] == "fail"]
             if a.json:
                 print(json.dumps(dict(findings=found, failures=len(fails),
+                                      **({"school": "advisory only, creative review pending"} if a.school_notes else {}),
                                       **({} if held is None else {"title_hold": held})), indent=1))
             else:
+                if a.school_notes:
+                    print("Film School findings are advisory. Creative review remains pending.")
                 for r in held or []:
                     print("TITLE " + title_hold.line(r))
                 for f in found:

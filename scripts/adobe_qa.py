@@ -161,6 +161,53 @@ def coverage(frame, w, h, paper=None, threshold=128, tol=24):
     return hit / (w * h)
 
 
+def lab_plate(movie, config):
+    """Check separately visible changes in decoded alpha. Never infer typography quality."""
+    design = adobe_ae.craft.layout(config)
+    cue = design['frame']
+    idx = [0, cue[3] + 1, cue[6], cue[7] - 1, cue[8] + 1]
+    w, h, samples = frames(movie, config, idx)
+    first, held, last = (samples[i] for i in idx[1:4])
+    coverage_at = [round(coverage(samples[i], w, h), 5) for i in idx]
+    checks = {'clear_ends': coverage_at[0] == coverage_at[-1] == 0,
+              'first_read': coverage_at[1] > .001, 'second_read': coverage_at[2] > coverage_at[1],
+              'rest': changed(held, last) < .001}
+
+    def pixels(frame, x0, x1, y0, y1):
+        return sum(frame[(y * w + x) * 4 + 3] > 128
+                   for y in range(round(h*y0), round(h*y1)) for x in range(round(w*x0), round(w*x1)))
+
+    extra = {}
+    if config['recipe'] == 'interval_diagram':
+        # Isolate each bar from the shared baseline and from all four labels.
+        lengths = [pixels(held, .27, .81, y-.01, y+.01) /
+                   (round(h*(y+.01)) - round(h*(y-.01))) for y in (.45, .68)]
+        extra['bar_width_px'] = lengths
+        checks['scale'] = all(abs(px - wanted * w / config['width']) <= 2
+                              for px, wanted in zip(lengths, design['widths']))
+        checks['ordered'] = pixels(first, .27, .81, .44, .46) > 0 and not pixels(first, .27, .81, .67, .69)
+    elif config['recipe'] == 'island_locator':
+        def marked(frame, dot):
+            x, y = dot[0] / config['width'], dot[1] / config['height']
+            return pixels(frame, x-.01, x+.01, y-.018, y+.018) >= 4
+        a, b = design['dots']
+        checks['registered'] = marked(first, a) and not marked(first, b) and marked(held, a) and marked(held, b)
+        checks['coasts'] = coverage(first, w, h, threshold=32) - coverage_at[1] > .01
+        checks['labels'] = (pixels(first, .06, .385, .365, .50) > 0
+                            and not pixels(first, .06, .385, .575, .72)
+                            and pixels(held, .06, .385, .575, .72) > 0)
+    else:
+        ext = alpha_extent(held, w, h, round(h*.60), round(h*.63), threshold=70)
+        title = alpha_extent(held, w, h, round(h*.35), round(h*.58))
+        checks['measure'] = bool(ext and title and abs((title[1]-title[0]) - (ext[1]-ext[0])) <= 4)
+        checks['outcome'] = not pixels(first, .06, .94, .66, .88) and pixels(held, .06, .94, .66, .88) > 0
+    return {'check': 'ordered reveals, stable hold and clear handles', 'frames': idx,
+            'coverage': coverage_at, 'checks': checks, 'passed': all(checks.values()), **extra}
+
+
+CHECKS.update(dict.fromkeys(adobe_ae.craft.lab.COUNTS, lab_plate))
+
+
 def changed(a, b, tol=24):
     """Fraction of pixels whose colour or alpha changed between two frames."""
     n = len(a) // 4

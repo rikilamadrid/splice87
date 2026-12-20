@@ -1,0 +1,30 @@
+{
+  "plan_sha256": "1fba12007a6e5c2551535d681203d7206b06926eca9233b14664ec81a05b1902",
+  "items": {
+    "gate": {
+      "origin": "camera",
+      "audio_edge": "continuous"
+    },
+    "stamp": {
+      "origin": "archive",
+      "source_id": "coupon-01",
+      "audio_edge": "continuous",
+      "reveal": "Read the printed departure before the punch.",
+      "turn_end": 4.75
+    },
+    "clock": {
+      "origin": "camera",
+      "transition": "match-graphic",
+      "reason": "The hole becomes the clock. The lost crossing becomes a wait.",
+      "audio_edge": "intentional",
+      "sound_reason": "Let the tick precede the dial by six frames."
+    },
+    "title": {
+      "origin": "design",
+      "detail": "The measure follows the ticket stub.",
+      "type_role": "Name the crossing after the loss.",
+      "type_cue": "The minute hand clears the left field.",
+      "curve": "decelerate"
+    }
+  }
+}
