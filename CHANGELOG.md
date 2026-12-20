@@ -6,6 +6,18 @@ All notable changes to SPLICE87 (formerly Film Editor), by Lamadrid Labs. The fo
 - **MINOR**: new backward-compatible capabilities and integrations.
 - **MAJOR**: breaking changes, with migration instructions.
 
+## 1.36.1 — 2026-12-20
+
+Release notes: [docs/releases/1.36.1.md](docs/releases/1.36.1.md).
+
+### Changed (CI and release, from the 2026-12-20 retrospective, incident A2)
+
+- `validate` runs once per change: pull requests through their `pull_request` run, `main` through its push run
+  (pushes to PR branches no longer start a second full run), and each unittest module runs once, in the whole-suite
+  step. The six test files with their own runners keep their steps. Coverage is unchanged.
+- `release` workflow: when `validate` passes on a push to `main`, it publishes the version SKILL.md names, if it
+  is not tagged yet, through `tools/release.py publish` and all of its gates. No agent watches CI.
+
 ## 1.36.0 — 2026-12-20
 
 Release notes: [docs/releases/1.36.0.md](docs/releases/1.36.0.md).

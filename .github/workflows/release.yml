@@ -1,0 +1,60 @@
+name: release
+
+# Routine publication, driven by events instead of an agent watching CI: when `validate` passes on a push to main,
+# publish the version SKILL.md names, if it is not tagged yet, through tools/release.py and every one of its gates
+# (merged PR on main, green validate run on that commit, identities since the last tag, SKILL.md / CHANGELOG / notes,
+# no existing tag or release). A refused gate fails this run visibly; nothing is retried.
+on:
+  workflow_run:
+    workflows: [validate]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: write       # push the tag, create the GitHub release
+  pull-requests: read
+  actions: read         # release.py reads the validate run
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SHA: ${{ github.event.workflow_run.head_sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Version this commit names, and whether it is already published
+        id: version
+        run: |
+          v=$(sed -n 's/^  version: "\([0-9][0-9.]*\)"$/\1/p' SKILL.md | head -1)
+          echo "tag=v$v" >> "$GITHUB_OUTPUT"
+          git fetch --quiet --tags origin
+          if git rev-parse -q --verify "refs/tags/v$v" >/dev/null || ! grep -q "^## $v" CHANGELOG.md; then
+            echo "publish=no" >> "$GITHUB_OUTPUT"; echo "v$v is tagged already or has no CHANGELOG section: nothing to publish"
+          else
+            echo "publish=yes" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Merged PR of this commit
+        if: steps.version.outputs.publish == 'yes'
+        id: pr
+        run: |
+          pr=$(gh api "repos/${{ github.repository }}/commits/$SHA/pulls" -q '[.[]|select(.state=="closed" and .merged_at!=null and .base.ref=="main")][0].number')
+          test -n "$pr" || { echo "no merged PR names $SHA: refusing"; exit 1; }
+          echo "number=$pr" >> "$GITHUB_OUTPUT"
+      - name: Publish through the release gates
+        if: steps.version.outputs.publish == 'yes'
+        run: |
+          git config user.name "Ricardo Lamadrid"
+          git config user.email "6415272+rikilamadrid@users.noreply.github.com"   # the only tagger release.py accepts
+          python3 tools/release.py publish "${{ steps.version.outputs.tag }}" --pr "${{ steps.pr.outputs.number }}"
