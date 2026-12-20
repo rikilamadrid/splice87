@@ -13,6 +13,32 @@ All notable changes to SPLICE87 (formerly Film Editor), by Lamadrid Labs. The fo
 - Save and yield Premiere after a settled memory pause in a marked disposable native build with save authorization. The handoff backs up the fixture, verifies the saved project and closes only its own Premiere document before releasing the exact lease generation.
 - **Native build: two different files with the same name no longer become one Premiere item.** Premiere names an imported item after its file name, and the builder keyed imports by that name. So a plan placing several After Effects packages (each renders `composition.mov`) silently used the first package's movie for all of them. `validate_plan` now refuses, for every plan and before Premiere is touched, two files whose names match (case and Unicode form ignored). Reusing an existing project item from a different file of the same size now also requires identical content (SHA-256), so a later version's graphic can no longer silently reuse an earlier one. Found in production; covered by `tests/test_native_build.py` `PremiereNameCollision`.
 
+### Added (Adobe scheduling, from the 2026-12-20 Annecy incident)
+
+- `scripts/adobe_scheduler.py`: priority queue and automatic handover for Premiere between sessions; per-phase time
+  and token budgets (Codex tokens read from the thread rollout); QC and correction cycles bounded per deliverable and
+  director round; cooperative preemption at saved checkpoints (`checkpoint` yields with exit 10); safe automatic
+  release of an idle, compacting or offline holder when someone waits (nothing in flight, project saved after the
+  last mutation, generation re-checked under the lease lock; no process signalled); `precompact` (PreCompact hook,
+  `install-hook`) writes a persistent checkpoint before compaction. `session.py claim --premiere` honours grants and
+  better-priority waiters; `premiere_client.py` records each mutation. `references/adobe-scheduling.md`.
+  Tests: `tests/test_adobe_scheduler.py` (19).
+
+### Added (review gate and lesson register, from the 2026-12-20 studio retrospective)
+
+- `scripts/review_gate.py`: one gate between an export and the director. It runs `verify_export.py` and `audio_qa.py`,
+  refuses a cut or final until an approved short proof covers hook, music and identity with the scope frozen (a
+  waiver still names a proof), requires a timestamped listening note for every high audio flag and every hard lesson
+  (bound to the export's SHA-256), and keeps a machine-readable lesson register whose recurrences and gate catches
+  `lessons stats` reports. A production's taste stays scoped to it until a second film earns it a studio place.
+  Seed: `assets/templates/lessons.example.json`. Tests: `tests/test_review_gate.py`.
+
+### Changed (storage)
+
+- `storage.py`: a policy that names `"host_policy"` (the workstation's storage-policy.json) takes its free-space floor
+  from there, raising the refusing tier and never lowering it; an unreadable named host policy fails closed. The live
+  policy refused disk-intensive jobs only below 8 GB while the workstation minimum was 100 GiB.
+
 ### Added (Voice Lab)
 
 - Voice Lab performance scripts and prosody measurement: a JSON paragraph can be written sentence by sentence
