@@ -88,6 +88,7 @@ def main():
     if not media:
         ap.error('no media given')
     os.makedirs(a.out, exist_ok=True)
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # run with -I: siblings are not on the path
     import resource_broker   # fewer workers when the host is busy (same frames, slower); never silent
     workers = resource_broker.allowed_workers(per_worker_mem_gb=0.4, per_worker_cores=1, max_workers=max(1, a.workers))
     with ThreadPoolExecutor(workers) as ex:
