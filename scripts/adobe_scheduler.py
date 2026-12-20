@@ -422,6 +422,8 @@ def claim_refusal(env, project, app="premiere"):
     except SystemExit:
         return None
     me = ident(env)
+    if my_lease(env):
+        return None               # a holder renewing its own lease is preempted at its next checkpoint, not mid-work
     rows = waiting(q, app)
     mine = next((r for r in rows if same(r["holder"], me)), None)
     for r in rows:

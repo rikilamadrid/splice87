@@ -17,7 +17,7 @@ All notable changes to SPLICE87 (formerly Film Editor), by Lamadrid Labs. The fo
   last mutation, generation re-checked under the lease lock; no process signalled); `precompact` (PreCompact hook,
   `install-hook`) writes a persistent checkpoint before compaction. `session.py claim --premiere` honours grants and
   better-priority waiters; `premiere_client.py` records each mutation. `references/adobe-scheduling.md`.
-  Tests: `tests/test_adobe_scheduler.py` (18).
+  Tests: `tests/test_adobe_scheduler.py` (19).
 
 ### Added (review gate and lesson register, from the 2026-12-20 studio retrospective)
 

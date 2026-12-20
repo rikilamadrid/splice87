@@ -141,6 +141,14 @@ class PriorityAndPreemption(Base):
         self.A.claimed(b, self.ns, 9)                       # b claims; c still waits behind nobody better
         self.assertIsNone(self.A.claim_refusal(c, self.annecy))
 
+    def test_holder_renewal_is_not_refused_mid_work(self):
+        annecy, ns = self.holder(thread="a"), self.holder(thread="b")
+        self.hold_premiere(annecy, self.annecy)
+        self.mutate(annecy, self.annecy, ago_s=5)
+        self.request(ns, self.ns, "urgent")
+        self.assertIsNone(self.A.claim_refusal(annecy, self.annecy))
+        self.assertIsNotNone(self.queue()["occupancy"]["7"]["preempt"])
+
     def test_unclaimed_grant_passes_on(self):
         a, b = self.holder(thread="a"), self.holder(thread="b")
         r1 = self.request(a, self.annecy, "urgent")
