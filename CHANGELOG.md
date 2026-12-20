@@ -8,6 +8,10 @@ All notable changes to SPLICE87 (formerly Film Editor), by Lamadrid Labs. The fo
 
 ## Unreleased
 
+### Fixed
+
+- **Native build: two different files with the same name no longer become one Premiere item.** Premiere names an imported item after its file name, and the builder keyed imports by that name. So a plan placing several After Effects packages (each renders `composition.mov`) silently used the first package's movie for all of them. `validate_plan` now refuses, for every plan and before Premiere is touched, two files whose names match (case and Unicode form ignored). Reusing an existing project item from a different file of the same size now also requires identical content (SHA-256), so a later version's graphic can no longer silently reuse an earlier one. Found in production; covered by `tests/test_native_build.py` `PremiereNameCollision`.
+
 ### Added (Voice Lab)
 
 - Voice Lab performance scripts and prosody measurement: a JSON paragraph can be written sentence by sentence

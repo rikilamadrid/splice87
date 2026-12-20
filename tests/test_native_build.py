@@ -312,6 +312,64 @@ def builder(client, **args):
     return nb.Builder(client, {"size": [1920, 1080]}, FPS, [], [], a)
 
 
+class PremiereNameCollision(unittest.TestCase):
+    """Premiere names an imported item after its file. Two different files with one name (After Effects packages
+    all render composition.mov) must never collapse onto one project item, in a plan or across builds."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="fe-nb-name-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.files = {}
+        for name, byte in (("shed", b"S"), ("mirror", b"M")):
+            (self.tmp / name).mkdir()
+            f = self.tmp / name / "composition.mov"
+            f.write_bytes(byte * 4096)                         # same size, different content
+            self.files[name] = f
+
+    def item(self, name, t0, src=None, **kw):
+        return it(t0, t0 + 1, kind="clip", src=src or "composition.mov", path=str(self.files[name]), **kw)
+
+    def test_plan_refuses_two_files_that_share_a_premiere_name(self):
+        vids = [self.item("shed", 0), self.item("mirror", 1)]
+        with self.assertRaisesRegex(nb.BuildError, "same Premiere name"):
+            nb.validate_plan(vids, [], {"size": [1080, 1920], "fps": 30})
+
+    def test_the_name_comparison_ignores_case_and_unicode_form(self):
+        vids = [self.item("shed", 0), self.item("mirror", 1, src="Composition.MOV")]
+        with self.assertRaisesRegex(nb.BuildError, "same Premiere name"):
+            nb.validate_plan(vids, [], {"size": [1080, 1920], "fps": 30})
+
+    def test_one_file_used_twice_is_still_one_item(self):
+        vids = [self.item("shed", 0), self.item("shed", 2)]
+        nb.validate_plan(vids, [], {"size": [1080, 1920], "fps": 30})
+
+    def lookup_against(self, existing):
+        class Client(MockClient):
+            def call_json(inner, tool, **kw):
+                inner.calls.append((tool, kw))
+                if tool == "find_project_items":
+                    return [{"name": "composition.mov", "nodeId": "n-old", "type": "clip", "mediaPath": str(existing)}]
+                return {}
+        return builder(Client()).lookup("composition.mov", str(self.files["mirror"]))
+
+    def test_an_existing_item_from_a_same_size_different_file_is_not_reused(self):
+        self.assertEqual(self.files["shed"].stat().st_size, self.files["mirror"].stat().st_size)
+        with self.assertRaisesRegex(nb.BuildError, "already holds .*different content"):
+            self.lookup_against(self.files["shed"])
+
+    def test_an_existing_item_from_a_different_size_file_is_not_reused(self):
+        other = self.tmp / "longer" / "composition.mov"
+        other.parent.mkdir()
+        other.write_bytes(b"L" * 8192)
+        with self.assertRaisesRegex(nb.BuildError, "already holds .*8192 bytes, not 4096"):
+            self.lookup_against(other)
+
+    def test_an_existing_item_from_an_identical_copy_is_reused(self):
+        copy = self.tmp / "copy.mov"
+        shutil.copy(self.files["mirror"], copy)
+        self.assertEqual([h["nodeId"] for h in self.lookup_against(copy)], ["n-old"])
+
+
 class Build(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="fe-nb-"))

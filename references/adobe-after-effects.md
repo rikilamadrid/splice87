@@ -30,6 +30,10 @@ records `native-verification.json` binding the generated project SHA-256 to the 
 The renderer must reject a project changed since this verification; an edited render queue
 could otherwise write outside the expected package.
 It queues `composition.mov` using the exact installed `Lossless with Alpha` template.
+Every package renders a file with that same name, and Premiere names an imported item after its file: before
+placing two or more packages in one production, copy each movie to a name unique to its package (for example
+`shed_v01.mov`) and point the plan at the copy. `native_build.py` refuses a plan where two different files share a
+name, and never reuses a project item from a different file unless its content is identical.
 A missing/localized template is an explicit failure: inspect AE's output-module templates
 and pass the exact installed alpha template in content (`alpha_template`). No codec or alpha
 claim is justified by its template name: verify the rendered file with ffprobe and alpha/frame QA.
