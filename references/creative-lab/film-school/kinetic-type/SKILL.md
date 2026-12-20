@@ -29,6 +29,10 @@ Name the person or material that could have made the title. Give the supporting 
 
 [Opening titles, 01:20 and 01:36](../casebook.md#ascent). A credit can enter once the audience has learned where to look. A title need not land on the first frame. Avoid generic centred all-caps without a hierarchy, character-by-character captions competing with speech and decorative tracking that breaks a name.
 
+## Vector study
+
+Typeset the most difficult accented phrase first. Use [the live type method](../motion-lab.md#draw-for-the-next-department) and keep the original frame. Recheck one long translation, counters and the baseline in the actual crop after reopening. An outlined duplicate can measure the ink, but it cannot approve a substituted font.
+
 ## Exercise and acceptance
 
 Compare [the kinetic and static readings](../motion-lab.md#six-plates) of “WE MISSED IT BY SIX” with the minutes context. At 24 fps inspect frames 14, 34, 39 and 82. Measure readable hold after the last word settles with `motion_lifecycle.reading_time` and confirm with `title_hold.py` on the exact proof. Confirm full text, first-read word, units, contrast on the brightest background, no collisions and a clean exit on a phone. A viewer must say “six minutes”, never “six boats”.

@@ -4,6 +4,10 @@
 
 **Start on paper.** [Six visual studies](storyboards.md#six-films-on-paper) · [Identity rehearsal](#choose-an-identity) · [Listening worksheet](storyboards.md#listening-worksheet) · [Six lessons from finished films](casebook.md#decisions-from-completed-films) · [Supervision check](#supervise-an-argument) · [Native handoff](handoff.md)
 
+## Reusable vector artwork
+
+[Illustrator plates](motion-lab.md#illustrator-plates) cover a single revisable drawing. When the evidence includes a cleared master and two reusable parts, add `vector-master,components=2` to the existing `has` list. A suitable comparison may include `vector_study`. This field is optional teaching advice. The approved rig, direct cut and live footage remain the controls. Keep the account, private references and any native files local.
+
 ## One decision before one effect
 
 An editor writes two sentences about the **viewer**. “The ticket still looks usable. Now the viewer realises the whole crossing has been missed.” Name the evidence, the least elaborate cut that can make the point and the discovery that would justify doing more. Pick one row. Read its short lesson. Use [the casebook](casebook.md) only for the relevant example.

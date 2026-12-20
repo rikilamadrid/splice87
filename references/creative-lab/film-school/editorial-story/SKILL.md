@@ -37,6 +37,10 @@ At the top of the paper edit write the expectation a stranger should form, the t
 
 [Every Frame a Painting, 02:16–02:56 and 03:59](../casebook.md#reaction). The same face accrues a different reading when more time survives. Counting words, cutting at every line end and treating a four-second difference as a prescription all miss the decision.
 
+## Vector study
+
+Before drawing, write what the audience can infer from the live shot and what the new drawing will let them infer. In the [two-station rehearsal](../motion-lab.md#illustrator-plates), the second answer establishes a shared call. Drop the diagram if the reaction already communicates the relationship.
+
 ## Exercise and acceptance
 
 In [the missed departure](../motion-lab.md#the-cut), compare two 10 s Premiere sequences. A retains the whole stop at the gate. B reveals the stamped ticket after the hand stops and holds the empty berth. Preserve the same track and total duration. Mark the first frame that makes “too late” supportable.

@@ -29,6 +29,10 @@ Use [Wild line](../storyboards.md#wild-line) to compare a full specimen with a s
 
 [The Morrison title study and the 00:26 archival detail](../casebook.md#archive) show how the act of assembly can give fragments meaning. Avoid distressed paper as a default, identical diagonal drifts, fake handwritten facts, orphan shadows and cropping dates under another card.
 
+## Vector study
+
+Place a reusable drawn detail in the [Photoshop collage](../motion-lab.md#transfer-one-board-at-a-time) as a linked Smart Object. Keep photographic grain and occlusion masks in the PSD. Revise the drawing on a copy, refresh the link and check that registration survives without baking the photograph into the AI.
+
 ## Exercise and acceptance
 
 Compare one full print against the three arrivals over the same six seconds. Inspect every overlap at frame 78 and the last usable frame, including a phone view. No chronological confusion, lost clock hand, obscured issuer or empty corner caused by movement. Ask which new inference the last print made possible. A reconstruction that looks like original evidence fails even if the registration is exact.

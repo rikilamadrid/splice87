@@ -25,6 +25,10 @@ Read a shadow, a diffuse midtone and the object that should win attention from t
 
 [Turquoise credit over terrain at 01:20](../casebook.md#ascent) and [the map at 00:35](../casebook.md#archive) demonstrate colour as a cue. Neither reveals a source gamut or LUT. Avoid inferring transforms from a thumbnail, double tone mapping, neutralising a purposeful tint or accepting an alpha halo as contrast treatment.
 
+## Vector study
+
+Compare a global process swatch, its linked tint and an independent identity color on a copy. Note the AI document profile, PSD working space, AE interpretation and sequence transform at the [handoff](../motion-lab.md#transfer-one-board-at-a-time). Inspect the delivered patch and transparent fringe. Matching hex labels alone prove little.
+
 ## Exercise and acceptance
 
 In [the colour check](../motion-lab.md#colour-and-sound), compare a documented test patch round trip with the gallery graphic composited on the same field. Use the same target, scope scale and viewing path. For this fixture target a neutral spread and pre/post deviation within 2 IRE away from edges. Investigate clipping, cast, halos or a shift across the edit. Preserve any intentional departure with a reason. Scopes cannot approve the look.

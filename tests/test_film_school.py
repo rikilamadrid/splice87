@@ -55,6 +55,19 @@ class EditorialDecisions(unittest.TestCase):
         self.assertEqual(set(p.parent.name for p in (school.ROOT / school.SCHOOL).glob('*/SKILL.md')),
                          {l.skill for l in school.LESSONS.values()})
 
+    def test_illustrator_only_for_reusable_components_with_source(self):
+        manifest = school.check()
+        self.assertEqual(manifest['illustrator']['boards'], 2)
+        self.assertEqual(manifest['illustrator']['layers'], 8)
+        brief = dict(job='sequence', intent='reveal', before='One signal', after='Two linked marks')
+        for materials in ('graphics', 'graphics,components=2', 'graphics,vector-master,components=1',
+                          'vector-master,components=2'):
+            self.assertNotIn('vector_study', school.study(dict(brief, has=materials), []))
+        choice = school.study(dict(brief, has='graphics,vector-master,components=2'), [])
+        self.assertEqual(choice['decision'], 'compare-only')
+        self.assertFalse(choice['vector_study']['native_evidence'])
+        self.assertTrue(choice['vector_study']['reference'].endswith('#illustrator-plates'))
+
     def test_lesson_contract_and_local_links(self):
         for path in (school.ROOT / school.SCHOOL).rglob('*.md'):
             body = path.read_text()

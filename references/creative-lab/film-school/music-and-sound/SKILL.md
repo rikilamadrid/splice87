@@ -45,6 +45,10 @@ In [In reply](../storyboards.md#in-reply) mark the last attack, decay, shared br
 
 [Film Editing Pro and the score change at 19:53](../casebook.md#orbit). A new phrase can change scale without an impact effect. Avoid bar-line cuts that amputate a pickup, room tone replaced with digital zero, a generic whoosh and a louder comparison masquerading as a better one.
 
+## Vector study
+
+In the [two-station call](../motion-lab.md#illustrator-plates), distinguish places by reflections and response timing. Listen without picture before introducing either pin. A second click should answer the first. Remove any graphic ping that obscures a real voice or makes the map sound like a game.
+
 ## Exercise and acceptance
 
 In [the cut](../motion-lab.md#the-cut), keep picture identical. A uses the original phrase through the turn. B removes its pulse and lets the location carry the loss. Match comparison level within 0.3 LU where the meter is reliable, check both true peaks, sync and speech clearance. If the short window will not meter reliably, extend matched handles. Only a human can judge the transition and whether the pause feels earned. Record heard, measured and unknown separately.

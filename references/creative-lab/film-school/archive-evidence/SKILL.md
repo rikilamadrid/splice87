@@ -31,6 +31,10 @@ A designed title can look like part of an original record. On the flat proof mar
 
 [Two reports at 00:19–00:55 and the paper detail at 00:26](../casebook.md#archive). Different records can argue with one another. Do not remove “planned”, colourise an image as if contemporary, imply sync through a reaction insert or hide repeated footage under a new crop.
 
+## Vector study
+
+Keep a reconstruction separate from its source scan. Use a dated caption and a visible change of treatment when a vector redraw could be mistaken for an original. In the [plate handoff](../motion-lab.md#transfer-one-board-at-a-time), retain provenance, rights and the complete unaltered image alongside the editable interpretation.
+
 ## Exercise and acceptance
 
 On a disposable six-second Premiere timeline show a **fictional** timetable, detail and ticket. In A omit the heading. In B retain “scheduled” and the date. Both versions must be unmistakable exercises. Ask a reader to state what is proved and what remains unknown. Reject any version that turns the scheduled time into observed departure. Require traceable IDs, rights status, readable qualifiers and a reason for every overlapping return.

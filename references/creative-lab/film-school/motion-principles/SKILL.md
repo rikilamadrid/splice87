@@ -27,6 +27,10 @@ Mark preparation, irreversible contact and release in the source. In [The exchan
 
 [School of Motion, 03:51 and 14:23](../casebook.md#spacing). A change in one axis can hide behind a pleasant speed curve. Avoid copying one influence value to every property, moving labels with the measuring edge and adding spring overshoot to quantities.
 
+## Vector study
+
+For an [expression sheet](../motion-lab.md#draw-for-the-next-department), pin a contact, an eye line and a hinge before comparing anticipation, effort and recovery. Play the poses as holds first. Keep Grease Pencil drawings for acting arcs and changing silhouettes. In Illustrator split only the part that needs independent movement.
+
 ## Exercise and acceptance
 
 Compare a static six-second explanation with the same bars revealed in sequence. For 6 and 42 minutes the final lengths must be 1:7 within two pixels per bar on the 320-wide check. Check zero alignment, the final hold and no motion during the reading interval. A viewer must name the longer interval and the units after one pass. If the static view communicates just as well, keep it.

@@ -25,6 +25,10 @@ In [Wild line](../storyboards.md#wild-line), pin two independent sites on an unc
 
 [Reveals at 00:09.9 and 00:14, move at 00:37–00:49](../casebook.md#archive). Orientation survives a change of scale if the landmarks stay legible. Avoid invented tracks, city pins on country centroids, a border without a date, upside-down latitudes, names that grow with zoom or a move during the only reading interval.
 
+## Vector study
+
+Use the [fictional locator and legend](../motion-lab.md#illustrator-plates) to practice symbol linkage. Rename a station without changing its location. On real material, compare the reimported sites against the projected coordinates and the reference year. Reject a pin that migrates when the artboard is cropped.
+
 ## Exercise and acceptance
 
 Compare the six-second locator with a two-name slug. Repeat with the island roles swapped. Reopen AE and compare projected points, pin layer positions, label order, and coverage over light and dark plates. The cold viewer must identify both endpoints in order and understand that the route is unknown. A fictional fixture cannot establish real-world map accuracy. For real geography verify two known landmarks against an independent source and check every label at delivery size.

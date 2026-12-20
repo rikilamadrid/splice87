@@ -35,6 +35,10 @@ In [Low water](../storyboards.md#low-water), align the rail across two visits in
 
 [Lake to road, 00:32–00:35](../casebook.md#ascent). A curve survives an enormous scale change. Test the two pictures at half overlap. A whip to hide a continuity mistake, an added hit on every join or an unidentified source noise can make the cut announce itself.
 
+## Vector study
+
+Try the last practical movement as the first vector movement. Register the contact point against frame zero in the [receiving composition](../motion-lab.md#transfer-one-board-at-a-time). Compare the cut without the morph. Keep the cut if either version implies a cause the evidence cannot establish.
+
 ## Exercise and acceptance
 
 Compare the plain, sound-led and designed-edge joins over the same six seconds in Premiere. Inspect frames 35, 36, 42, 48 and 49 against both dark and light plates. No edge flash, frozen handle, duplicated impact or perceptible break in the approved ambience. A reviewer must say which place or time the bridge prepares. If the edge adds no information, revert to the simplest successful version.

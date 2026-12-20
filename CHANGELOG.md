@@ -10,6 +10,7 @@ All notable changes to SPLICE87 (formerly Film Editor), by Lamadrid Labs. The fo
 
 ### Added (Film School and Motion Lab, experimental)
 
+- [Illustrator vector studies](references/creative-lab/film-school/motion-lab.md#illustrator-plates) reuse app discovery, scheduling, recovery and signed evidence. A fictional two-board drawing exercises editable paths, type, global swatches and shared symbols. Native validation and founder review remain pending.
 - [Thirteen opt-in lessons](references/creative-lab/film-school/field-guide.md), timecoded studies, narrative briefs and paper-edit review alongside the existing Creative Lab.
 - Six [native exercise specifications](references/creative-lab/film-school/motion-lab.md) including new editable After Effects diagram, locator and title generators. Native proof and founder review remain pending.
 - Six [illustrated genre studies](references/creative-lab/film-school/storyboards.md#six-films-on-paper) with title, palette, composition and sound decisions. An [identity rehearsal](references/creative-lab/film-school/field-guide.md#choose-an-identity) tests the need for a treatment before native work.

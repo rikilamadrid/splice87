@@ -30,7 +30,7 @@ import premiere_client as pc  # noqa: E402
 import production_roots as production_storage  # noqa: E402
 
 APPS = {"premiere": "Adobe Premiere Pro", "after-effects": "Adobe After Effects",
-        "photoshop": "Adobe Photoshop", "media-encoder": "Adobe Media Encoder"}
+        "photoshop": "Adobe Photoshop", "illustrator": "Adobe Illustrator", "media-encoder": "Adobe Media Encoder"}
 APPLICATIONS = Path(os.environ.get("SPLICE87_APPLICATIONS", "/Applications"))
 CEP_EXT = Path.home() / "Library/Application Support/Adobe/CEP/extensions/com.premiereconnector"
 AGENT_ID = "com.premiereconnector.agent"

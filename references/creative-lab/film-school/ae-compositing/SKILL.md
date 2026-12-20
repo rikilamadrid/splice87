@@ -32,6 +32,10 @@ For the fictional [Carbon copy](../storyboards.md#carbon-copy) isolate the turni
 
 [School of Motion at 06:26](../casebook.md#spacing) and [the map window at 00:14](../casebook.md#archive). A changing boundary can carry the eye while the field holds. Avoid double-premultiplication, multiplying by scale twice, expression loops, fake cutout edges and hidden substitutions for a missing font.
 
+## Vector study
+
+Follow the [single-board Illustrator transfer](../motion-lab.md#transfer-one-board-at-a-time). Name the matte and its subject separately. Inspect frame zero, maximum scale and the first visible frame of an occluded edge with continuous rasterization both ways. Record the switch decision with the source hash.
+
 ## Exercise and acceptance
 
 In [the title plate](../motion-lab.md#six-plates) test “LAST CROSSING” and “LATE” in fresh packages. Verify text and font readback, four mask keys, no expression error, rule width within 1 px of the unscaled title bounds during hold, and a clean alpha edge over dark and light Premiere mattes. Reopen the AEP. Check that the mark still follows an edit and the mask still covers the copy. A saved expression alone proves none of this.

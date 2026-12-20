@@ -84,7 +84,7 @@ DEFAULT_POLICY = None
 EXIT_USAGE, EXIT_INTERNAL, EXIT_DEFERRED, EXIT_DUPLICATE, EXIT_TOO_LARGE = 64, 70, 75, 76, 77
 CLASSES = ("interactive", "heavy", "light")
 PRIORITY = {"interactive": 0, "heavy": 1, "light": 2}
-ADOBE_APPS = ("Adobe Premiere Pro", "Adobe After Effects", "Adobe Photoshop", "Adobe Media Encoder")
+ADOBE_APPS = ("Adobe Premiere Pro", "Adobe After Effects", "Adobe Photoshop", "Adobe Illustrator", "Adobe Media Encoder")
 HARNESSES = ("claude", "codex")
 # executables that do heavy work when they are large or busy; others (browsers, the OS, Adobe) are never "jobs"
 HEAVY_EXE = re.compile(r"^(ffmpeg|ffprobe|whisper[\w.-]*|python[\d.]*|Python|uv|aerender|blender|Blender|sox|"
@@ -573,6 +573,11 @@ def decide(data, req, sample, policy, unreserved=()):
     for p in data["pending"]:
         if p["job_key"] == req["job_key"] and p["id"] != req.get("ticket"):
             return ("duplicate", p)
+    # A coordinated drawing rehearsal must yield even to an interactive job on a different application.
+    if req["job_key"] == "adobe-illustrator" and (
+            any(r["class"] == "interactive" for r in data["reservations"])
+            or any(r["class"] == "interactive" and r["id"] != req.get("ticket") for r in data["pending"])):
+        return ("wait", ["another interactive Adobe operation has priority"])
     klass = req["class"]
     w = req.get("workers")
     lo = (w["min"] if w else 0)

@@ -48,6 +48,10 @@ On [the six boards](../storyboards.md#six-films-on-paper) count the supporting l
 
 [Every Frame a Painting at 02:56 and 03:59](../casebook.md#reaction) puts duration under pressure. A longer hold can be the fix. Avoid a points score, mandatory variety, automated listening claims and approving your own edit.
 
+## Vector study
+
+Run the [editable-source challenge](../motion-lab.md#illustrator-admission-and-proof) on a disposable copy. Edit one global swatch, one symbol definition, one line of text and one control point. Check all intended dependents and one protected exception. Preserve readback, the visual comparison and the founder decision as separate evidence.
+
 ## Exercise and acceptance
 
 Reproduce the two [paper checks](../field-guide.md#review-a-paper-edit). Then independently review the exact 10 s Premiere proof and identify at least one thing the metadata could not establish. Record timecoded findings through `review-init` and `review-check`. Recheck the strongest earlier moment, retain unresolved items as unassessed and bind any founder decision to its reviewed bytes and dependencies. No unexamined high-risk finding or lost approved strength may be called resolved.

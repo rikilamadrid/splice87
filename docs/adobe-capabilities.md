@@ -21,7 +21,7 @@ Versions came from each application's `Contents/Info.plist`; dictionary observat
 | Photoshop 2027 | 28.0.0 / 28.0.0 | `Photoshop.sdef` exposes `do javascript` accepting code or a file |
 | Media Encoder 2027 | 27.0.0 / 27.0.0.72 | No `.sdef` discovered; this does not exclude CEP, ExtendScript or UXP |
 | UXP Developer Tools | 2.4.0 / 2.4.0.2 | Installed; developer connection and plugin loading not tested |
-| Illustrator | Not found in Applications inventory | No local application automation available |
+| Illustrator 2027 | 31.0.1 / 31.0.1 · later inventory, 21 December 2026 | `com.adobe.illustrator` with AppleScript enabled. `Adobe Illustrator.sdef` declares `do javascript` (`miscDjxM`) for text or a file. |
 
 ## Integration decisions
 
@@ -32,6 +32,8 @@ For After Effects, start with bounded, repository-owned ExtendScript recipes inv
 For Photoshop, the installed `do javascript` interface supports a small local JSX adapter without another connector. Keep new-document operations isolated from existing documents and restore changed preferences. UXP is the modern alternative: Adobe documents standalone `.psjs` files and debugging through UDT. It requires a different runtime/API from ExtendScript; do not send UXP code to the legacy JavaScript bridge. See [Photoshop developer options](https://developer.adobe.com/photoshop/) and [UXP scripting](https://developer.adobe.com/photoshop/uxp/ps_reference/media/uxpscripting/).
 
 For Media Encoder, reuse the Premiere queue tool where compatible. A persistent local delivery journal can record submission, uncertain interruption, failure and independently verified completion, but cannot invent host progress. Adobe now documents a [Media Encoder UXP API](https://developer.adobe.com/media-encoder/uxp/) in **public beta**. Its [Render Queue API](https://developer.adobe.com/media-encoder/uxp/media-encoder-api/render-queue/) starts at 27.0 and offers enqueue, job lookup, queue events, start/stop/pause and job logs. This is an experimental route for richer control, subject to [developer setup](https://developer.adobe.com/media-encoder/uxp/get-started/developer-tools/) and local testing. Do not install a plugin or enable developer mode silently.
+
+For Illustrator, [Adobe’s developer overview](https://developer.adobe.com/illustrator/) describes JavaScript and AppleScript scripting. The macOS adapter passes a checked, generated program as UTF-8 text through the existing transport. The dictionary’s `do script` plays an action and is unsuitable for this bridge. Leave external script warnings enabled. Preserve the editable AI and dependencies as the master. See [the Illustrator rehearsal](../references/creative-lab/film-school/motion-lab.md#illustrator-plates).
 
 ## Compatibility
 
@@ -62,11 +64,11 @@ Use a rendered interchange asset for the initial Premiere path: a transparent mo
 | Premiere 26 ↔ AE/AME 27 Dynamic Link | Unsupported here | Version-policy mismatch; no direct test attempted |
 | AE 27 ↔ AME 27 Dynamic Link | Experimental | Matching major version only; application test required |
 | Photoshop / AE assets into Premiere | Not tested | Premiere round trip (rendered ProRes alpha, PNG) pending a free Premiere; `adobe_handoff.py` checks codec, exact frame rate, size and colour tags offline and writes the placement steps |
-| Illustrator orchestration | Unsupported here | Not installed; no justification for adding another app before AE shape/SVG workflows are exhausted |
+| Illustrator authoring | Experimental | Typed RGB drawing, layers, global process colors, symbols, live type, AI save and first-board inspection. This runner needs its own native proof. Transfers are independently gated. |
 
 ## Creative routing and Studio contract
 
-Use AE when temporal typography, layered compositing or depth carries the story; keep simple titles in Premiere or the existing motion kit. Use PS when a reusable layered image, graphic treatment or manual mask is the required editable source. Use AME for controlled delivery derivatives and batches, while preserving direct Premiere export and FFmpeg QA/fallback. Illustrator becomes justified only when a specific vector-authoring task cannot be served adequately by existing SVG/geodata and AE shapes.
+Use AE when temporal typography, layered compositing or depth carries the story; keep simple titles in Premiere or the existing motion kit. Use PS when a reusable layered image, graphic treatment or manual mask is the required editable source. Use AME for controlled delivery derivatives and batches, while preserving direct Premiere export and FFmpeg QA/fallback. Choose Illustrator for shared marks, multi-pose sheets and separately art-directed vector parts. Keep the approved drawing and performance rig available. Use the existing geodata and projection source for real maps.
 
 Recipes should consume the existing art-direction palette/type/easing and technique-card IDs rather than establish another style library. Preserve sound cue timing as a separate output; animation does not imply a mandatory sound effect. Publish capability entries under `assets/studio/registry/` using the shared status/evidence fields; mark only demonstrated operations `working` or `verified`. Every derived asset needs its version, editable source, input dependencies and outputs in the shared `.splice87.json` format. Never include machine-specific paths, account details or private footage in public evidence.
 

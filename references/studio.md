@@ -1,6 +1,6 @@
 # SPLICE87 Studio
 
-A local, interactive catalogue of what the skill really does. Use it to compare the six visual families, watch every motion component, check the maps, listen to the generated sounds, filter the technique cards, plan a film and copy the exact command for each item. Work that is planned (Adobe After Effects, Photoshop, Media Encoder, the Illustrator assessment and the roadmap) is shown with a Planned badge and never as working.
+A local, interactive catalogue of what the skill really does. Use it to compare the six visual families, watch every motion component, check the maps, listen to the generated sounds, filter the technique cards, plan a film and copy the exact command for each item. A Planned badge marks unimplemented work. Illustrator vector plates have an Experimental badge. Their Studio command prepares the synthetic study offline and cannot dispatch to Adobe.
 
 ## Build and open
 

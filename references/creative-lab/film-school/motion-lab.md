@@ -46,7 +46,69 @@ Use original, rights-cleared close-ups made for the lab. Keep the primary PSDs, 
 | `sources/gate.png` | Vertical 4:5 crop of the gate detail. Keep the obstruction on its own mask. | The closed gap is legible above the ticket. |
 | `sources/ticket.png` | 3:2 invented stub with live issuer, schedule, date and mask for the hole. | Issuer and the word “scheduled” must survive. No real boarding pass or personal data. |
 
-Use [Photoshop non-destructive editing](https://helpx.adobe.com/photoshop/desktop/create-manage-layers/create-layer-compositions/non-destructive-editing-techniques.html). For vector art supplied later, [release Illustrator objects to layers](https://helpx.adobe.com/illustrator/desktop/manage-layers/create-and-organize-layers/release-objects-to-separate-layers.html), move the intended layers to the top level and check [AE layer-size and registration options](https://helpx.adobe.com/after-effects/desktop/import-files/import-still-images/preparing-importing-still-images.html). Keep the original AI. Illustrator orchestration has no verified local route. Native AE shapes are the editable path for this fixture.
+Use [Photoshop non-destructive editing](https://helpx.adobe.com/photoshop/desktop/create-manage-layers/create-layer-compositions/non-destructive-editing-techniques.html). For vector art supplied later, [release Illustrator objects to layers](https://helpx.adobe.com/illustrator/desktop/manage-layers/create-and-organize-layers/release-objects-to-separate-layers.html), move the intended layers to the top level and check [AE layer-size and registration options](https://helpx.adobe.com/after-effects/desktop/import-files/import-still-images/preparing-importing-still-images.html). Keep the original AI. The Illustrator path below is experimental. Keep the existing AE fixture in native shapes for comparison.
+
+## Illustrator plates
+
+**Experimental.** An Illustrator plate is an editable drawing that a film needs to revise, reuse or animate. Start with the hardest revision. If two marks must always change together, make them instances of one symbol. If two limbs move independently, give each a top-level layer. If a single line of type in Premiere already solves the shot, leave it there.
+
+**Rehearsal.** Two listening stations share a call. The viewer must locate both without inferring travel. Compare the original place slug with [the fictional locator and key](../../../examples/motion/film-school/vector-locator.json). This uses the same invented landforms as the AE locator. Editorial coordinates are in points from the upper left. One board is 960 × 540. The second board holds the key. A name, a symbol and a swatch serve different purposes.
+
+| Proposed time at 24 fps | What changes | Listen and decide |
+|---|---|---|
+| 00:00–00:02 · f000–047 | Hold the original wide shot. The first call precedes the cut. | A short, dry click gives us a location. Can the shot alone tell us where? |
+| 00:02–00:04 · f048–095 | Cut to the four coasts. Reveal one station and its label together. Keep the coast still. | Hold the line open. No sweep across the map. |
+| 00:04–00:06 · f096–143 | A second station answers. The shared mark returns at its actual position. | Change the room around the second click. Can a listener distinguish the two ends? |
+| 00:06–00:08 · f144–191 | Let “Two sites. One call.” resolve. Keep both anchors and the qualification visible. | Leave room to read. A connecting stroke would invent a journey. |
+| 00:08–00:10 · f192–239 | Cut back to the same wide when the receiver goes down. | Keep the clack dry. Drop the whole insert if it adds no understanding. |
+
+These are proposed beats for a rehearsal. They do not document an executed timeline.
+
+### Draw for the next department
+
+1. **Shape and identity.** Establish the silhouette, line weight, light direction and smallest use size from an approved reference. Set up a paper tone, ink and a single emphasis role. Keep palette names semantic. Two identical RGB values can belong to distinct roles. Test [global process swatches](https://helpx.adobe.com/illustrator/using/using-creating-swatches.html) on a copy by changing one value. A linked fill and stroke should follow. The locked identity colors must hold.
+2. **Expressions.** Trace the approved construction once. Fix the registration cross, foot line, eye count, hinges and occlusions. Keep three comparable views at the same scale. Name them by playable actions such as listen, reconsider, answer. Change the smallest part that shifts the thought. Cover the captions and compare at viewing size. Preserve the Grease Pencil rig, timing and drawing exposures. Return a performance to the animator whenever a blink, smear, foreshortening or moving line needs a fresh drawing.
+3. **Props and diagrams.** Make one [symbol](https://helpx.adobe.com/mena_en/illustrator/desktop/manage-objects/traces-mockups-symbols/create-and-place-symbols.html) for a repeated fixed detail. Use separate paths for moving endpoints. Lay out rest, displacement and return before easing. Label slow motion and scale changes. In a map, keep the projection, dated boundary, attribution and coordinates outside the decorative drawing. Never infer a route from two endpoints.
+4. **Type.** Set one live frame per phrase using the exact licensed PostScript name. Inspect accents, counters, tracking and optical alignment in the intended language. Measure an outlined duplicate, remove it and translate the live frame by the difference in bounds. Keep a second, clearly identified outline copy only when a delivery requires one. Direct text anchor assignment failed on the observed host.
+5. **Depth.** Split foreground occluder, moving part and background only where the shot reveals a surface. Draw the missing surface. Keep light, shadow and texture continuous with adjacent footage. An illustration based on a historical image must be identified as a reconstruction where viewers could mistake it for evidence.
+
+### Prepare a disposable drawing
+
+The [typed builder](../../../scripts/adobe_ai.py) accepts board names, palette, symbols and ordered layers. A path node is `[x,y]` or `[x,y,inX,inY,outX,outY]` with absolute handles. A symbol instance uses the centre of its geometry. A live text frame uses the upper left of its visible glyphs. Layers and items are supplied back to front. The existing episode path parser can convert approved single contours. Preserve compound holes in the native master. Unsupported masks, gradients, variable-width strokes and compound outlines require a manual comparison in Illustrator. No raw JSX, URLs or document imports enter the drawing recipe.
+
+Set `LAB` to a fresh, existing disposable directory in the configured external scratch role. Choose a version from bundle discovery. The example uses the observed version. Preparation and checking do not contact Adobe.
+
+```sh
+python3 -B scripts/adobe_ai.py build --project "$LAB" --out "$LAB/locator-v01" --spec examples/motion/film-school/vector-locator.json --version v01 --host-version 31.0.1
+python3 -B scripts/adobe_ai.py check --project "$LAB" --out "$LAB/locator-v01"
+```
+
+Keep the directory private. Packages contain authoring material and absolute coordinates for this machine. Rebuild under a new version after any change. Never double-click the generated script. [Adobe describes the warning for external scripts](https://helpx.adobe.com/illustrator/using/automation-scripts.html). Keep it enabled.
+
+### Illustrator admission and proof
+
+Only the authorised root can use the native verb after a fresh, specific coordinator handover and the [storage, swap, ownership and cache checks](handoff.md#before-any-native-operation). The installed operator must understand Illustrator admission and recovery, or the coordinator must approve using the isolated implementation for this rehearsal. Stay off other applications. A background rehearsal never implies permission to activate a window, record the desktop or leave work open. If a review document is open, defer. Do not query its contents.
+
+The operator confirms that the intended Illustrator build is already running with no documents, no pending dialogue, no overlapping Adobe lease and no competing request. Verify the font before starting. The CLI flag records that confirmation. It provides no authority. The isolated path uses the existing operation gate, resource broker, app lease and generation-specific recovery. It does not start a waiter or run a queue tick. Do not invoke this block as a test of availability.
+
+```sh
+python3 -B scripts/adobe_ai.py run --project "$LAB" --out "$LAB/locator-v01" --coordinator-clear
+python3 -B scripts/adobe_ai.py verify --project "$LAB" --out "$LAB/locator-v01"
+```
+
+Expect one PDF-compatible `artwork.ai`, one small first-board `board.png`, a dependency sidecar and a sealed report. Compare two board names, eight top-level layers, six paths outside symbols, eight live text frames, five linked process colors, one definition and three instances before and after reopening. Check handles, point order, coverage at the edge, swatch linkage and missing type. Require an empty workspace after closing only the saved fixture. On a timeout, stop. Preserve the exact operation record for [session recovery](../../environments.md). Never clear a lease by filename or retry on uncertainty.
+
+A sealed readback proves only that particular operation. A second, supervised visual check on a copy changes one global color, edits one symbol and moves one path handle while preserving its endpoints. Undo each change. Reject a local color, an expanded instance, a raster substitution, a cropped accent or altered registration. Save an approved derivative in the production dependency manifest only after review.
+
+### Transfer one board at a time
+
+| Destination | Native method | Reject if |
+|---|---|---|
+| After Effects | Save a dedicated single-board copy with [PDF compatibility](https://helpx.adobe.com/illustrator/using/saving-artwork.html). Release objects to layers, promote moving parts to the top level and import as [Composition with retained layer sizes](https://helpx.adobe.com/after-effects/desktop/import-files/import-still-images/preparing-importing-still-images.html). Set pivots with Pan Behind, compensate position and compare frame zero against the source. Test continuous rasterization at the largest zoom. | Layer order, alpha, mattes or effects change. Test the switch both ways. Converting a copy to shapes is justified only by path animation. |
+| Photoshop | Place the AI board as a linked Smart Object. Keep texture, light and masks above it. Use [the supported handoff](https://helpx.adobe.com/illustrator/desktop/save-and-export/export-files-to-different-formats/use-illustrator-artwork-in-photoshop.html). Reopen the PSD, change a sacrificial source color and confirm the linked refresh. | The source is missing, a mask drifts or a rasterized PSD is the only master. Preserve the AI dependency. |
+| Premiere | Use a direct [Illustrator still](https://helpx.adobe.com/premiere/desktop/organize-media/import-files/import-photoshop-and-illustrator-files.html) only for a static, final-size element. Premiere rasterizes it. For animated parts use the separately verified AE handoff, preserve the original AI and inspect edges over black and white. | The still is enlarged beyond its useful resolution, a layer import is assumed, or a duplicate sequence changes sound or approved timings. |
+
+Validate each receiving app in its own admitted window. Record version, source hash, expected and actual frame count, source and destination color settings, discrepancies, the control comparison and the founder decision. An Illustrator pass leaves all three receiving workflows experimental.
 
 ## Colour and sound
 

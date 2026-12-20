@@ -29,6 +29,10 @@ Use [the title and sleeve study](../casebook.md#art-direction-from-the-subject).
 
 Compare [the withheld title, 00:52–01:41](../casebook.md#ascent), with [the abrupt change of scale at 19:53](../casebook.md#orbit). One sustains pursuit, the other compresses an argument. Neither licenses the imagery, cue, layout or shot order. Avoid precision beyond the source, invented sound judgements or an edit decision list copied from a reference.
 
+## Vector study
+
+Separate the expressive drawing from its construction sheet. Record the reference version, baseline, relative scale, occlusions and pose-specific deviations before choosing an [Illustrator component](../motion-lab.md#draw-for-the-next-department). Preserve contradictions for review instead of averaging two revisions.
+
 ## Exercise and acceptance
 
 Mark the three decisions in [the fictional cut](../motion-lab.md#the-cut), then show a plain and a reinterpreted version. Another editor should locate every reported observation, name the held variable and explain at least two differences from the reference. Fail the exercise for an unsupported claim, an unmarked inference, borrowed material or a too-close result.

@@ -31,6 +31,10 @@ In [Wild line](../storyboards.md#wild-line) a leaf vein invites the eye to trace
 
 [Tool to orbit, 19:46–20:08](../casebook.md#orbit). Rotation changes before the famous cut. The conceptual leap outlives exact geometric continuity. Avoid morphing a factual record, inventing rotation, sacrificing a face to centre a prop or repeating the match until it becomes decoration.
 
+## Vector study
+
+In the [Illustrator study](../motion-lab.md#draw-for-the-next-department), reuse one symbol for a property shared across two objects. Draw the exception separately. Cover the labels and ask a viewer what has actually been proved. A physical resemblance alone cannot establish cause.
+
 ## Exercise and acceptance
 
 Use the [10 s comparison](../motion-lab.md#the-cut). Register punch to clock near 05.25 s. For this test target a centre error under 3% of frame width, measured on the delivery crop. Keep the date legible before the join. A cold viewer must describe elapsed time. Recognition of two circles alone fails the test. Discard the device if registration costs legibility or causes a false inference.

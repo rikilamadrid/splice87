@@ -160,6 +160,13 @@ def study(brief, recipes):
     if not missing:
         result.update(decision='compare-only', skill=str(SCHOOL / lesson.skill / 'SKILL.md'),
                       cards=lesson.cards.split(), comparison=recipe or None)
+        if (job in ('orientation', 'sequence', 'emphasis', 'occlusion', 'analogy')
+                and has.get('vector-master') and has.get('components', 0) >= 2
+                and not (job == 'orientation' and has.get('track'))):
+            # A drawing dependency, never an apply command or permission to replace a performance.
+            result['vector_study'] = dict(app='illustrator', status='experimental',
+                                          reference=str(SCHOOL / 'motion-lab.md') + '#illustrator-plates',
+                                          native_evidence=False)
     return result
 
 
@@ -378,7 +385,11 @@ def check():
         media = [entry['path'] for entry in config.get('media', [])]
         checks[family] = dict(recipe=recipe, content=str(path), frames=round(config['duration'] * config['fps']),
                               required_media=media)
+    import adobe_ai
+    vector = EXAMPLES / 'vector-locator.json'
+    art = adobe_ai.validate(json.loads((ROOT / vector).read_text()))
     return dict(status='experimental', native_evidence=False, jobs=list(LESSONS),
+                illustrator=dict(content=str(vector), boards=len(art['boards']), layers=len(art['layers'])),
                 skills=sorted({lesson.skill for lesson in LESSONS.values()}), lab=checks)
 
 
