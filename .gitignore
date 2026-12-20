@@ -32,3 +32,6 @@ scripts/web/node_modules/
 # local private denylist for the publication scan (never committed; the synthetic example stays)
 private-denylist*.txt
 !private-denylist.example.txt
+
+# macOS AppleDouble companions (WORKPRINT87 is exFAT)
+._*

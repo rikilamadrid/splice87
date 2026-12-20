@@ -8,6 +8,21 @@ All notable changes to SPLICE87 (formerly Film Editor), by Lamadrid Labs. The fo
 
 ## Unreleased
 
+### Added (review gate and lesson register, from the 2026-12-20 studio retrospective)
+
+- `scripts/review_gate.py`: one gate between an export and the director. It runs `verify_export.py` and `audio_qa.py`,
+  refuses a cut or final until an approved short proof covers hook, music and identity with the scope frozen (a
+  waiver still names a proof), requires a timestamped listening note for every high audio flag and every hard lesson
+  (bound to the export's SHA-256), and keeps a machine-readable lesson register whose recurrences and gate catches
+  `lessons stats` reports. A production's taste stays scoped to it until a second film earns it a studio place.
+  Seed: `assets/templates/lessons.example.json`. Tests: `tests/test_review_gate.py`.
+
+### Changed (storage)
+
+- `storage.py`: a policy that names `"host_policy"` (the workstation's storage-policy.json) takes its free-space floor
+  from there, raising the refusing tier and never lowering it; an unreadable named host policy fails closed. The live
+  policy refused disk-intensive jobs only below 8 GB while the workstation minimum was 100 GiB.
+
 ### Added (Voice Lab)
 
 - Voice Lab (`scripts/voice_lab.py`, `references/voice-lab.md`, skill alias `compat/voice-lab`, installed as `voice-lab`):

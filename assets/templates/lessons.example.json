@@ -1,0 +1,230 @@
+{
+ "schema": 1,
+ "kind": "splice87/lessons",
+ "note": "Studio quality floors learned from rejected cuts. They are floors, not formulas: they say what must be checked and evidenced, never which technique to use. A production's own taste notes are added with `lessons add` (scoped to that production) and promoted only when a second film shows the same need.",
+ "lessons": [
+  {
+   "id": "L01",
+   "title": "Measured is not heard",
+   "rule": "Meters find candidates; only listening decides. Present listening, never measurements, as a review.",
+   "category": "listening",
+   "severity": "hard",
+   "check": "attest",
+   "applies_to": [
+    "proof",
+    "cut",
+    "final"
+   ],
+   "scope": "studio",
+   "status": "active",
+   "origin": [],
+   "recurrences": [],
+   "ask": "Listen to the whole export at review level on headphones. Cite the times of every passage you changed and what you heard there."
+  },
+  {
+   "id": "L02",
+   "title": "Technical delivery check",
+   "rule": "The export matches its platform: size, frame rate, colour, black frames, loudness range, true peak.",
+   "category": "delivery",
+   "severity": "hard",
+   "check": "verify_export",
+   "applies_to": [
+    "proof",
+    "cut",
+    "final"
+   ],
+   "scope": "studio",
+   "status": "active",
+   "origin": [],
+   "recurrences": []
+  },
+  {
+   "id": "L03",
+   "title": "Audio measured before review",
+   "rule": "Loudness, true peak, clipping, local jumps and hard entries are measured; every high flag is listened to (attest --flag).",
+   "category": "audio",
+   "severity": "hard",
+   "check": "audio_qa",
+   "applies_to": [
+    "proof",
+    "cut",
+    "final"
+   ],
+   "scope": "studio",
+   "status": "active",
+   "origin": [],
+   "recurrences": []
+  },
+  {
+   "id": "L04",
+   "title": "An opening that belongs to this film",
+   "rule": "The first seconds use this production's own material and promise; no reusable title card or stock opening.",
+   "category": "hooks",
+   "severity": "hard",
+   "check": "attest",
+   "applies_to": [
+    "proof",
+    "cut",
+    "final"
+   ],
+   "scope": "studio",
+   "status": "active",
+   "origin": [],
+   "recurrences": [],
+   "ask": "What does the viewer see and hear in the first 5 seconds, and which of this film's own material makes it? Give times."
+  },
+  {
+   "id": "L05",
+   "title": "Approved elements survive revisions",
+   "rule": "A revision changes what was asked and keeps everything already approved.",
+   "category": "revisions",
+   "severity": "hard",
+   "check": "attest",
+   "applies_to": [
+    "cut",
+    "final"
+   ],
+   "scope": "studio",
+   "status": "active",
+   "origin": [],
+   "recurrences": [],
+   "ask": "List each element the director approved in earlier versions and the time where it still is in this export; name anything removed and who asked."
+  },
+  {
+   "id": "L06",
+   "title": "No template, no slideshow",
+   "rule": "Every title, graphic and transition carries a production-specific idea; nothing is reused from an earlier film's visual system without a reason.",
+   "category": "identity",
+   "severity": "hard",
+   "check": "attest",
+   "applies_to": [
+    "proof",
+    "cut",
+    "final"
+   ],
+   "scope": "studio",
+   "status": "active",
+   "origin": [],
+   "recurrences": [],
+   "ask": "For each title, graphic and transition (with times): the idea it carries for this film. List anything reused from an earlier film and why it belongs here."
+  },
+  {
+   "id": "L07",
+   "title": "Facts and rights before picture lock",
+   "rule": "Every on-screen fact, date, place, name and song title is verified against its source; every third-party image or track has a recorded right to use it.",
+   "category": "facts",
+   "severity": "hard",
+   "check": "attest",
+   "applies_to": [
+    "cut",
+    "final"
+   ],
+   "scope": "studio",
+   "status": "active",
+   "origin": [],
+   "recurrences": [],
+   "ask": "List the on-screen facts and third-party assets (times) and where each was verified. Unverified ones are named, not hidden."
+  },
+  {
+   "id": "L08",
+   "title": "Readable text, never over faces",
+   "rule": "Text is readable at the smallest delivery size, held long enough to read, and never covers a face or the action.",
+   "category": "typography",
+   "severity": "hard",
+   "check": "attest",
+   "applies_to": [
+    "cut",
+    "final"
+   ],
+   "scope": "studio",
+   "status": "active",
+   "origin": [],
+   "recurrences": [],
+   "ask": "Times of every title and caption checked at the smallest delivery size; any that touches a face or the action."
+  },
+  {
+   "id": "L09",
+   "title": "Music arrives musically",
+   "rule": "Music enters, leaves and changes on phrases, prelaps or hits; no jump to the lead within 3 s of a quiet passage.",
+   "category": "music-editing",
+   "severity": "hard",
+   "check": "attest",
+   "applies_to": [
+    "cut",
+    "final"
+   ],
+   "scope": "studio",
+   "status": "active",
+   "origin": [],
+   "recurrences": [],
+   "ask": "Every music entry, exit and change with its time and how it arrives (prelap, phrase, hit)."
+  },
+  {
+   "id": "L10",
+   "title": "Natural speech",
+   "rule": "Speech is never sped up, pitch-shifted or synthetic-sounding unless the director asked for that effect.",
+   "category": "dialogue",
+   "severity": "hard",
+   "check": "attest",
+   "applies_to": [
+    "cut",
+    "final"
+   ],
+   "scope": "studio",
+   "status": "active",
+   "origin": [],
+   "recurrences": [],
+   "ask": "Times of every edited or processed speech passage and how it sounds (pace, breaths, room)."
+  },
+  {
+   "id": "L11",
+   "title": "A repair never makes it worse",
+   "rule": "A restored passage is compared with its source at matched loudness; removing one defect must not uncover or amplify another.",
+   "category": "restoration",
+   "severity": "hard",
+   "check": "attest",
+   "applies_to": [
+    "cut",
+    "final"
+   ],
+   "scope": "studio",
+   "status": "active",
+   "origin": [],
+   "recurrences": [],
+   "ask": "For each restored passage: times, A/B against the source at matched loudness, and what changed."
+  },
+  {
+   "id": "L12",
+   "title": "An ending that lands",
+   "rule": "The ending resolves this film's own idea and leaves room before the cut to black.",
+   "category": "endings",
+   "severity": "advisory",
+   "check": "attest",
+   "applies_to": [
+    "cut",
+    "final"
+   ],
+   "scope": "studio",
+   "status": "active",
+   "origin": [],
+   "recurrences": [],
+   "ask": "Describe the last 15 seconds (times) and what they resolve."
+  },
+  {
+   "id": "L13",
+   "title": "Each platform edition is its own edit",
+   "rule": "A vertical or short edition is re-cut for its platform (story order, text placement, subject framing), not cropped.",
+   "category": "reframing",
+   "severity": "advisory",
+   "check": "attest",
+   "applies_to": [
+    "final"
+   ],
+   "scope": "studio",
+   "status": "active",
+   "origin": [],
+   "recurrences": [],
+   "ask": "For this edition: what changed from the master and where the subject sits in the frame (times)."
+  }
+ ]
+}

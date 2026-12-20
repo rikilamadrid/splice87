@@ -153,3 +153,26 @@ A creatively approved film with an uncleared track is ready for review, not for 
 ## Final export naming
 
 `<project root>/exports/{PROJ}_{DELIV}_{stage}_v{NN}_{YYYYMMDD}.mp4`, for example `LIS_YT_final_v03_20250612.mp4`; a variant goes after the version: `LIS_YT_rough_v01-openingC_20250528.mp4`. Never overwrite an existing file; bump `vNN`. Approved finals are never re-exported under the same name.
+
+## Review gate (before the director sees anything)
+
+`scripts/review_gate.py` is the one check between an export and the director. It re-implements nothing: it runs
+`verify_export.py` and `audio_qa.py` and adds what they cannot enforce on their own.
+
+1. **Proof before production.** `check --kind cut|final` refuses until approved proofs cover `hook`, `music` and
+   `identity` and the scope (title, editions, target lengths) is written down. A proof is short (≤ 90 s by default)
+   and passes its own gate (`--kind proof`) before `approve-proof` records the director's words. `waive-proof` is the
+   director's call and still names a short proof; every later report shows the waiver.
+2. **Measured is not heard.** Each high-severity `audio_qa.py` flag needs `attest --flag SECONDS --evidence "what you
+   heard"`, and each hard lesson needs `attest --lesson ID` with evidence that cites times. Attestations bind to the
+   export's SHA-256: a new export starts with none.
+3. **Lessons compound.** The register (`FILM_EDITOR_HOME/lessons.json`, seeded by `lessons init` from
+   `assets/templates/lessons.example.json`) holds studio quality floors, not techniques. A director correction is
+   `lessons recur ID` when a lesson covers it (a recurrence after a lesson was written is the clearest sign a rule is
+   not working), or `lessons add`, scoped to that production. `lessons promote` refuses until a second production shows
+   the same need, so one film's taste never becomes a template. `exempt` lets the director lift one lesson for one
+   production, with the reason recorded.
+
+`review_gate.py status --project ROOT` shows proof coverage and gate history; `lessons stats` shows, per lesson, how
+often it recurred after being written down and how often the gate caught it before the director did.
+
