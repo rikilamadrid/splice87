@@ -17,6 +17,8 @@ Release notes: [docs/releases/1.36.1.md](docs/releases/1.36.1.md).
   step. The six test files with their own runners keep their steps. Coverage is unchanged.
 - `release` workflow: when `validate` passes on a push to `main`, it publishes the version SKILL.md names, if it
   is not tagged yet, through `tools/release.py publish` and all of its gates. No agent watches CI.
+- Identity guard: owner-authorised, author-only published exceptions for the already-public GitHub merges of
+  PR #146 (aa26401) and PR #148 (13b4b5a). History is not rewritten; every other commit is still checked.
 
 ## 1.36.0 — 2026-12-20
 

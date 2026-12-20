@@ -42,6 +42,10 @@ PUBLISHED_EXCEPTIONS = {
     "f6d88f75115e6353ef63fcd5c0ccda825c794cdd": ("committer",),
     "d538bb1ec0f8687380e9574ef8d94dd9de0bc639": ("committer",),
     "9632d72a05b19f979f7b2238d6794ae7d8639aa8": ("committer",),
+    # 2026-12-20, owner-authorised (no rewrite): GitHub merges of PR #146 (2026-12-18) and PR #148 (`gh pr merge`,
+    # 2026-12-20) recorded the personal address as author; committer is GitHub, signature verified. Author only.
+    "aa264019356b677fb652720e6c368eb72c21c3a0": ("author",),
+    "13b4b5a32fe9648597a6c60f507309985699d0fc": ("author",),
 }
 ZERO = "0" * 40
 
