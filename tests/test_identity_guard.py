@@ -50,6 +50,8 @@ class Guard(unittest.TestCase):
             "f6d88f75115e6353ef63fcd5c0ccda825c794cdd": ("committer",),
             "d538bb1ec0f8687380e9574ef8d94dd9de0bc639": ("committer",),
             "9632d72a05b19f979f7b2238d6794ae7d8639aa8": ("committer",),
+            "aa264019356b677fb652720e6c368eb72c21c3a0": ("author",),
+            "13b4b5a32fe9648597a6c60f507309985699d0fc": ("author",),
         })
 
     def test_exception_covers_only_that_sha_and_role(self):
