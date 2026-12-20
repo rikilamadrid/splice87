@@ -50,7 +50,8 @@ its behalf only when someone waits and all of these hold:
 - no native operation is journaled and unconfirmed, and no live After Effects or Photoshop operation belongs to it;
 - the newest `.prproj` of the production was saved after the last Premiere mutation (`premiere_client.py` records
   every mutation);
-- the holder declared compaction or offline work, or made no Premiere change for `idle_release_s` (5 min).
+- the holder declared compaction or offline work, its Codex turn has ended, or it made no Premiere change for
+  `idle_release_s` (5 min). That last test also covers a compaction no hook announced.
 
 The release re-checks the lease generation under the lease lock. It logs to the production's events and to
 `leases/recoveries.jsonl`, leaves a notice for the holder (`scheduler/notices/`) and re-queues the holder at its
@@ -58,14 +59,38 @@ priority. No process is ever signalled. A preempted holder that is still not saf
 `preempt_grace_s` (10 min) is logged to the coordination log as overdue. That entry is a record, not a request for
 the director to arbitrate.
 
+## Enforcement (participation is not optional)
+
+- **Write boundary.** Every Premiere mutation passes `write_gate`. That covers `premiere_client.py` for every
+  harness, and a PreToolUse hook on `mcp__premiere-connector__*` for Claude Code's own connector tools. It refuses a
+  writer that does not hold an existing lease, anyone but the grantee while a grant is open, and a preempted holder
+  past its grace period (saving stays allowed, so the holder can reach its checkpoint). With no lease and no queue
+  it never refuses.
+- **After Effects and Photoshop.** `adobe_common.application_operation` asks `op_gate` before every new operation.
+  A running operation always finishes. The next one does not start while a better-priority request waits, while
+  the app is granted to someone else, or once another production has waited longer than `max_hold_while_waiting_s`.
+  A waiting AE/PS request is granted as soon as no operation runs. An `uncertain` operation lease still blocks
+  until `session.py recover --app` resolves it, because the application may still be executing.
+- **Session ownership.** Every Codex thread shares the app-server pid. A Codex thread whose last turn ended more
+  than 2 h ago (`SPLICE87_CODEX_THREAD_GONE_S`) no longer owns its leases, though the pid lives on. `session.py`
+  treats them as stale, so the existing claim takeover and `recover` work per session. A thread with an open turn
+  owns its leases however quiet it is.
+- **Measured budgets.** Time is measured from the claim. Tokens are measured from the Codex rollout or the Claude Code
+  transcript (recorded by the PreToolUse hook). `--tokens` is used only when nothing can be measured. Besides the
+  phase budgets, the whole hold has a measured budget (`lease_budget`: 90 min / 600K tokens). Over it, with anyone
+  waiting, the holder is preempted.
+- **Hooks.** `install-hook --settings <claude config>/settings.json` adds PreCompact and the Premiere PreToolUse
+  hook. `install-hook --codex --settings <codex home>/hooks.json` adds PreCompact for Codex. Both keep every
+  existing hook and setting and write a one-time `.bak-adobe-scheduler` backup. The hooks call the script through
+  `~/.agents/skills/splice87`, so a runtime switch never breaks them. They do nothing when the link is absent.
+
 ## Limits
 
-- After Effects and Photoshop leases are per operation. The scheduler waits for them but releases only the Premiere
-  lease, which is the long-lived one.
+- After Effects and Photoshop leases are per operation. The scheduler gates new operations and never releases one.
 - Releasing the lease does not close the holder's project in Premiere. The next holder opens its own project
   through `session.py startup` (`references/app-lifecycle.md`).
-- Sessions that bypass the scheduler and the lease are not stopped. This is cooperation between SPLICE87 sessions,
-  not a security boundary.
+- A process that talks to Premiere without `premiere_client.py` or the hooked connector tools is not stopped. The
+  gates guard SPLICE87's own paths; they are not a security boundary.
 
 `adobe_scheduler.py status [--json]` shows the holder, idle time, phase and budget, whether its lease is safely
 releasable, and the queue.
