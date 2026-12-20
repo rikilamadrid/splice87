@@ -326,6 +326,10 @@ def application_operation(app, output_dir, reserve=512 * 1024**2, estimate=None,
         storage_check('/', reserve, storage_plan.HEADROOM + int(estimate['scratch_bytes'] * storage_plan.MARGIN))
         if scratch and Path(scratch).exists():
             storage_check(scratch, reserve, storage_plan.HEADROOM // 2 + int(estimate['scratch_bytes'] * storage_plan.MARGIN))
+    import adobe_scheduler  # no new operation while a better-priority or long-waiting production queues for this app
+    refusal = adobe_scheduler.op_gate(app, env, output_dir)
+    if refusal:
+        raise AdobeError('Adobe scheduler: ' + refusal)
     import resource_broker
     import power_assertion
     res = dict({'cores': 1.0, 'mem_gb': 0.5}, **(resources or {}))

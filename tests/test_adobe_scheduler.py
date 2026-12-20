@@ -309,8 +309,194 @@ class Hook(Base):
             self.run_as(self.holder(), "install-hook", "--settings", settings)
         doc = json.loads(settings.read_text())
         self.assertEqual(len(doc["hooks"]["PreCompact"]), 1)
-        self.assertIn("adobe_scheduler.py precompact", json.dumps(doc))
+        self.assertEqual(len(doc["hooks"]["PreToolUse"]), 1)
+        self.assertEqual(doc["hooks"]["PreToolUse"][0]["matcher"], "mcp__premiere-connector__.*")
+        self.assertIn('"$f" precompact', doc["hooks"]["PreCompact"][0]["hooks"][0]["command"])
+
+    def test_install_hook_preserves_existing_hooks_and_settings(self):
+        settings = self.root / "settings.json"
+        existing = {"model": "opus", "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
+            {"type": "command", "command": "/x/agent-pretool-guard"}]}], "Stop": [{"hooks": [{"type": "command", "command": "s"}]}]}}
+        settings.write_text(json.dumps(existing))
+        self.run_as(self.holder(), "install-hook", "--settings", settings)
+        doc = json.loads(settings.read_text())
+        self.assertEqual(doc["model"], "opus")
+        self.assertEqual(doc["hooks"]["Stop"], existing["hooks"]["Stop"])
+        self.assertEqual(doc["hooks"]["PreToolUse"][0], existing["hooks"]["PreToolUse"][0])
+        self.assertEqual(len(doc["hooks"]["PreToolUse"]), 2)
+        self.assertEqual(json.loads((self.root / "settings.json.bak-adobe-scheduler").read_text()), existing)
+
+    def test_codex_hooks_file_gets_precompact_only(self):
+        hooks = self.root / "hooks.json"
+        hooks.write_text(json.dumps({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "s"}]}]}}))
+        self.run_as(self.holder(), "install-hook", "--settings", hooks, "--codex")
+        doc = json.loads(hooks.read_text())
+        self.assertIn("PreCompact", doc["hooks"])
+        self.assertNotIn("PreToolUse", doc["hooks"])
+
+    def test_hook_command_runs_from_a_shell_and_is_silent_without_the_link(self):
+        cmd = self.A.hook_command("precompact")
+        r = subprocess.run(["/bin/sh", "-c", cmd], input="{}", capture_output=True, text=True,
+                           env={**os.environ, "HOME": str(self.root)})
+        self.assertEqual(r.returncode, 0)
+        self.assertEqual(r.stdout, "")
 
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WriteBoundary(Base):
+    def test_a_writer_without_the_lease_is_refused(self):
+        annecy, other = self.holder(thread="a"), self.holder(thread="b")
+        self.hold_premiere(annecy, self.annecy)
+        self.assertIn("held by", self.A.write_gate(other, "add_clip", self.ns))
+        self.assertIsNone(self.A.write_gate(annecy, "add_clip", self.annecy))
+
+    def test_no_lease_no_queue_never_refuses(self):
+        self.assertIsNone(self.A.write_gate(self.holder(), "add_clip", self.annecy))
+
+    def test_grant_holds_the_boundary_for_the_grantee(self):
+        a, b = self.holder(thread="a"), self.holder(thread="b")
+        self.request(b, self.ns, "urgent")
+        self.assertIn("granted to NS001", self.A.write_gate(a, "add_clip", self.annecy))
+
+    def test_preempted_holder_past_grace_may_only_save(self):
+        annecy, ns = self.holder(thread="a"), self.holder(thread="b")
+        self.hold_premiere(annecy, self.annecy)
+        self.mutate(annecy, self.annecy, ago_s=5)
+        self.request(ns, self.ns, "urgent")
+        q = self.queue(); q["occupancy"]["7"]["preempt"]["at"] = "2000-01-01T00:00:00+00:00"
+        self.S.save(self.A.queue_path(), q)
+        self.assertIn("past the grace", self.A.write_gate(annecy, "add_clip", self.annecy))
+        self.assertIsNone(self.A.write_gate(annecy, "save_project", self.annecy))
+
+    def test_pretool_hook_denies_a_foreign_mutation_and_ignores_reads(self):
+        annecy, other = self.holder(thread="a"), self.holder(thread="b")
+        self.hold_premiere(annecy, self.annecy)
+        for tool, denied in (("mcp__premiere-connector__add_clip", True), ("mcp__premiere-connector__get_status", False),
+                             ("Bash", False)):
+            with mock.patch("sys.stdin", io.StringIO(json.dumps({"tool_name": tool}))):
+                rc, out = self.run_as(other, "pretool")
+            self.assertEqual(rc, 0)
+            self.assertEqual('"deny"' in out, denied, (tool, out))
+
+    def test_pretool_records_the_transcript_for_measured_tokens(self):
+        env = self.holder(harness="claude-code")
+        tr = self.root / "t.jsonl"
+        rows = [{"message": {"id": "m1", "usage": {"input_tokens": 100, "cache_creation_input_tokens": 50,
+                                                    "cache_read_input_tokens": 9999, "output_tokens": 10}}},
+                {"message": {"id": "m1", "usage": {"input_tokens": 100, "output_tokens": 10}}},
+                {"message": {"id": "m2", "usage": {"input_tokens": 5, "output_tokens": 5}}}]
+        tr.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+        with mock.patch("sys.stdin", io.StringIO(json.dumps({"tool_name": "mcp__premiere-connector__add_clip",
+                                                             "transcript_path": str(tr)}))):
+            self.run_as(env, "pretool")
+        self.assertEqual(self.A.tokens_of(env), 170)
+        self.assertEqual(self.A.tokens_of(env, reported=1), 170)      # measured beats reported
+
+
+class MeasuredHoldBudget(Base):
+    def test_hold_token_budget_preempts_without_any_report(self):
+        thread = "01a29308-a79a-70e2-930e-59a73c6ae3b7"
+        annecy, ns = self.holder(thread=thread), self.holder(thread="b")
+        d = Path(annecy["config_dir"]) / "sessions" / "2026" / "12" / "20"
+        d.mkdir(parents=True)
+        roll = d / f"rollout-x-{thread}.jsonl"
+        def usage(n):
+            roll.write_text(json.dumps({"type": "event_msg", "payload": {"type": "task_started"}}) + "\n" +
+                            json.dumps({"type": "event_msg", "payload": {"type": "token_count", "info": {
+                                "total_token_usage": {"input_tokens": n, "cached_input_tokens": 0, "output_tokens": 0}}}}) + "\n")
+        usage(10_000)
+        self.hold_premiere(annecy, self.annecy)
+        self.mutate(annecy, self.annecy, ago_s=5)
+        usage(10_000 + 979_292)
+        self.request(ns, self.ns)
+        self.assertIn("hold budget", self.queue()["occupancy"]["7"]["preempt"]["reason"])
+
+
+class SessionOwnership(Base):
+    def rollout(self, env, events, age_s):
+        d = Path(env["config_dir"]) / "sessions" / "2026" / "12" / "20"
+        d.mkdir(parents=True, exist_ok=True)
+        p = d / f"rollout-x-{env['thread_id']}.jsonl"
+        p.write_text("".join(json.dumps({"type": "event_msg", "payload": {"type": e}}) + "\n" for e in events))
+        t = time.time() - age_s
+        os.utime(p, (t, t))
+
+    def test_a_finished_long_silent_codex_thread_does_not_own_its_lease_although_the_pid_lives(self):
+        env = self.holder(thread="01a29308-a79a-70e2-930e-59a73c6ae3b7")
+        self.rollout(env, ["task_started", "task_complete"], age_s=3 * 3600)
+        self.assertFalse(self.S.alive(env))
+        self.assertIn("shared app-server pid", self.S.gone(env))
+        self.hold_premiere(env, self.annecy)
+        self.assertEqual(self.S.lease_state(self.S.PREMIERE_LEASE, self.holder(thread="01a29306-fb75-7011-a94e-55c55eebab32"))[0], "stale")
+
+    def test_an_open_turn_owns_its_lease_however_quiet(self):
+        env = self.holder(thread="01a29308-a79a-70e2-930e-59a73c6ae3b7")
+        self.rollout(env, ["task_started"], age_s=5 * 3600)
+        self.assertTrue(self.S.alive(env))
+
+    def test_idle_codex_turn_with_saved_project_is_released_for_a_waiter(self):
+        env, ns = self.holder(thread="01a29308-a79a-70e2-930e-59a73c6ae3b7"), self.holder(thread="b")
+        self.rollout(env, ["task_started", "task_complete"], age_s=400)
+        self.hold_premiere(env, self.annecy)
+        self.mutate(env, self.annecy, ago_s=60)            # recent Premiere change, but the turn has ended
+        self.save_project(self.annecy, ago_s=30)
+        self.request(ns, self.ns)
+        self.assertFalse(self.S.PREMIERE_LEASE.exists())
+
+
+class OperationApps(Base):
+    def op_lease(self, env, app="after-effects", state="running"):
+        self.S.save(self.S.application_lease_path(app), {"holder": env, "project": str(self.ns), "generation": "g",
+                                                         "claimed_at": self.S.now(), "state": state, "app": app})
+
+    def test_no_new_operation_while_a_better_priority_production_waits(self):
+        a, b = self.holder(thread="a"), self.holder(thread="b")
+        self.op_lease(a)
+        rc, out = self.run_as(b, "request", "--project", self.annecy, "--apps", "after-effects", "--priority", "urgent")
+        self.assertIsNotNone(self.A.op_gate("after-effects", a, self.ns))   # a cannot start its next operation
+        self.S.application_lease_path("after-effects").unlink()           # its running operation finishes
+        self.A.run_tick()
+        row = [r for r in self.queue()["requests"] if self.S.same_process(r["holder"], b)][0]
+        self.assertEqual(row["state"], "granted")
+        self.assertIsNone(self.A.op_gate("after-effects", b, self.annecy))
+        self.assertEqual([r for r in self.queue()["requests"] if r["id"] == row["id"]][0]["state"], "claimed")
+
+    def test_equal_priority_waiter_is_not_starved_past_the_hold_budget(self):
+        a, b = self.holder(thread="a"), self.holder(thread="b")
+        self.run_as(b, "request", "--project", self.annecy, "--apps", "photoshop")
+        q = self.queue(); q["requests"][0]["requested_at"] = "2000-01-01T00:00:00+00:00"; q["requests"][0]["state"] = "waiting"
+        self.op_lease(a, "photoshop")              # keep it from being granted for this check
+        self.S.save(self.A.queue_path(), q)
+        self.assertIn("has waited", self.A.op_gate("photoshop", a, self.ns))
+
+    def test_empty_queue_never_refuses_an_operation(self):
+        self.assertIsNone(self.A.op_gate("after-effects", self.holder(), self.ns))
+
+    def test_application_operation_enforces_the_gate(self):
+        import adobe_common
+        a, b = self.holder(thread="a"), self.holder(thread="b")
+        self.run_as(b, "request", "--project", self.annecy, "--apps", "after-effects", "--priority", "urgent")
+        with mock.patch.object(self.S, "environment", lambda override=None: a), \
+                mock.patch.object(self.S, "require_authorised", lambda env: True), \
+                mock.patch.object(adobe_common, "storage_check", lambda *x, **k: None):
+            with self.assertRaises(adobe_common.AdobeError) as e:
+                with adobe_common.application_operation("after-effects", self.root / "out"):
+                    pass
+        self.assertIn("Adobe scheduler", str(e.exception))
+
+
+class SaveCheckpoint(Base):
+    def test_premiere_client_checkpoints_after_a_save_without_the_agent(self):
+        import premiere_client as client
+        env = self.holder(thread="a")
+        self.hold_premiere(env, self.annecy)
+        conn = client.Client("node", "server", [], project=self.annecy)
+        with mock.patch.object(client, "session_environment", lambda: env), \
+                mock.patch.object(conn, "_request", lambda *a, **k: (time.sleep(0.05), self.save_project(self.annecy), "ok")[2]):
+            self.assertEqual(conn.request("tools/call", {"name": "save_project"}), "ok")
+        ck = json.loads((self.annecy / ".film-editor/scheduler/checkpoint.json").read_text())
+        self.assertEqual(ck["kind"], "save")
+        self.assertTrue(ck["safe"], ck)                      # the save came after the recorded mutation
