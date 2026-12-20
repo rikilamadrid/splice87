@@ -11,6 +11,8 @@ project was open). See references/app-lifecycle.md.
   app_lifecycle.py status   --project ROOT        Premiere running? connector? open projects? agent installed?
   app_lifecycle.py ensure   --project ROOT --expect-project "Film.prproj" [--no-create] [--wait 180]
   app_lifecycle.py agent    status | install --zxp PATH      the connector's auto-start agent (Premiere closed)
+  app_lifecycle.py yield-disposable --project ROOT --expect-project "Fixture.prproj"
+      Back up, save and close an idle, owned fixture and release its Premiere lease.
   app_lifecycle.py quit     --project ROOT        quit Premiere only when every open project is this session's own
   app_lifecycle.py quit     --project ROOT --saved-project FILE --saved-sha256 SHA256
       After verifying a fresh native save, quit with the existing leases and verify that the saved bytes survive.
@@ -25,6 +27,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import premiere_client as pc  # noqa: E402
+import production_roots as production_storage  # noqa: E402
 
 APPS = {"premiere": "Adobe Premiere Pro", "after-effects": "Adobe After Effects",
         "photoshop": "Adobe Photoshop", "media-encoder": "Adobe Media Encoder"}
@@ -319,6 +322,77 @@ def verify_quit_save(path, expected):
     return after
 
 
+
+def yield_disposable(root, expect, conn, rec, is_running=None):
+    """Checkpoint a settled disposable build, close its exact document and release Adobe."""
+    import lifecycle
+    import session
+    from storage import load_policy, sha256_file
+
+    root = Path(root).resolve()
+    marker = root / ".film-editor" / "DISPOSABLE"
+    if fake_boundary() or marker.is_symlink() or not marker.is_file():
+        raise Refused("disposable handoff requires the real app and an explicit fixture marker")
+    if lifecycle.is_protected(root, load_policy()):
+        raise Refused("a protected production cannot yield as a disposable fixture")
+    if production_storage.storage_pauses(root):
+        raise Refused("fixture storage requires reconciliation before a verified save")
+    volumes = production_storage.MountedStorage(root, [marker])
+    volumes.check()
+    require_saved_quit_leases(root)
+    env = session.environment()
+    state, lease = session.lease_state(session.PREMIERE_LEASE, env)
+    generation = (lease or {}).get("generation")
+    if state != "mine" or not isinstance(generation, int):
+        raise Refused("disposable handoff requires a current, generation-checked Premiere lease")
+    if session.inflight_operations(root, strict=True):
+        raise Refused("native operations remain unconfirmed; preserve the lease for reconciliation")
+    project = resolve_project(root, expect)
+    expected = norm(project)
+    if expected not in own_projects(root):
+        raise Refused("the expected disposable project has no verified lifecycle ownership")
+
+    def verify_active():
+        connected, info = conn.state(wait=10)
+        documents = (info or {}).get("openProjects")
+        if (not connected or not isinstance(documents, list) or len(documents) != 1
+                or open_paths(info) != [expected] or not info.get("path") or norm(info["path"]) != expected):
+            raise Refused("the expected disposable project must be the sole, active Premiere document")
+
+    verify_active()
+    evidence = Path(tempfile.mkdtemp(prefix="disposable-handoff-", dir=marker.parent))
+    backup = evidence / project.name
+    before = sha256_file(project)
+    shutil.copy2(project, backup)
+    if sha256_file(backup) != before or sha256_file(project) != before:
+        raise Refused("pre-save backup differs from the disposable project")
+    require_saved_quit_leases(root)
+    if session.inflight_operations(root, strict=True):
+        raise Refused("native operations remain unconfirmed; preserve the lease for reconciliation")
+    verify_active()
+    volumes.check("save")
+    saved = conn.call("save_project")
+    if not isinstance(saved, dict) or saved.get("success") is not True:
+        raise Refused("Premiere did not confirm the disposable save")
+    verify_active()
+    if not project.stat().st_size:
+        raise Refused("the saved disposable project is empty")
+    digest = sha256_file(project)
+    verify_quit_save(project, digest)
+    receipt = {"project": str(project), "backup": str(backup), "backup_sha256": before,
+               "saved_sha256": digest, "state": "saved"}
+    receipt_file = evidence / "handoff.json"
+    receipt_file.write_text(json.dumps(receipt, indent=2) + "\n")
+    volumes.check()
+    quit_premiere(root, conn, rec, is_running, saved_project=project, saved_sha256=digest)
+    outcome = session.release_one(session.PREMIERE_LEASE, env, root, expected_generation=generation)
+    if outcome not in ("mine", "free"):
+        raise Refused(f"Premiere closed but the lease could not be released ({outcome})")
+    receipt["state"] = "released"
+    receipt_file.write_text(json.dumps(receipt, indent=2) + "\n")
+    return receipt_file
+
+
 def quit_premiere(root, conn, rec, is_running=None, *, saved_project=None, saved_sha256=None):
     """Quit only when Premiere provably holds nothing but this production's own projects, through the connector's
     quit_app (ExtendScript app.quit() behind an allow-list of the paths Premiere itself reported). Unknown state,
@@ -426,6 +500,9 @@ def main(argv=None):
     e = sub.add_parser("ensure"); e.add_argument("--project", required=True); e.add_argument("--expect-project", required=True)
     e.add_argument("--no-create", action="store_true"); e.add_argument("--wait", type=float, default=180.0)
     g = sub.add_parser("agent"); g.add_argument("action", choices=["status", "install"]); g.add_argument("--zxp")
+    y = sub.add_parser("yield-disposable")
+    y.add_argument("--project", required=True)
+    y.add_argument("--expect-project", required=True)
     q = sub.add_parser("quit"); q.add_argument("--project", required=True)
     q.add_argument("--saved-project", help="exact active .prproj after a verified save")
     q.add_argument("--saved-sha256", help="expected SHA-256 of that saved project")
@@ -451,6 +528,8 @@ def main(argv=None):
                        "active": (info or {}).get("path"), "open": open_paths(info)}
             elif a.cmd == "ensure":
                 out = ensure_project(a.project, a.expect_project, conn, rec, create=not a.no_create, wait=a.wait)
+            elif a.cmd == "yield-disposable":
+                out = {"action": "released", "receipt": str(yield_disposable(a.project, a.expect_project, conn, rec))}
             else:
                 out = quit_premiere(a.project, conn, rec, saved_project=a.saved_project, saved_sha256=a.saved_sha256)
     except Refused as r:
@@ -459,7 +538,7 @@ def main(argv=None):
     except pc.ClientError as c:
         print(json.dumps({"refused": str(c)}))
         return 5 if c.code == 2 else c.code       # a server-side error is a connector failure, not a refusal
-    except (subprocess.CalledProcessError, OSError) as e:
+    except (subprocess.SubprocessError, OSError, ValueError, production_storage.Unavailable) as e:
         print(json.dumps({"refused": f"launch or tool failure: {e}"}))
         return 5
     print(json.dumps(out, indent=1))

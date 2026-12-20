@@ -6,7 +6,7 @@ The software checks have synthetic or fake-connector evidence. This plan records
 
 - **Who and when:** the designated native operator (the session that holds the Premiere lease), only when no real production is active and the director has said the application is free. Engineering sessions only prepare and review.
 - **Disposable only:** a throwaway production with `.film-editor/DISPOSABLE` present and `native_build.py --disposable`. Media is synthetic or copies (never the only copy of anything). Start from a quit Premiere with no other project open; stop at the first unexpected dialog.
-- **Stop rules:** any exit 8 (host or storage pause) is a result, not a failure to retry; do not recycle the application without the director. Never force `--force-production`. No updating the installed skill, no release actions.
+- **Stop rules:** Treat exit 8 as a pause. A memory pause in a marked disposable build with `--save` records the report first, then attempts a guarded save, quit and Premiere lease release for production. A storage pause or unconfirmed native operation requires reconciliation before touching the app. Never force `--force-production`. No updating the installed skill, no release actions.
 - **Evidence:** for each step save the command, its exit status (not a filtered excerpt), the journal (`.film-editor/builds/*.jsonl`) and the report JSON into `.film-editor/native-acceptance/<step>/`. A step passes only on its recorded exit status and artifacts. Run every command with `scripts/run_status.py` (or plainly, with `$?` captured on the next line); never pipe a test or build through `tail`, `grep` or `head` and read the pipe's status.
 
 ## 1. Fixture
@@ -39,7 +39,7 @@ Plan with: 12 clips of one moving source (2 of them with Volume curves reaching 
 1. Fill in the table of results per step (pass / fail / changed) in `.film-editor/native-acceptance/RESULTS.md` with the SHA-256 of the plan and the version of the skill under test.
 2. Each failure becomes an issue or a code change with the recorded evidence; no rule is silently loosened to make a step pass.
 3. Update issue #47: move each passing capability from "synthetic-tested" to "native-tested". A capability becomes "production-proven" only after it has run on a real production and its evidence is attached there.
-4. Quit nothing, install nothing, release nothing: integration, release and installation belong to the maintainer who owns releases.
+4. Yield the disposable fixture before ending the test session. Run `app_lifecycle.py yield-disposable --project ROOT --expect-project "Fixture.prproj"` if the build did not already yield it. Verify the receipt under `.film-editor/disposable-handoff-*/handoff.json`. The operator must own both leases and the fixture must be the sole open document. A refused save or quit retains ownership for reconciliation. Integration, releases and installation belong to the release maintainer.
 
 ## 4. Offline preparation and evidence
 

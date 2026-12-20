@@ -1274,12 +1274,15 @@ def cmd_claim(a):
     return 0
 
 
-def release_one(path, env, project):
-    """Give up a lease this session holds. Never removes a lease held, or left, by another session."""
+def release_one(path, env, project, *, expected_generation=None):
+    """Release our lease, optionally pinned to the checked project and generation."""
     refuse_real_state(path)
     with locked(path):
         state, lease = lease_state(path, env)
         if state == "mine":
+            if expected_generation is not None and (lease.get("project") != str(project)
+                                                    or lease.get("generation") != expected_generation):
+                return "changed"
             path.unlink(missing_ok=True)
             log_event(project, {"event": "release", "lease": path.name, "by": env, "generation": lease.get("generation")})
     return state
