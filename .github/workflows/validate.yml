@@ -2,6 +2,7 @@ name: validate
 
 on:
   push:
+    branches: [main]      # a PR branch is validated once, by its pull_request run
   pull_request:
 
 permissions:
@@ -62,28 +63,14 @@ jobs:
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.before != '0000000000000000000000000000000000000000'
         run: python3 tools/identity_guard.py "${{ github.event.before }}..${{ github.sha }}"
         working-directory: splice87
-      - name: Lease recovery (isolated data home; real zombie process, no Adobe app)
-        run: python3 splice87/tests/test_lease_recovery.py
-      - name: Lifecycle (fake app boundary; no Adobe app)
-        run: python3 splice87/tests/test_app_lifecycle.py
       - name: Structure, installer, adapters, dependencies, publication scan
         run: python3 splice87/tests/test_skill.py
-      - name: "Studio Experience: router, onboarding, status and resume"
-        run: python3 splice87/tests/test_studio_experience.py
-      - name: "Orchestration hand-off: approvals, modes, prechecks, retention surfacing (synthetic files)"
-        run: python3 splice87/tests/test_handoff.py
-      - name: "Orchestration hand-off, native route after Build: review to archive (generated export, operator receipts stood in, fake app boundary)"
-        run: python3 splice87/tests/test_handoff_native_route.py
-      - name: "Orchestration hand-off, end to end: idea to archive on the independent route (synthetic media, melt stand-in, interrupted render and resume)"
-        run: python3 splice87/tests/test_handoff_e2e.py
       - name: End-to-end smoke test on synthetic media
         run: python3 splice87/tests/test_smoke.py
       - name: Audio scripts
         run: python3 splice87/tests/test_audio.py
       - name: Production capabilities on synthetic media
         run: python3 splice87/tests/test_production.py
-      - name: Documentary coverage and playable review evidence
-        run: python3 splice87/tests/test_coverage_checkpoint.py
       - name: Story QA and title hold on the decoded export (generated ffmpeg title fixtures)
         run: |
           python3 splice87/tests/test_story_review.py
@@ -105,8 +92,6 @@ jobs:
           python3 splice87/tests/test_photos_verify.py
       - name: Media intelligence (catalogue, fake PhotoKit fetch, triage, boundaries, transcription, sheets)
         run: python3 splice87/tests/test_media_intelligence.py
-      - name: Visual search (fake Vision helper; keyframes with ffmpeg)
-        run: python3 splice87/tests/test_visual_search.py
       - name: "Creative Lab: motion lifecycle, transition and recipe selection, sound plans (renders skip off macOS)"
         run: |
           python3 splice87/tests/test_motion_lifecycle.py
@@ -174,20 +159,6 @@ jobs:
           python3 splice87/tests/test_production_roots.py
           python3 splice87/tests/test_production_migrate.py
           python3 splice87/tests/test_scratch.py
-      - name: Production lifecycle (synthetic productions and vault)
-        run: python3 splice87/tests/test_lifecycle.py
-      - name: Song manifest and title consistency (synthetic songs, fake whisper-cli)
-        run: python3 splice87/tests/test_song_manifest.py
-      - name: Reframing planner and continuity advisory (synthetic boxes)
-        run: python3 splice87/tests/test_reframe.py
-      - name: Delivery package, frame candidates and cover composition (synthetic media)
-        run: python3 splice87/tests/test_delivery.py
-      - name: Cleanup plans, fail-closed apply, verify and recovery (synthetic productions and vault)
-        run: python3 splice87/tests/test_cleanup.py
-      - name: Reference conformance gate (synthetic fingerprints and generated colour-bar clips)
-        run: python3 splice87/tests/test_reference_gate.py
-      - name: SPLICE87 Studio generator (no render on Linux)
-        run: python3 splice87/tests/test_studio.py
       - name: Project Independence (production model, backend manifests, discovery and planning; fake PATH, no app)
         run: |
           python3 splice87/tests/test_production_model.py
@@ -197,12 +168,7 @@ jobs:
           python3 splice87/tests/test_backend_switching.py
           python3 splice87/tests/test_licences.py
           python3 splice87/tests/test_backend_safety.py
-      - name: Source conform (generated frame-numbered ffmpeg fixtures; the MLT cases skip without melt)
-        run: python3 splice87/tests/test_source_conform.py
-      - name: Release gate logic
-        run: python3 splice87/tests/test_release_gate.py
-      - name: Worktree lifecycle tool (throwaway repositories)
-        run: python3 splice87/tests/test_worktrees.py
+      # Every unittest module runs here once; only the six files with their own runners keep a step above.
       - name: Whole suite in one process (test isolation)
         run: python3 -m unittest discover -s splice87/tests
       - name: Shell syntax
