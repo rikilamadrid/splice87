@@ -35,7 +35,9 @@ Safety rules (enforced, not advisory):
   in the last 60 minutes (may be in use), harness task transcripts.
 - Symlinks are never followed or deleted.
 
-Policy: FILM_EDITOR_STORAGE_POLICY, else FILM_EDITOR_HOME/storage-policy.json, else the defaults in DEFAULT_POLICY
+Policy: FILM_EDITOR_STORAGE_POLICY, else FILM_EDITOR_HOME/storage-policy.json, else the defaults in DEFAULT_POLICY.
+A policy that names "host_policy" (the workstation's storage-policy.json) takes its free-space floor from there: one
+number, one place; the tiers below are raised to it, never lowered
 (tiers healthy >= 80 GB, warning < 60, restricted < 40, critical < 25 GB free on the internal volume; disk-intensive
 jobs are refused at restricted and critical unless --override is given). Free space is read with statvfs (what the
 filesystem can allocate), never summed with du.
@@ -117,6 +119,40 @@ def policy_path():
     return Path(env).expanduser() if env else home_dir() / "storage-policy.json"
 
 
+def apply_host_policy(pol):
+    """One numeric source for the internal free-space floor. When the policy names a workstation policy file
+    (`"host_policy": "~/.nomad87/storage-policy.json"`), its `permanent_minimum_free_gib` (else
+    `thresholds_gib.critical`) is the least free space at which disk-intensive jobs are still admitted: the
+    refusing tier can be raised by it, never lowered. Its maintenance and warning levels raise `healthy` and
+    `warning` the same way. A named host policy that cannot be read is an error, never silently ignored: the floor
+    it carries is the director's minimum. Records where the numbers came from in pol["host_floor"]."""
+    ref = pol.get("host_policy")
+    if not ref:
+        return pol
+    f = Path(os.path.expanduser(str(ref)))
+    try:
+        host = json.loads(f.read_text())
+    except (OSError, ValueError) as e:
+        raise SystemExit(f"storage policy names host policy {f}, which cannot be read: {e}")
+    th = host.get("thresholds_gib") or {}
+    floor = host.get("permanent_minimum_free_gib", th.get("critical"))
+    if not isinstance(floor, (int, float)) or floor < 0:
+        raise SystemExit(f"host policy {f} has no usable permanent_minimum_free_gib or thresholds_gib.critical")
+    t = pol["tiers_gb"]
+    refusing = [k for k in ("restricted", "critical") if k in pol["refuse_at"]] or ["restricted"]
+    top = refusing[0] if "restricted" in refusing else refusing[-1]
+    t[top] = max(t[top], floor)
+    if top == "critical":
+        t["restricted"] = max(t["restricted"], t["critical"])
+    for key, host_key in (("warning", "warning"), ("healthy", "maintenance")):
+        if isinstance(th.get(host_key), (int, float)):
+            t[key] = max(t[key], th[host_key])
+    t["warning"] = max(t["warning"], t["restricted"])
+    t["healthy"] = max(t["healthy"], t["warning"])
+    pol["host_floor"] = {"gib": floor, "source": str(f), "refusing_tier": top}
+    return pol
+
+
 def load_policy(path=None):
     """The storage policy: DEFAULT_POLICY with the policy file's keys merged one level deep. An unreadable policy
     file is an error, never silently the defaults."""
@@ -132,6 +168,7 @@ def load_policy(path=None):
                 pol[k].update(v)
             else:
                 pol[k] = v
+    apply_host_policy(pol)
     t = pol["tiers_gb"]
     if not (t["healthy"] >= t["warning"] >= t["restricted"] >= t["critical"] >= 0):
         raise SystemExit(f"storage policy tiers must satisfy healthy >= warning >= restricted >= critical >= 0: {t}")

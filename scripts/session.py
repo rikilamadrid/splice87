@@ -1234,6 +1234,11 @@ def cmd_claim(a):
         if state == "held" or port_owner(env)["state"] in ("other", "unknown"):
             print("BLOCKED: Premiere is in use by another session (lease or port 8095), or the port cannot be checked. Only one session may edit.")
             return 2
+        import adobe_scheduler           # priority queue and automatic handover; silent while nobody queues
+        refusal = adobe_scheduler.claim_refusal(env, project)
+        if refusal:
+            print(refusal)
+            return 2
     ack = bool(getattr(a, "acknowledge_inflight", False))
     if a.premiere and not ack:
         pstate, please = lease_state(PREMIERE_LEASE, env)
@@ -1260,6 +1265,8 @@ def cmd_claim(a):
             pgen = claim_one(PREMIERE_LEASE, env, project, a.note, ack, already_locked=True)
             if pgen is None:
                 return 2
+        import adobe_scheduler
+        adobe_scheduler.claimed(env, project, pgen)
     else:
         gen = claim_one(project_lease, env, project, a.note, ack)
         if gen is None:
