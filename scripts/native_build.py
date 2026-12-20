@@ -1528,8 +1528,9 @@ class Builder:
     def lookup(self, src, path=None):
         """Project items named `src`. find_project_items reports {name, nodeId, type, bin?, mediaPath?, offline?}
         and no size. With the plan's local `path` an item is reusable when its mediaPath resolves to the same file
-        (realpath), or to another file on disk of the same size. An offline item, one without a media path or whose
-        file is gone is not reusable, and neither is one from a different file: stop rather than import a duplicate."""
+        (realpath), or to another file on disk with identical content (size, then SHA-256). An offline item, one
+        without a media path or whose file is gone is not reusable, and neither is one from a different file: stop
+        rather than import a duplicate."""
         candidates = [h for h in self.call("find_project_items", query=src) if h.get("type") != "bin"]
         if src in self.canonical_sources:
             key = unicodedata.normalize("NFC", src).casefold()
@@ -1548,10 +1549,16 @@ class Builder:
                     raise BuildError(f"the project item {src!r} is not reusable ({'offline' if h.get('offline') else 'no readable media path'}"
                                      f"{': ' + mp if mp else ''}): relink or remove it in Premiere. Not importing a "
                                      "duplicate", 2)
-                if os.path.realpath(mp) != os.path.realpath(path) and (os.path.getsize(mp) != size
-                                                                      or file_sha256(mp) != file_sha256(path)):
-                    raise BuildError(f"the project already holds {src!r} from {mp} ({os.path.getsize(mp)} bytes), not "
-                                     f"{path} ({size} bytes): rename one so the plan names one item", 2)
+                if os.path.realpath(mp) != os.path.realpath(path):
+                    held = os.path.getsize(mp)
+                    if held != size:
+                        why = f"{held} bytes, not {size}"
+                    elif file_sha256(mp) != file_sha256(path):
+                        why = f"same size, {held} bytes, but different content"
+                    else:
+                        continue
+                    raise BuildError(f"the project already holds {src!r} from {mp}, a different file than {path} "
+                                     f"({why}): rename one so the plan names one item", 2)
         return hits
 
     def node(self, src, path=None, bin_path=None):

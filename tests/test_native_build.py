@@ -354,8 +354,15 @@ class PremiereNameCollision(unittest.TestCase):
 
     def test_an_existing_item_from_a_same_size_different_file_is_not_reused(self):
         self.assertEqual(self.files["shed"].stat().st_size, self.files["mirror"].stat().st_size)
-        with self.assertRaisesRegex(nb.BuildError, "already holds"):
+        with self.assertRaisesRegex(nb.BuildError, "already holds .*different content"):
             self.lookup_against(self.files["shed"])
+
+    def test_an_existing_item_from_a_different_size_file_is_not_reused(self):
+        other = self.tmp / "longer" / "composition.mov"
+        other.parent.mkdir()
+        other.write_bytes(b"L" * 8192)
+        with self.assertRaisesRegex(nb.BuildError, "already holds .*8192 bytes, not 4096"):
+            self.lookup_against(other)
 
     def test_an_existing_item_from_an_identical_copy_is_reused(self):
         copy = self.tmp / "copy.mov"
