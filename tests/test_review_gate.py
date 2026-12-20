@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 SKILL = Path(__file__).resolve().parents[1]
@@ -113,6 +114,23 @@ class ProofBeforeProduction(Base):
         rec = self.gate(self.cut, "proof", proof_max=5)
         self.assertTrue(any("a proof is short" in m for m in rec["missing"]), rec["missing"])
 
+    def test_unknown_duration_is_not_a_short_proof(self):
+        """No ffprobe (or not media): the length check refuses instead of waving the file through."""
+        self.attest_all(self.proof, "proof")
+        with mock.patch.object(G, "duration", lambda p: None):
+            rec = self.gate(self.proof, "proof")
+            self.assertEqual(rec["verdict"], "REFUSED")
+            self.assertTrue(any("duration could not be read" in m for m in rec["missing"]), rec["missing"])
+            rc, out = run("waive-proof", "--project", self.root, "--by", "director", "--reason", "deadline",
+                          "--proof", self.proof, "--scope", "x")
+            self.assertEqual(rc, 2)
+            self.assertIn("could not be read", out)
+
+    def test_approving_a_missing_proof_is_a_message(self):
+        rc, _ = run("approve-proof", "--project", self.root, "--export", self.root / "nope.mp4", "--by", "d",
+                    "--basis", "ok", "--covers", "hook", "--scope", "x")
+        self.assertEqual(rc, 1)
+
     def test_waiver_still_names_a_short_proof_and_is_shown(self):
         rc, out = run("waive-proof", "--project", self.root, "--by", "director", "--reason", "deadline",
                       "--proof", self.root / "missing.mp4", "--scope", "x")
@@ -158,6 +176,20 @@ class MeasuredIsNotHeard(Base):
         self.attest_all(self.proof, "proof")
         rec = self.gate(self.proof, "proof", measured=None, skip_measure="no ffmpeg on this host")
         self.assertEqual(rec["verdict"], "REFUSED")
+
+    def test_a_failed_tool_never_reads_an_earlier_report(self):
+        """The measurement folder is keyed by the export's bytes, not the platform: a report left by an earlier run
+        must not stand in for a tool that failed this time."""
+        out = self.root / "m"
+        for sub, name in (("verify", "proof.qa.json"), ("audio", "proof.audio-qa.json")):
+            (out / sub).mkdir(parents=True)
+        (out / "verify" / "proof.qa.json").write_text(json.dumps({"verdict": "PASS", "results": []}))
+        (out / "audio" / "proof.audio-qa.json").write_text(json.dumps({"summary": {}, "problems": [],
+                                                                       "whole_file": []}))
+        with mock.patch.object(G, "run_tool", lambda args, timeout: (1, "crashed")):
+            m = G.measure(self.proof, out, "youtube")
+        self.assertEqual(m["verify_export"]["verdict"], "ERROR")
+        self.assertIn("error", m["audio_qa"])
 
     def test_technical_fail_blocks(self):
         self.attest_all(self.proof, "proof")
@@ -219,6 +251,14 @@ class Lessons(Base):
         self.assertEqual(doc["refusals"], 1)
         self.assertEqual(doc["productions"]["Film A"]["proof"], 1)
         self.assertGreaterEqual(next(r for r in doc["lessons"] if r["id"] == "L01")["caught_by_gate"], 1)
+
+    def test_without_a_register_the_seed_floors_still_apply(self):
+        """Before `lessons init` the gate must not run on an empty register that always passes."""
+        G.register_path().unlink()
+        rec = self.gate(self.proof, "proof")
+        self.assertEqual(rec["verdict"], "REFUSED")
+        self.assertTrue(any(m.startswith("L01") for m in rec["missing"]), rec["missing"])
+        self.assertFalse(G.register_path().exists())               # reading the seed writes nothing
 
     def test_shipped_seed_is_valid_and_generic(self):
         seed = json.loads(G.SEED.read_text())

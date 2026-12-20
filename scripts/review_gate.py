@@ -137,9 +137,14 @@ def locked_register():
 
 
 def load_register():
+    """The studio register; before `lessons init` the shipped seed floors apply (read, never written here), so a
+    fresh install is gated by the same studio lessons instead of an empty register that always passes."""
     path = register_path()
     if not path.is_file():
-        return {"schema": SCHEMA, "kind": "splice87/lessons", "lessons": []}
+        try:
+            return validate_register(json.loads(SEED.read_text()))
+        except (OSError, ValueError) as e:
+            raise SystemExit(f"no lesson register at {path} and the shipped seed {SEED} cannot be read: {e}")
     try:
         reg = json.loads(path.read_text())
     except ValueError as e:
@@ -253,8 +258,11 @@ def measure(export, out, platform, timeout=3600):
     out.mkdir(parents=True, exist_ok=True)
     res = {"verify_export": None, "audio_qa": None, "flags": []}
     vplat = platform if platform in ("youtube", "reel", "square") else "none"
-    rc, log = run_tool([HERE / "verify_export.py", export, out / "verify", "--platform", vplat], timeout)
     qa = out / "verify" / f"{Path(export).stem}.qa.json"
+    aq = out / "audio" / f"{Path(export).stem}.audio-qa.json"
+    for stale in (qa, aq):          # an earlier run (other platform) must not stand in for a tool that failed now
+        stale.unlink(missing_ok=True)
+    rc, log = run_tool([HERE / "verify_export.py", export, out / "verify", "--platform", vplat], timeout)
     try:
         doc = json.loads(qa.read_text())
         fails = [f"{r['check']}: {r['detail']}" for r in doc.get("results", []) if r.get("level") == "FAIL"]
@@ -263,7 +271,6 @@ def measure(export, out, platform, timeout=3600):
         res["verify_export"] = {"verdict": "ERROR", "fails": [f"verify_export.py exit {rc}: {log[-400:]}"]}
     aplat = platform if platform in ("youtube", "reel") else "none"
     rc, log = run_tool([HERE / "audio_qa.py", export, "--out", out / "audio", "--platform", aplat], timeout)
-    aq = out / "audio" / f"{Path(export).stem}.audio-qa.json"
     try:
         doc = json.loads(aq.read_text())
         res["flags"] = [{"t": round(float(p["t"]), 2), "t_end": round(float(p.get("t_end", p["t"])), 2),
@@ -291,7 +298,10 @@ def evaluate(root, export, kind, platform="none", proof_max=90.0, skip_measure=N
     # 1. stage: proof before production
     p = proofs(root)
     if kind == "proof":
-        if length is not None and length > proof_max:
+        if length is None:
+            missing.append("a proof is short, but this file's duration could not be read (ffprobe missing or the "
+                           "file is not media): install ffmpeg or re-export the proof")
+        elif length > proof_max:
             missing.append(f"a proof is short: this one is {length:.0f} s (limit {proof_max:.0f} s). Cut the hook, "
                            f"one music passage and the identity into a proof, or gate it as --kind cut")
     else:
@@ -420,6 +430,8 @@ def cmd_attest(a):
 
 def cmd_approve_proof(a):
     export = Path(a.export)
+    if not export.is_file():
+        raise SystemExit(f"no such proof: {export}")
     digest = sha256(export)
     covers = [c.strip() for c in a.covers.split(",") if c.strip()]
     bad = [c for c in covers if c not in COVERS]
@@ -450,7 +462,11 @@ def cmd_waive_proof(a):
         print("REFUSED: a waiver still names a short proof the director can watch (--proof FILE)")
         return 2
     length = duration(proof)
-    if length is not None and length > a.proof_max:
+    if length is None:
+        print(f"REFUSED: the duration of {proof.name} could not be read (ffprobe missing or not media); a waiver "
+              f"names a proof of at most {a.proof_max:.0f} s")
+        return 2
+    if length > a.proof_max:
         print(f"REFUSED: {proof.name} is {length:.0f} s; a proof is at most {a.proof_max:.0f} s")
         return 2
     doc = proofs(a.project)

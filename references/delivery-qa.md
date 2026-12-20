@@ -156,8 +156,10 @@ A creatively approved film with an uncleared track is ready for review, not for 
 
 ## Review gate (before the director sees anything)
 
-`scripts/review_gate.py` is the one check between an export and the director. It re-implements nothing: it runs
-`verify_export.py` and `audio_qa.py` and adds what they cannot enforce on their own.
+`scripts/review_gate.py` runs before the director sees an export. It re-implements nothing: it runs
+`verify_export.py` and `audio_qa.py` and adds what they cannot enforce on their own. It does not replace the director's
+hard requirements (`intent.py check`), the independent review record (`story_review.py review-init`), exact artifact
+approvals (`story_review.py approve-artifact`) or definitive delivery; run those as before.
 
 1. **Proof before production.** `check --kind cut|final` refuses until approved proofs cover `hook`, `music` and
    `identity` and the scope (title, editions, target lengths) is written down. A proof is short (≤ 90 s by default)
