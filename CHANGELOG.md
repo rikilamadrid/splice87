@@ -12,6 +12,48 @@ All notable changes to SPLICE87 (formerly Film Editor), by Lamadrid Labs. The fo
 
 - **Native build: two different files with the same name no longer become one Premiere item.** Premiere names an imported item after its file name, and the builder keyed imports by that name. So a plan placing several After Effects packages (each renders `composition.mov`) silently used the first package's movie for all of them. `validate_plan` now refuses, for every plan and before Premiere is touched, two files whose names match (case and Unicode form ignored). Reusing an existing project item from a different file of the same size now also requires identical content (SHA-256), so a later version's graphic can no longer silently reuse an earlier one. Found in production; covered by `tests/test_native_build.py` `PremiereNameCollision`.
 
+### Added (Voice Lab)
+
+- Voice Lab performance scripts and prosody measurement: a JSON paragraph can be written sentence by sentence
+  (`sentences`), each with its own `direction`, `pause_after_s` and `reference` (one library segment of the owner's
+  own speech, never a rejected take); `*word*` marks the intended stress (plain in subtitles, capitals for the
+  engine, `narrate --emphasis caps|none`). `prosody` measures sentence closure, pitch resets, stress on the marked
+  word, phrase length and audible joins for a session or a recording, against the script (whisper.cpp word
+  timings plus a numpy analysis in the engine environment). `review` builds a level-matched comparison page with
+  instant A/B at the same sentence, the owner's recording as reference, ratings, a preferred take and notes saved
+  locally (127.0.0.1) to `feedback.jsonl`. English and Spanish.
+- Voice Lab (`scripts/voice_lab.py`, `references/voice-lab.md`, skill alias `compat/voice-lab`, installed as `voice-lab`):
+  a permanent, local, consent-first narration voice library. `register` (explicit consent statement; someone else's
+  voice needs a signed record), `ingest` (validation for length, sample rate, clipping, room noise and level; gentle
+  cleanup only; local whisper.cpp transcription and utterance segmentation), `clone` (zero-shot performance
+  profiles per register and language, recorded in the voice identity registry with engine, model revision, licence
+  and consent pointer), `audition` (identical original sides for every engine and profile, level-matched, blind,
+  with real recordings hidden as controls; speed and memory measured), `narrate` (scene and paragraph scripts in
+  Markdown or JSON, sentence-group chunks against long-form drift, takes, pauses, directions, a pronunciation
+  lexicon), `regenerate` (one paragraph, new takes or a chosen one), `export` (verified PCM 24-bit 48 kHz WAV per
+  scene and master, raw and processed, SRT/VTT, timestamped transcript, metadata marked synthetic), `approve`
+  (bound to the reference bytes, after listening), `archive` (copy-first, SHA-256 verified), `doctor`, `setup`,
+  `list`, `lexicon`. `train` is refused until an engine has a verified fine-tuning route on the host.
+- Engines run in their own pinned environment through a niced worker (`assets/voice-lab/worker_mlx.py`), one at a
+  time, admitted on free memory and storage, and exit after each job: Qwen3-TTS 1.7B Base (primary) and 0.6B Base,
+  Chatterbox Multilingual V3, all through MLX Audio 0.6.12 at immutable model revisions
+  (`assets/voice-lab/engines.json`, `requirements-mlx.lock.txt`). Models share the Hugging Face cache, so nothing
+  downloads twice.
+- Recording kit with original English and Spanish scripts in three tiers (`references/voice-lab-recording-kit.md`).
+- `voice_lab.py note` keeps listening verdicts and the speaker's linguistic identity (accent, origin, cadence) in
+  the private voice record; audition pages show the identity so listeners judge against the person.
+- `voice_lab.py mic-check` measures the room by band and the speaking level live before a session (capture deleted).
+- `ingest` reads language and register from kit file names; `--force` only re-ingests, and a rejected recording
+  is stored only with `--accept-rejected`, as a draft whose profiles cannot be approved.
+- Storage guard after the 2026-12-18 incident (`docs/incidents/2026-12-18-voice-lab-runaway-test-wav.md`):
+  - Temporary files go only to a scratch folder on the production drive, with no internal fallback.
+  - Every subprocess has a time limit and a watchdog on the job's total growth and on the internal disk's
+    permanent minimum.
+  - Scratch is cleaned on success, failure and interruption, and swept after a kill.
+  - Speech engines get a runaway ceiling.
+  - exFAT '._' sidecars are removed.
+  - The tests run under the same limits, with regression tests for each safeguard.
+
 ## 1.35.0 — 2026-12-16
 
 Release notes: [docs/releases/1.35.0.md](docs/releases/1.35.0.md).

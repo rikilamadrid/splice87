@@ -1,0 +1,3 @@
+# Voice Lab MLX engine environment (Python 3.12, Apple Silicon). Full tested lock: requirements-mlx.lock.txt
+mlx-audio==0.6.12
+mlx==0.33.0
