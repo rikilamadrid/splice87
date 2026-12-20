@@ -300,6 +300,7 @@ MEANING = {
     "premiere": "without Premiere I can plan, analyse your material and render graphics, but not cut a timeline",
     "after-effects": "without After Effects there are no editable AE compositions; graphics come from the built-in "
                      "motion kit instead",
+    "illustrator": "without Illustrator I can prepare vector recipes offline, but cannot save and reopen editable AI files",
     "photoshop": "without Photoshop there are no layered PSD collages; cut-outs use the built-in Apple Vision route",
     "media-encoder": "without Media Encoder, exports run from Premiere itself, one at a time",
     "ffmpeg": "without ffmpeg I cannot analyse footage, measure sound or verify exports",
