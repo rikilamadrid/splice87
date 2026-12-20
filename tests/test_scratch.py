@@ -187,6 +187,39 @@ class JobDirs(unittest.TestCase):
         self.assertEqual([p for p in ROOT.iterdir()] if ROOT.exists() else [], [])
 
 
+class ScratchThroughTheBroker(unittest.TestCase):
+    """`scratch.py run` reserves CPU and memory host-wide first (resource_broker.py): a running job with the same
+    key is refused, a busy host defers it (bounded), workers are granted and substituted."""
+
+    def run_cli(self, *args, env=None):
+        e = dict(os.environ, SPLICE87_SCRATCH_ROOT=str(ROOT), **(env or {}))
+        return subprocess.run([sys.executable, str(SKILL / "scripts" / "scratch.py"), "run", *args],
+                              capture_output=True, text=True, env=e, timeout=120)
+
+    def test_duplicate_busy_and_workers(self):
+        import resource_broker as RB
+        holder = subprocess.Popen(["sleep", "30"])
+        self.addCleanup(lambda: (holder.kill(), holder.wait()))
+        for _ in range(50):
+            if holder.pid in RB.process_table():
+                break
+            time.sleep(0.05)
+        g = RB.Broker().reserve("scratch:film-render", "heavy", 1, 1, owner="the other session", pid=holder.pid)
+        self.addCleanup(lambda: RB.Broker().release(g.id))
+        dup = self.run_cli("--name", "film-render", "--budget-gib", "0.01", "--storage-override", "--", "true")
+        self.assertEqual(dup.returncode, 76, dup.stderr)
+        self.assertIn("the other session", dup.stderr)
+        fake = TMP / "busy-host.json"
+        fake.write_text(json.dumps({"pressure": 2}))
+        busy = self.run_cli("--name", "other", "--wait-max", "0", "--budget-gib", "0.01", "--storage-override",
+                            "--", "true", env={"RESOURCE_BROKER_FAKE_HOST": str(fake)})
+        self.assertEqual(busy.returncode, 75, busy.stderr)
+        ok = self.run_cli("--name", "pool", "--cores", "0", "--workers-max", "8", "--per-worker-mem-gb", "0.5",
+                          "--budget-gib", "0.01", "--storage-override", "--", "sh", "-c",
+                          'test "{workers}" = "$RESOURCE_BROKER_WORKERS" && test "{workers}" -ge 1')
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+
+
 class ConfiguredScratchRoot(unittest.TestCase):
     """A scratch root configured in storage-roots.json (role scratch) or the policy's job_scratch_root is used, and
     when its drive is missing the job is refused: never a silent fall back to $TMPDIR on the internal disk."""

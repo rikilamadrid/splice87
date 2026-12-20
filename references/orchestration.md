@@ -50,6 +50,12 @@ once, beside the director's own applications, with swap nearly full.
   job's wall time and peak memory, and checkpoints finished jobs so an interrupted queue resumes instead of
   restarting. Never start parallel render queues to save time; an exFAT drive is saturated by more than one
   renderer anyway.
+- **CPU and memory are reserved host-wide:** every heavy job, in every session and production, reserves its cores
+  and memory in `scripts/resource_broker.py` before it starts (`scratch.py run`, `heavy_queue.py` and the worker
+  pools do it for you; anything else: `resource_broker.py run --class heavy --cores C --mem-gb G --job-key K -- CMD`,
+  with `--workers-max N --per-worker-mem-gb G` and `{workers}` in CMD for a pool). Adobe work holds an `interactive`
+  reservation and goes first. A busy host waits (bounded), then exits 75 naming the holder: record it and do
+  lightweight work instead of retrying in a loop. See `environments.md` ("Host resources").
 - **Disk I/O is a resource too:** long verifications, bulk copies and index builds run as `"class": "background"`
   jobs (macOS `taskpolicy -b`), in their own slot beside the foreground render slot; `heavy_queue.py background --pid`
   demotes one already running without losing its checkpoints. Measured: a default-priority archive verification

@@ -3,8 +3,13 @@
 
 It reads three things and never touches an Adobe application:
   * system memory pressure (macOS kern.memorystatus_vm_pressure_level: 1 normal, 2 warning, 4 critical),
-  * swap use (vm.swapusage), and its growth across the run,
+  * ACTIVE paging: the swap-out rate between two observations (vm_stat Swapouts), and swap growth across the run,
   * the resident size of the named application processes, from the process table (`ps`, read only).
+
+Residual swap is NOT a stop (director, 2026-12-18). macOS keeps pages in swap long after the pressure that put them
+there has gone: a host up for days can carry 10+ GB of swap at normal pressure with half its memory free. What hurts
+a native build is the host paging NOW (critical pressure, a high swap-out rate) or the run itself pushing memory out
+(swap growth during the run). An absolute swap ceiling stays available as an explicit opt-in (`swap_stop_mb`).
 
 Resident size is a LOWER bound of what Activity Monitor reports: compressed memory is not resident. A run can show
 a modest resident size while the host is already swapping, so the pressure and swap checks are the ones that stop a
@@ -37,9 +42,10 @@ class Policy:
     """Limits, in MB. `None` disables one check. Ceilings default to fractions of physical memory so the same
     policy is sane on a 16 GB laptop and a 128 GB workstation."""
 
-    def __init__(self, physical_mb=None, warn_fraction=0.35, stop_fraction=0.55, swap_stop_mb=4 * GB,
+    def __init__(self, physical_mb=None, warn_fraction=0.35, stop_fraction=0.55, swap_stop_mb=None,
                  swap_growth_stop_mb=2 * GB, growth_mb_per_op=None, window=6, pressure_stop=4,
-                 pressure_warn=2, app_stop_mb=None, app_warn_mb=None):
+                 pressure_warn=2, app_stop_mb=None, app_warn_mb=None, swapout_warn_mb_s=16.0,
+                 swapout_stop_mb_s=96.0, free_warn_pct=10):
         self.warn_fraction, self.stop_fraction = warn_fraction, stop_fraction
         self.physical_mb = None
         self.app_warn_mb, self.app_stop_mb = app_warn_mb, app_stop_mb
@@ -47,6 +53,8 @@ class Policy:
         self.fill_physical(physical_mb)
         self.swap_stop_mb = swap_stop_mb
         self.swap_growth_stop_mb = swap_growth_stop_mb
+        self.swapout_warn_mb_s, self.swapout_stop_mb_s = swapout_warn_mb_s, swapout_stop_mb_s
+        self.free_warn_pct = free_warn_pct
         self.growth_mb_per_op = growth_mb_per_op      # sustained footprint growth per mutation that stops a run
         self.window = max(2, int(window))
         self.pressure_stop = pressure_stop
@@ -90,6 +98,21 @@ def parse_swapusage(text):
     return out.get("total"), out.get("used")
 
 
+def parse_vm_stat(text):
+    """`vm_stat` -> (page_size_bytes, swapins, swapouts) as cumulative counters, or Nones."""
+    size = re.search(r"page size of (\d+) bytes", text or "")
+    ins = re.search(r"Swapins:\s+(\d+)", text or "")
+    outs = re.search(r"Swapouts:\s+(\d+)", text or "")
+    return (int(size.group(1)) if size else None, int(ins.group(1)) if ins else None,
+            int(outs.group(1)) if outs else None)
+
+
+def parse_free_pct(text):
+    """`memory_pressure -Q` -> the system-wide free memory percentage, or None."""
+    m = re.search(r"free percentage:\s*(\d+)%", text or "")
+    return int(m.group(1)) if m else None
+
+
 def parse_ps(text, apps=DEFAULT_APPS):
     """`ps -axo rss=,comm=` lines -> {app: resident_mb summed across its processes}. Helper processes count
     toward the application they belong to (their executable path contains the application name)."""
@@ -117,9 +140,11 @@ def sample_host(apps=DEFAULT_APPS, run=_run):
     pressure = run(["sysctl", "-n", "kern.memorystatus_vm_pressure_level"]).strip()
     total, used = parse_swapusage(run(["sysctl", "-n", "vm.swapusage"]))
     mem = run(["sysctl", "-n", "hw.memsize"]).strip()
+    page, swapins, swapouts = parse_vm_stat(run(["vm_stat"]))
     return dict(t=time.time(),
                 pressure=int(pressure) if pressure.isdigit() else None,
-                swap_used_mb=used, swap_total_mb=total,
+                swap_used_mb=used, swap_total_mb=total, page_size=page, swapins=swapins, swapouts=swapouts,
+                free_pct=parse_free_pct(run(["memory_pressure", "-Q"])),
                 physical_mb=int(mem) / 1024 / 1024 if mem.isdigit() else None,
                 apps=parse_ps(run(["ps", "-axo", "rss=,comm="]), apps))
 
@@ -134,7 +159,7 @@ class FileSampler:
     def __call__(self):
         row = self.rows[min(self.i, len(self.rows) - 1)]
         self.i += 1
-        return dict(row, t=row.get("t", time.time()))
+        return dict(row, t=row.get("t", time.time() + self.i))
 
 
 def default_sampler(apps=DEFAULT_APPS):
@@ -153,6 +178,7 @@ class MemoryGate:
         self.focus = focus
         self.history = []                     # (ops, app_mb, swap_mb)
         self.baseline_swap = None
+        self.previous = None                  # last sample with paging counters, for the swap-out rate
 
     def _footprint(self, sample):
         apps = sample.get("apps") or {}
@@ -194,6 +220,17 @@ class MemoryGate:
             if pol.swap_growth_stop_mb is not None and grew >= pol.swap_growth_stop_mb:
                 raise_to("stop", f"swap grew {grew / GB:.1f} GB during this run")
 
+        rate = self.paging_rate(s)
+        if rate is not None:
+            s = dict(s, swapout_mb_s=round(rate, 2))
+            if pol.swapout_stop_mb_s is not None and rate >= pol.swapout_stop_mb_s:
+                raise_to("stop", f"the host is actively swapping out {rate:.0f} MB/s")
+            elif pol.swapout_warn_mb_s is not None and rate >= pol.swapout_warn_mb_s:
+                raise_to("warn", f"the host is swapping out {rate:.0f} MB/s")
+        free = s.get("free_pct")
+        if free is not None and pol.free_warn_pct is not None and free < pol.free_warn_pct:
+            raise_to("warn", f"only {free}% of memory is free")
+
         app = self._footprint(s)
         if app is not None:
             self.history.append((ops, app, swap))
@@ -211,6 +248,15 @@ class MemoryGate:
             left = (pol.app_stop_mb - app) / trend["mb_per_op"]
             trend["ops_to_ceiling"] = int(left)
         return Verdict(level, reasons, {k: v for k, v in s.items() if k != "t"}, trend)
+
+    def paging_rate(self, s):
+        """MB/s swapped out since the previous observation that had paging counters (None without two of them)."""
+        if s.get("swapouts") is None or not s.get("page_size") or s.get("t") is None:
+            return None
+        prev, self.previous = self.previous, s
+        if prev is None or s["t"] <= prev["t"] or s["swapouts"] < prev["swapouts"]:
+            return None
+        return (s["swapouts"] - prev["swapouts"]) * s["page_size"] / 1048576.0 / (s["t"] - prev["t"])
 
     def trend(self):
         """Footprint growth per operation over the last `window` observations that saw operations advance."""
@@ -245,8 +291,13 @@ def recycle_blockers(authorized, lease_held, project_matches, checkpoint):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--interval", type=float, default=2.0,
+                    help="seconds between the two samples that measure active paging (0: one sample, no rate)")
     a = ap.parse_args(argv)
     gate = MemoryGate()
+    if a.interval > 0:
+        gate.observe()
+        time.sleep(a.interval)
     v = gate.observe()
     print(json.dumps(v.as_dict(), indent=1) if a.json else str(v))
     return 0 if v.ok else EXIT_PAUSED

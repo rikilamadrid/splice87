@@ -45,7 +45,9 @@ def render(package, renderer=DEFAULT_RENDERER):
     import storage_plan  # a requirement sized to this render, not one number for every job
     estimate = storage_plan.estimate('prores4444_alpha', config['duration'], config['width'], config['height'], config['fps'])
     estimate['scratch_bytes'] += 2 * 1024**3
-    with application_operation('after-effects', out, reserve=0, estimate=estimate):
+    # aerender is a separate process beside After Effects: reserve its cores and memory in the host broker
+    with application_operation('after-effects', out, reserve=0, estimate=estimate,
+                               resources={'cores': 4, 'mem_gb': 4.0}):
         if hashlib.sha256(project.read_bytes()).hexdigest() != native['project_sha256']:
             raise AdobeError('Native project changed before renderer dispatch')
         try:

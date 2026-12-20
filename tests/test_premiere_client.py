@@ -129,8 +129,9 @@ class Base(unittest.TestCase):
         self.log = self.tmp / "requests.jsonl"
         self.env = {k: v for k, v in os.environ.items()
                     if not k.startswith(("FAKE_", "FILM_EDITOR_CONNECTOR_", "FILM_EDITOR_PRC_"))}
+        self.busy = self.tmp / "premiere-busy.json"
         self.env.update(FILM_EDITOR_HOME=str(self.home), FAKE_LOG=str(self.log),
-                        FILM_EDITOR_CONNECTOR_PORT=str(free_port()))
+                        FILM_EDITOR_CONNECTOR_PORT=str(free_port()), SPLICE87_PREMIERE_BUSY=str(self.busy))
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -148,6 +149,59 @@ class Base(unittest.TestCase):
             return []
         return [m["params"]["name"] for m in map(json.loads, self.log.read_text().splitlines())
                 if m.get("method") == "tools/call"]
+
+
+class BusyEngine(Base):
+    """2026-12-19: refresh_media held Premiere's engine for minutes; repeated 60 s timeouts piled requests behind it."""
+    RECOVER = SKILL / "scripts" / "premiere_recover.py"
+
+    def count(self, tool):
+        return self.sent_tools().count(tool)
+
+    def test_timeout_marks_busy_and_the_same_request_is_never_resent(self):
+        q = '{"query": "a.jpg"}'
+        rc, _, err = self.client("call", "find_project_items", q, "--timeout", "2", FAKE_HANG="find_project_items")
+        self.assertEqual(rc, 4, err)
+        self.assertIn("premiere_recover.py", err)
+        self.assertEqual(json.loads(self.busy.read_text())["tool"], "find_project_items")
+        rc, _, err = self.client("call", "find_project_items", q, "--timeout", "2")
+        self.assertEqual(rc, 4)
+        self.assertIn("not resent", err)
+        self.assertEqual(self.count("find_project_items"), 1)
+
+    def test_other_work_is_not_queued_behind_a_busy_engine(self):
+        self.client("call", "find_project_items", '{"query": "a.jpg"}', "--timeout", "2", FAKE_HANG="find_project_items")
+        rc, _, err = self.client("call", "get_sequences", "{}", "--timeout", "30", FAKE_HANG="get_project_info")
+        self.assertEqual(rc, 4)
+        self.assertIn("still busy", err)
+        self.assertEqual(self.count("get_sequences"), 0)
+
+    def test_a_free_engine_clears_the_marker_and_work_proceeds(self):
+        self.client("call", "find_project_items", '{"query": "a.jpg"}', "--timeout", "2", FAKE_HANG="find_project_items")
+        rc, out, err = self.client("call", "get_sequences", "{}")
+        self.assertEqual(rc, 0, err)
+        self.assertFalse(self.busy.exists())
+        self.assertEqual(self.count("get_project_info"), 1)
+
+    def test_get_status_is_never_gated(self):
+        self.busy.write_text(json.dumps({"tool": "refresh_media", "key": "x", "since": __import__("time").time()}))
+        rc, _, err = self.client("call", "get_status", "{}", FAKE_HANG="get_project_info")
+        self.assertEqual(rc, 0, err)
+
+    def test_recover_reports_healthy_and_clears(self):
+        self.busy.write_text(json.dumps({"tool": "refresh_media", "key": "x", "since": __import__("time").time()}))
+        rc, out, err = self.run_script(self.RECOVER, "--json", "--attempts", "1")
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(json.loads(out)["verdict"], "healthy")
+        self.assertFalse(self.busy.exists())
+
+    def test_recover_is_bounded_and_names_the_button(self):
+        rc, out, err = self.run_script(self.RECOVER, "--attempts", "2", "--step", "1", timeout=200,
+                                       FAKE_HANG="get_project_info")
+        self.assertEqual(rc, 4, out + err)
+        self.assertIn("'Reconnect'", out)
+        self.assertEqual(self.count("get_project_info"), 2)
+        self.assertNotIn("refresh_media", self.sent_tools())
 
 
 class Client(Base):

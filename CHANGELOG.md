@@ -82,6 +82,19 @@ Release notes: [docs/releases/1.35.0.md](docs/releases/1.35.0.md).
 
 - The per-job `--storage-override` flag no longer goes below the OS floor (30 GiB free on the internal volume).
 
+### Added
+
+- Host resource broker (`scripts/resource_broker.py`): host-wide CPU and memory reservations for heavy work across every session, harness, repository and production, with no daemon (a flock-guarded ledger). It provides admission against a host budget that protects running Adobe applications, live-signal backpressure (pressure, swap-out rate, free memory), priority for interactive Adobe work, refusal of duplicate jobs, bounded waits with backoff and a retry budget, worker grants that never lower quality, reclaim of dead or reused-pid holders with checkpoint recovery, and detection of heavy processes that run without a reservation. `scratch.py run`, `heavy_queue.py`, `transcribe.py`, `frame_sample.py`, Adobe operations and live native builds reserve through it. Exit codes 75, 76 and 77 mean deferred, duplicate and too large for the host. A standalone copy can be installed outside the skill (`resource_broker.py install`).
+- Display sleep no longer stalls Adobe work: operations and live builds hold `caffeinate -d -i -u -w <pid>` (`scripts/power_assertion.py`), and the readiness probe waits (bounded) for the display.
+- Project-backup rollback policy for the production lifecycle (two editorial masters, one project backup). With `"retention": {"rollback": "project-backup"}` in `.film-editor/versions.json`, the version authority keeps only the newest verified version of each film (`storage_plan.project_backup_rollback`; `keep_rollback` is ignored, and an older version whose master has gone is superseded rather than `unverified`), and `native_retention.py` defaults to and allows `--keep 1`: the superseded version sequence and the nests only it used leave at the first validated revision, and the verified pre-retention project copy that every apply writes is the rollback. Approved, delivered, pinned, active, nested-in-kept and unrecorded sequences are still kept. Without the setting nothing changes (latest plus one rollback, `--keep` at least 2).
+- `retention.py validate-tree --project ROOT --master FILE`: validates the export for the sequence native_finish exported (read from `FILE.qa.json`, which must match the master's sha256 and record loudness and true peak within target) and for every versioned sequence it nests in the saved project, each under its own film key (created from the name when absent; names without a version are reported, never guessed).
+
+### Changed
+
+- The After Effects readiness script timeout went from 30 s to 90 s. After a timeout, a valid readiness marker counts as evidence that the probe completed. The operation then stops before any composition script, and the holder can release the lease.
+- Adobe operation leases record the operation process and a heartbeat, and persist each osascript call as it is dispatched. A `running` lease whose operation process is provably gone can be released by its holder when every persisted call returned. Timeouts during build, run or render scripts keep the existing rule.
+- `heavy_queue.py` waits are bounded (`--wait-max`, default 3600 s; exit 75, resumable).
+
 ## 1.34.0 — 2026-12-14
 
 Release notes: [docs/releases/1.34.0.md](docs/releases/1.34.0.md).

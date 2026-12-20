@@ -22,9 +22,11 @@ class Transport(unittest.TestCase):
         self.auth_mock = self.auth.start()
         self.disk = patch.object(A, 'storage_check')
         self.disk.start()
+        self.grace = patch.object(A, 'READINESS_EVIDENCE_GRACE', 0.2)   # the marker search after a readiness timeout
+        self.grace.start()
 
     def tearDown(self):
-        self.disk.stop(); self.auth.stop(); self.env.stop(); self.home.stop(); self.tmp.cleanup()
+        self.grace.stop(); self.disk.stop(); self.auth.stop(); self.env.stop(); self.home.stop(); self.tmp.cleanup()
 
     def test_normal_release_and_same_app_conflict(self):
         with A.application_operation('photoshop', self.root):
