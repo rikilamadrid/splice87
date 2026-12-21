@@ -106,6 +106,16 @@ A sealed readback proves only that particular operation. A second, supervised vi
 
 ### Transfer one board at a time
 
+Use the existing handoff tool before booking a receiving app. This read-only comparison takes a whole-frame count and exact sequence rate. It checks each board separately against the intended full frame. It can read a fresh recipe. Once any outputs exist it requires sealed, unchanged Illustrator evidence.
+
+```sh
+python3 -B scripts/adobe_handoff.py --plan-illustrator "$LAB" --package "$LAB/locator-v01" --sequence-size 1920x1080 --sequence-fps 24 --frames 240
+```
+
+For the locator, expect two boards, scale `2` and a hold on direct still import. Separate the chosen board before the animation test. Check the original AI and key together if either mark changes. A successful command prints a plan only. The destination still needs its own native proof.
+
+Use `--board Locator --board-size 1920x1080` on the offline `build` command with a fresh `--out "$LAB/locator-hd-v01"`. This derives one delivery board from the recipe and scales paths, handles, live type, strokes and symbol geometry. The master stays intact. A different aspect ratio requires a separate composition decision. A change made by hand in the AI master must travel with the native derivative. Never regenerate over that change from the earlier recipe.
+
 | Destination | Native method | Reject if |
 |---|---|---|
 | After Effects | Save a dedicated single-board copy with [PDF compatibility](https://helpx.adobe.com/illustrator/using/saving-artwork.html). Release objects to layers, promote moving parts to the top level and import as [Composition with retained layer sizes](https://helpx.adobe.com/after-effects/desktop/import-files/import-still-images/preparing-importing-still-images.html). Set pivots with Pan Behind, compensate position and compare frame zero against the source. Test continuous rasterization at the largest zoom. | Layer order, alpha, mattes or effects change. Test the switch both ways. Converting a copy to shapes is justified only by path animation. |

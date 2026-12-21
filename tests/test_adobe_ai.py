@@ -55,6 +55,75 @@ class Plate(unittest.TestCase):
             with self.assertRaises((ValueError, FileNotFoundError)):
                 ai.verify(self.out, self.root)
 
+    def test_vector_handoff_is_offline_and_flags_board_and_raster_choices(self):
+        import adobe_handoff as handoff
+        meta = self.build()
+        with patch.object(handoff, 'probe_movie', side_effect=AssertionError('no media probe')), \
+                patch.object(common, 'application_operation', side_effect=AssertionError('no app')):
+            plan = handoff.illustrator_plan(self.out, self.root, '24', (1920, 1080), 240)
+        self.assertEqual((plan['status'], plan['source_evidence']), ('plan-only', 'recipe-only'))
+        self.assertEqual((plan['duration_seconds'], plan['nominal_scale']), ('10', '2'))
+        self.assertEqual(plan['script_sha256'], meta['script_sha256'])
+        self.assertIsNone(plan['source_sha256'])
+        self.assertEqual(plan['boards'][0]['top_to_bottom'][0], '06 Heading')
+        self.assertEqual(plan['boards'][1]['fonts'], ['HelveticaNeue-Bold'])
+        self.assertTrue(any('single-board' in s for s in plan['holds']))
+        self.assertEqual(set(plan['receiving_checks']), {'after-effects', 'photoshop', 'premiere'})
+        self.assertIn('Hold direct still', plan['receiving_checks']['premiere'][0])
+        self.assertEqual(ai.package_files(self.out), set(ai.INPUTS))
+
+    def test_vector_handoff_refuses_partial_evidence_and_never_approves_a_crop(self):
+        import adobe_handoff as handoff
+        self.build()
+        plan = handoff.illustrator_plan(self.out, self.root, '23.976', (1080, 1920), 240)
+        self.assertIsNone(plan['nominal_scale'])
+        self.assertEqual(plan['duration_seconds'], '1001/100')
+        self.assertTrue(any('crop' in s for s in plan['holds']))
+        with self.assertRaises(ValueError):
+            handoff.illustrator_plan(self.out, self.root, '24', (1920, 1080), 0)
+        (self.out / 'artwork.ai').write_bytes(b'unverified')
+        with self.assertRaises((FileNotFoundError, ValueError)):
+            handoff.illustrator_plan(self.out, self.root, '24', (1920, 1080), 240)
+
+    def test_offline_handoff_cannot_initialise_another_installation(self):
+        import adobe_handoff as handoff
+        meta = self.build()
+        (self.out / 'artwork.ai').write_bytes(b'synthetic')
+        (self.out / ai.OUTPUTS[3]).write_text(json.dumps(ai.sidecar(self.out, meta)))
+        (self.out / 'transport.json').write_text('{}')
+        with patch.object(ai, 'inspect', return_value={}), patch.object(common, 'data_home', return_value=self.root), \
+                patch.object(common, 'attested', side_effect=AssertionError('no local key')):
+            with self.assertRaisesRegex(ValueError, 'original installation'):
+                handoff.illustrator_plan(self.out, self.root, '24', (1920, 1080), 240)
+        self.assertFalse((self.root / 'attest.key').exists())
+
+    def test_delivery_copy_keeps_global_links_curves_and_live_type_on_one_board(self):
+        original = copy.deepcopy(self.spec)
+        single = ai.board_copy(self.spec, 'Legend', (1920, 1080))
+        self.assertEqual(self.spec, original)
+        self.assertEqual(single['boards'], ['Legend'])
+        self.assertEqual(len(single['layers']), 2)
+        self.assertEqual(single['palette'], original['palette'])
+        pin, title, caption = single['layers'][-1]['items']
+        self.assertEqual((pin['x'], pin['y'], pin['symbol']), (190, 516, 'Beacon'))
+        self.assertEqual((title['size'], title['text']), (80, 'Listening station'))
+        self.assertEqual(caption['fill'], 'Water')
+        self.assertEqual(single['symbols']['Beacon'][1]['nodes'][0],
+                         [2 * n for n in self.spec['symbols']['Beacon'][1]['nodes'][0]])
+        with self.assertRaisesRegex(ValueError, 'aspect ratio'):
+            ai.board_copy(self.spec, 'Locator', (1080, 1920))
+        with self.assertRaisesRegex(ValueError, 'named artboard'):
+            ai.board_copy(self.spec, 'Missing', (960, 540))
+
+    def test_delivery_copy_scales_strokes_and_drops_only_unused_symbols(self):
+        path = self.spec['layers'][-2]['items'][0]
+        path.update(stroke='Signal', weight=1.5, opacity=75)
+        del self.spec['layers'][-1]['items'][0]
+        single = ai.board_copy(self.spec, 'Legend', (1440, 810))
+        self.assertFalse(single['symbols'])
+        part = single['layers'][0]['items'][0]
+        self.assertEqual((part['weight'], part['opacity'], part['stroke']), (2.25, 75, 'Signal'))
+
     def test_geometry_reuses_curve_parser(self):
         parts = ai.contours('M0 0q3 6 6 0T12 0 M2 3h7v8z', (2, 0, 0, 2, 1, 2))
         self.assertEqual(len(parts), 2)

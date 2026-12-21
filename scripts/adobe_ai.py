@@ -180,6 +180,33 @@ def validate(spec):
     return spec
 
 
+def board_copy(spec, board, size):
+    """Select one artboard and scale all coordinates uniformly. Preserve the author's palette and master."""
+    from copy import deepcopy
+    validate(spec)
+    require(board in spec['boards'], 'select a named artboard')
+    w, h = size
+    require(all(type(n) is int and 160 <= n <= 4096 for n in size), 'invalid artboard size')
+    require(w * spec['height'] == h * spec['width'], 'different aspect ratio, recompose by hand')
+    result = deepcopy(spec)
+    result.update(width=w, height=h, boards=[board])
+    result['layers'] = [row for row in result['layers'] if row['board'] == board]
+    items = [obj for row in result['layers'] for obj in row['items']]
+    used = {obj['symbol'] for obj in items if obj['kind'] == 'instance'}
+    result['symbols'] = {key: value for key, value in result['symbols'].items() if key in used}
+
+    def scale(value):
+        return round(value * w / spec['width'], 6)
+
+    for obj in items + [part for paths in result['symbols'].values() for part in paths]:
+        if obj['kind'] == 'path':
+            obj['nodes'] = [[scale(coord) for coord in node] for node in obj['nodes']]
+        for key in ('x', 'y', 'weight', 'size'):
+            if key in obj:
+                obj[key] = scale(obj[key])
+    return validate(result)
+
+
 def package(spec, folder, version, host):
     validate(spec)
     require(type(version) is str and re.fullmatch(r'v\d{2,4}', version), 'use an explicit asset version')
@@ -284,6 +311,9 @@ def verify(out, project):
     report = inspect(folder, meta)
     require(json.loads(read(folder / OUTPUTS[3])) == sidecar(folder, meta), 'dependency record mismatch')
     read(folder / 'transport.json')
+    # A read-only handoff must never initialise local credentials on another machine.
+    key = adobe.data_home() / 'attest.key'
+    require(key.is_file() and not key.is_symlink(), 'cannot verify the artifact seal without the original installation')
     require(adobe.attested(folder, APP, meta['script_sha256'], INPUTS + OUTPUTS),
             'no valid leased dispatch and artifact seal')
     return dict(report, evidence='native-verified', creative_approval='pending')
@@ -382,13 +412,20 @@ def main(argv=None):
             p.add_argument('--spec', type=Path, required=True)
             p.add_argument('--version', required=True)
             p.add_argument('--host-version', required=True)
+            from adobe_handoff import size_arg
+            p.add_argument('--board', help='prepare a separate full-frame copy of this artboard')
+            p.add_argument('--board-size', type=size_arg, help='same aspect ratio, e.g. 1920x1080')
         elif name == 'run':
             p.add_argument('--coordinator-clear', action='store_true', required=True,
                            help='confirm actual current clearance for this specific rehearsal')
     args = parser.parse_args(argv)
     try:
         if args.operation == 'build':
-            result = build(json.loads(read(args.spec)), args.out, args.project, args.version, args.host_version)
+            spec = json.loads(read(args.spec))
+            require((args.board is None) == (args.board_size is None), 'supply --board and --board-size together')
+            if args.board is not None:
+                spec = board_copy(spec, args.board, args.board_size)
+            result = build(spec, args.out, args.project, args.version, args.host_version)
         elif args.operation == 'run':
             result = run(args.out, args.project, coordinator_clear=args.coordinator_clear)
         elif args.operation == 'check':
