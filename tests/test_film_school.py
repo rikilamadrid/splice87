@@ -373,6 +373,32 @@ class ReadingRoom(unittest.TestCase):
                           and not (h.startswith('#') and h[1:] in ids)])
         self.assertNotIn(str(school.ROOT), page)
 
+    def test_plate_reuses_recipe_layers_cubics_and_shared_marks(self):
+        import xml.etree.ElementTree as ET
+        source = json.loads((FIXTURES / 'vector-locator.json').read_text())
+        sheet = ET.fromstring('<root>' + reader.vector_board(source, 'Locator', 'location')
+                              + reader.vector_board(source, 'Legend', 'key') + '</root>')
+        self.assertEqual(len(sheet.findall('.//g[@data-layer]')), 8)
+        self.assertEqual([x.get('href') for x in sheet.findall('.//use')],
+                         ['#location-symbol-0', '#location-symbol-0', '#key-symbol-0'])
+        self.assertEqual(len(sheet.findall('.//text[@data-fill="Signal"]')), 1)
+        curve = sheet.find('.//path[@data-item="Centre"]').get('d')
+        self.assertEqual(curve.count('C'), 4)
+        self.assertTrue(curve.endswith('20.0 14.0Z'))
+        self.assertIn('id="plate-swatch"', reader.reader())
+
+    def test_preview_only_accepts_typed_data_and_escapes_text(self):
+        source = json.loads((FIXTURES / 'vector-locator.json').read_text())
+        source['layers'][-1]['items'][-1]['text'] = '<script>unsafe</script>'
+        result = reader.vector_board(source, 'Legend', 'key')
+        self.assertNotIn('<script>', result)
+        self.assertIn('&lt;script&gt;', result)
+        with self.assertRaises(ValueError):
+            reader.vector_board(source, 'Legend', 'bad" onload="bad')
+        source['palette']['Signal'] = 'url(#bad)'
+        with self.assertRaises(ValueError):
+            reader.vector_board(source, 'Legend', 'key')
+
     def test_six_art_studies_reuse_the_same_editable_drawings(self):
         names = {path.stem for path in FIXTURES.glob('*.svg')}
         self.assertEqual(len(names), 6)

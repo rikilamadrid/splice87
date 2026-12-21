@@ -64,6 +64,10 @@ Use [Photoshop non-destructive editing](https://helpx.adobe.com/photoshop/deskto
 
 These are proposed beats for a rehearsal. They do not document an executed timeline.
 
+### Test the shared mark
+
+In the HTML reader, withhold the answer and cover the heading. Let someone point to the first station. Reveal the second, then ask what happened. If the answer is “somebody sailed across”, reconsider the staging before animating. Toggle the signal colour and rotate the beacon. All three station marks, including the key, should change together. Only the signal colour should also change the second line of type. These are browser comparisons drawn from the same recipe. Recheck actual global swatches, symbol edits and live type on a disposable native copy.
+
 ### Draw for the next department
 
 1. **Shape and identity.** Establish the silhouette, line weight, light direction and smallest use size from an approved reference. Set up a paper tone, ink and a single emphasis role. Keep palette names semantic. Two identical RGB values can belong to distinct roles. Test [global process swatches](https://helpx.adobe.com/illustrator/using/using-creating-swatches.html) on a copy by changing one value. A linked fill and stroke should follow. The locked identity colors must hold.

@@ -178,6 +178,8 @@ def markup(source, text):
             heading = slug(title)
             anchor = key(source) + '-' + heading
             out.append(f'<{h} id="{escape(anchor)}">{inline(title, source)}</{h}>')
+            if anchor == 'motion-lab-test-the-shared-mark':
+                out.append(locator_study())
         elif re.match(r'^(\d+\.|-)\s+', line):
             ordered = line[0].isdigit()
             tag, pattern = ('ol', r'^\d+\. ') if ordered else ('ul', r'^- ')
@@ -244,6 +246,89 @@ def board(rows):
     return '<div class="strip">' + ''.join(panels) + '</div>'
 
 
+def vector_board(spec, board, prefix):
+    """Display a typed plate without running JSX. The live font metrics remain a native check."""
+    sys.path.insert(0, str(ROOT / 'scripts'))
+    try:
+        import adobe_ai
+    finally:
+        sys.path.pop(0)
+    adobe_ai.validate(spec)
+    if board not in spec['boards'] or not re.fullmatch('[a-z][a-z0-9-]*', prefix):
+        raise ValueError('invalid plate reference')
+
+    def pair(values):
+        return ' '.join(map(str, values))
+
+    def path(obj):
+        pts = obj['nodes']
+        commands = ['M' + pair(pts[0][:2])]
+        for a, b in zip(pts, pts[1:] + (pts[:1] if obj['closed'] else [])):
+            right = a[4:] or a[:2]
+            left = b[2:4] or b[:2]
+            if right == a[:2] and left == b[:2]:
+                commands.append('L' + pair(b[:2]))
+            else:
+                commands.append('C' + pair(right + left + b[:2]))
+        return ''.join(commands) + ('Z' if obj['closed'] else '')
+
+    def paint(obj, role):
+        if role not in obj:
+            return f' {role}="none"'
+        k = obj[role]
+        return f' {role}="#{spec["palette"][k]}" data-{role}="{escape(k)}"'
+
+    def shape(obj):
+        name = escape(obj['name'])
+        tag = f'data-item="{name}"'
+        if obj['kind'] == 'instance':
+            ref = symbols[obj['symbol']]
+            return f'<use {tag} x="{obj["x"]}" y="{obj["y"]}" href="#{ref}"/>'
+        if obj['kind'] == 'type':
+            return (f'<text {tag} x="{obj["x"]}" y="{obj["y"]}" dominant-baseline="hanging" '
+                    f'font-size="{obj["size"]}" font-family="{escape(obj["font"])},Helvetica,sans-serif" '
+                    f'{paint(obj, "fill")}>{escape(obj["text"])}</text>')
+        return (f'<path {tag} d="{path(obj)}"{paint(obj, "fill")}{paint(obj, "stroke")} '
+                f'stroke-width="{obj.get("weight", 1)}" opacity="{obj.get("opacity", 100) / 100}"/>')
+
+    symbols = {}
+    parts = [f'<svg viewBox="0 0 {spec["width"]} {spec["height"]}" role="img" aria-label="{escape(board)}" '
+             'stroke-linecap="round" stroke-linejoin="round"><defs>']
+    for i, (name, paths) in enumerate(spec['symbols'].items()):
+        # Require the anchor bounds to contain each handle. Then their centre is also the ink geometry centre.
+        points = [node for obj in paths for node in obj['nodes']]
+        offsets = []
+        for axis in (0, 1):
+            values = [p[axis] for p in points]
+            lo, hi = min(values), max(values)
+            if any(not lo <= v <= hi for p in points for v in p[axis::2]):
+                raise ValueError('reader cannot centre this symbol from its anchors')
+            offsets.append(-(lo + hi) / 2)
+        ref = symbols[name] = f'{prefix}-symbol-{i}'
+        parts.append(f'<g id="{ref}" transform="translate({pair(offsets)})">'
+                     + ''.join(map(shape, paths)) + '</g>')
+    parts.append('</defs>')
+    for row in spec['layers']:
+        if row['board'] == board:
+            parts.append(f'<g data-layer="{escape(row["name"])}">' + ''.join(map(shape, row['items'])) + '</g>')
+    return ''.join(parts) + '</svg>'
+
+
+def locator_study():
+    source = EXAMPLES / 'vector-locator.json'
+    if source.is_symlink() or source.resolve().parent != EXAMPLES or source.stat().st_size > 32768:
+        raise ValueError('use the original locator')
+    spec = json.loads(source.read_text(encoding='utf-8'))
+    controls = [('reply', 'Withhold the answer'), ('swatch', 'Change the signal colour'),
+                ('mark', 'Rotate the shared mark'), ('type', 'Hide the heading')]
+    switches = ''.join(f'<input type="checkbox" autocomplete="off" id="plate-{k}" aria-controls="plates">'
+                       f'<label for="plate-{k}">{v}</label>' for k, v in controls)
+    return ('<div class="study plate">' + switches + '<div id="plates">'
+            + vector_board(spec, 'Locator', 'plate-map') + vector_board(spec, 'Legend', 'plate-key')
+            + '</div><p>Browser study from the two recipe boards. Check font metrics and links again in Illustrator. '
+              'The controls change this view only.</p></div>')
+
+
 def worksheet():
     prompts = ['Version, range, listening order and device', 'Last word heard and moment attention changes',
                'First distraction, location and time', 'Final sound and surviving room',
@@ -300,6 +385,7 @@ def reader():
                 chapters, [('storyboards-six-films-on-paper', 'Six boards'), ('field-guide-choose-an-identity', 'Preflight'),
                            ('casebook-art-direction-from-the-subject', 'Art direction'), ('storyboards-the-leaky-cup', 'Essay'),
                            ('storyboards-listening-worksheet', 'Listen'), ('field-guide', 'Guide'),
+                           ('motion-lab-test-the-shared-mark', 'Vector proof'),
                            ('casebook-decisions-from-completed-films', 'Six lessons'), ('handoff', 'Handoff')])
 
 

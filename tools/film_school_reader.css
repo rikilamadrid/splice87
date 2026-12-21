@@ -89,3 +89,18 @@ textarea{display:block;width:100%;font:inherit;font-weight:400;background:var(--
   .predict:checked~.triptych .question{align-self:start;display:grid;align-content:center;aspect-ratio:16/9;padding:1.2rem;border:1px dashed #829183;background:var(--sage);font:italic 1.05rem/1.48 var(--serif)}
 }
 @media print{.study input,.study label{display:none}}
+.plate #plates{display:grid;grid-template-columns:1.65fr 1fr;gap:4px;align-items:center;background:#142e36;margin-top:.7rem}
+#plates>svg{width:100%;height:auto;display:block}
+.plate text{font-weight:700}
+.plate svg+svg{border-left:1px solid #82cdc3}
+.plate p{font-size:.88rem}
+@media screen{
+ #plate-swatch:checked~#plates [data-fill="Signal"]{fill:#fff27c}
+ #plate-mark:checked~#plates defs path{transform:rotate(45deg);transform-box:fill-box;transform-origin:center}
+ #plate-reply:checked~#plates [data-layer="04 Station B"],#plate-reply:checked~#plates [data-item="East"],
+ #plate-type:checked~#plates [data-layer="06 Heading"]{visibility:hidden}
+}
+@media(max-width:720px){
+ .plate #plates{grid-template-columns:1fr}
+ .plate svg+svg{width:75%;justify-self:center;border:0;border-top:1px solid #82cdc3}
+}
