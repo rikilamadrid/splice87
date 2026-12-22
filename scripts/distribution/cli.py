@@ -1,4 +1,5 @@
-"""Commands. Anything that opens publishing, lifts a stop or handles a login needs a person at a Terminal."""
+"""Commands. Launching, lifting an emergency stop and handling a login need a person at a Terminal. Approvals, resuming and
+releasing need a named person's own words."""
 from __future__ import annotations
 
 import argparse
@@ -36,12 +37,16 @@ approve and schedule
   launch BRAND COLLECTION             authorize publishing                (Terminal)
 control
   stop BRAND | stop --all             EMERGENCY STOP                      clear-stop BRAND | --all  (Terminal)
-  pause BRAND SCOPE | resume BRAND SCOPE | revoke BRAND COLLECTION
+  pause BRAND SCOPE | revoke BRAND COLLECTION               SCOPE: all, a platform, a collection, an item or a post
+  resume BRAND SCOPE --by --words     only after the person who decides says so
   release BRAND POST --by --words     clear-copyright BRAND POST --by --words
+  retire BRAND POST --by --words      let go of a held video that a new cut replaces
   disconnect BRAND PLATFORM           remove a login and its data         (Terminal)
 existing studios
   protect SLUG --profile FILE         keep a running studio's accounts out of reach of new brands
-  migrate BRAND plan|apply|rollback   bring a studio in, with publishing off
+  migrate BRAND plan|apply --profile FILE --ledger FILE --name NAME --timezone ZONE --root DIR ... --output DIR
+          --slots HH:MM ... --old-schedule LABEL ...        bring a studio in, with publishing off
+  migrate BRAND rollback              until this engine's first post
 """
 
 
@@ -64,7 +69,7 @@ def confirm(prompt, phrase, ask=input):
 
 def tick(b, book, store, *, live=True, d=None, out=print):
     """What the schedule runs. It costs almost nothing when nothing is due."""
-    schedule.clash(b)
+    legacy.guard(b, book)
     d, linked = d or publish.Distributor(b, book, store), credentials.linked(store)
     if live:
         health.check(b, book, d.connector, linked, alert=d.alert)
@@ -148,19 +153,22 @@ def parser():
     s = cmd("approve", by=need, words=need)
     s.add_argument("gate", choices=approvals.GATES)
     s.add_argument("target", nargs="+")
-    cmd("withdraw", "gate", "target", by=need)
+    s = cmd("withdraw", by=need)
+    s.add_argument("gate", choices=approvals.GATES)
+    s.add_argument("target")
     cmd("calendar", "collection", start=need, save=flag)
     cmd("move", "item", "date", "time")
     cmd("run")
     cmd("rehearse")
     cmd("autorun").add_argument("switch", choices=("on", "off"))
     cmd("launch", "collection", by=dict(default="founder"))
-    cmd("revoke", "collection", by=dict(default="founder"))
+    cmd("revoke", "collection", by=dict(default="not named"))
     for name in ("stop", "clear-stop"):
         s = cmd(name, brand=False, all=flag, why=text)
         s.add_argument("brand", nargs="?")
-    for name in ("pause", "resume"):
-        cmd(name, "scope", by=dict(default="founder"), why=text)
+    cmd("pause", "scope", by=dict(default="not named"), why=text)
+    cmd("resume", "scope", by=need, words=need)
+    cmd("retire", "piece", by=need, words=need)
     cmd("release", "piece", by=need, words=need)
     cmd("clear-copyright", "piece", by=need, words=need)
     cmd("disconnect").add_argument("platform", choices=sorted(link.LINKERS))
@@ -201,8 +209,19 @@ def act(a):
         return cmd_stop(a)
     if a.cmd == "migrate" and a.step != "rollback":
         return cmd_migrate(a)
-    b = brands.load(a.brand)
+    try:
+        b = brands.load(a.brand)
+    except Stop:
+        if a.cmd not in ("run", "pause", "revoke", "withdraw"):
+            raise
+        b = brands.load(a.brand, check=False)              # this brand is readable; another one is not. Holding still works
+        if a.cmd == "run":
+            with closing(ledger.Ledger(b.ledger_path)) as book:
+                hold(b, book, credentials.Keychain(b.config["credentials"]["service"]))
+            crash(b, "another brand's configuration cannot be read, so nothing is published")
+            raise
     if a.cmd == "migrate":
+        legacy.reversible(b)
         schedule.remove(b)
         print(f"Set aside in {legacy.rollback(b).name}. The old studio was never changed; its own schedule can run again.")
         return 0
@@ -212,7 +231,20 @@ def act(a):
         return act_on(a, b, book, store)
 
 
+def scope_of(b, book, scope):
+    """A mistyped scope must fail, not look like a pause that worked."""
+    known = {"all", *b.accounts, *(h["item"] for h in book.history())}
+    for c in content.collections(b):
+        known |= {c["id"]} | {x["id"] for x in c["items"]} | {content.piece_id(x, n) for x in c["items"] for n in x["posts"]}
+    if scope not in known:
+        raise Stop(f"Nothing here is called {scope}. NOTHING WAS CHANGED. Use all, {', '.join(b.accounts)}, or an id shown by check")
+    return scope
+
+
 def act_on(a, b, book, store):
+    health.expire(b, book, core.now())
+    if a.cmd in ("next", "check", "doctor", "report"):
+        health.retention(b, book, credentials.linked(store), core.now())
     if a.cmd == "next":
         show_steps(b, book, store)
     elif a.cmd == "check":
@@ -277,14 +309,17 @@ def act_on(a, b, book, store):
             approvals.decide(b, book, a.gate, t, a.by, a.words)
             print(f"{approvals.GATES[a.gate]} recorded for {t}")
     elif a.cmd == "withdraw":
+        content.piece(b, a.target) if a.gate == "metadata" else content.item(b, a.target)
         approvals.withdraw(book, a.gate, a.target, a.by)
         print("Withdrawn.")
-        hold(b, book, store)
+        return 0 if hold(b, book, store) else 1
     elif a.cmd == "calendar":
         cmd_calendar(a, b, book)
     elif a.cmd == "move":
         content.item(b, a.item)
         when = content.local(b, date.fromisoformat(a.date), a.time)
+        if when <= core.now():
+            raise Stop("That time has passed")
         place(book, a.item, when)
         print(f"{a.item}: {when:%a %d %b %Y %H:%M %Z}")
     elif a.cmd in ("run", "rehearse"):
@@ -304,22 +339,31 @@ def act_on(a, b, book, store):
             print("Off. Videos already scheduled on YouTube still publish at their time; use stop to hold them.")
     elif a.cmd == "launch":
         content.collection(b, a.collection)
+        legacy.guard(b, book)
         show_board(b, book, store, a.collection, False, False)
         phrase = "PUBLISH " + b.slug.upper()
         confirm(f"Approved posts go public on {', '.join('@' + x['handle'] for x in b.accounts.values())} at their times. Type {phrase} to authorize: ", phrase)
         control.launch(b, book, a.collection, a.by, phrase)
         print(f"Publishing is authorized for {a.collection}.")
     elif a.cmd in ("revoke", "pause"):
+        content.collection(b, a.collection) if a.cmd == "revoke" else scope_of(b, book, a.scope)
         control.revoke(book, a.collection, a.by) if a.cmd == "revoke" else control.pause(book, a.scope, a.by, a.why)
         print("Publishing is off." if a.cmd == "revoke" else f"Paused: {a.scope}")
-        hold(b, book, store)
+        return 0 if hold(b, book, store) else 1
     elif a.cmd == "resume":
-        control.resume(book, a.scope, a.by)
+        control.named(a.by, a.words)
+        if a.scope not in control.pauses(book):
+            raise Stop(f"{a.scope} is not paused. Paused now: " + (", ".join(control.pauses(book)) or "nothing"))
+        control.resume(book, a.scope, f"{a.by}: {a.words}")
         print(f"Resumed: {a.scope}")
     elif a.cmd == "release":
         with only_one(b):
             publish.Distributor(b, book, store).release(a.piece, a.by, a.words)
         print("Released and paused. Give it a new date, then resume it.")
+    elif a.cmd == "retire":
+        with only_one(b):
+            publish.Distributor(b, book, store).retire(a.piece, a.by, a.words)
+        print("Retired. Delete the old upload in YouTube Studio: while it exists, the new cut counts as a duplicate.")
     elif a.cmd == "clear-copyright":
         control.named(a.by, a.words)
         if not (book.entry(a.piece) or {}).get("remote"):
@@ -331,9 +375,11 @@ def act_on(a, b, book, store):
         confirm(f"This removes {b.name}'s {a.platform} login and its readings. Type {b.slug} to confirm: ", b.slug)
         for c in content.collections(b):
             control.revoke(book, c["id"], "founder")
-        hold(b, book, store)
+        if not hold(b, book, store):
+            raise Stop("The login was kept, because it is the only way to hold those videos. Make them private in YouTube Studio, then try again")
         store.remove(a.platform)
         book.forget(network=a.platform)
+        health.clear_reports(b)
         book.event(a.platform, "Disconnected", {})
         print("Removed. Also remove the app's access in the platform's own settings. The record of what was published stays.")
     return 0
@@ -349,7 +395,7 @@ def cmd_calendar(a, b, book):
         raise Stop("That day has passed")
     c = content.collection(b, a.collection)
     c["items"] = [x for x in c["items"] if not any(book.entry(content.piece_id(x, n)) for n in x["posts"])]
-    dates = content.plan(b, c, a.start)
+    dates = content.plan(b, c, a.start, after=core.now())
     names = {x["id"]: x["title"] for x in c["items"]}
     for item, when in dates:
         print(f"  {when:%a %d %b %Y %H:%M}  {item}  {names[item]}")
@@ -405,7 +451,7 @@ def cmd_stop(a):
     fine = True
     for slug in brands.slugs() if a.all else [a.brand]:
         try:
-            b = brands.load(slug)
+            b = brands.load(slug, check=False)
             with closing(ledger.Ledger(b.ledger_path)) as book:
                 book.event("studio", "EmergencyStop", {"why": a.why, "all": bool(a.all)})
                 fine &= hold(b, book, credentials.Keychain(b.config["credentials"]["service"]))

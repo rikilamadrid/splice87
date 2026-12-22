@@ -23,13 +23,12 @@ DEFAULTS = {
     "content": {"roots": [], "output": ""},
     "hosting": {"provider": "vercel", "project": "", "account": "", "contact": "", "pages": ""},
     "publishing": {"days": list(DAYS), "slots": ["18:00"], "grace_minutes": 90, "retry_minutes": [5, 15, 40],
-                   "daily_cap": 3, "breaker_failures": 3, "breaker_hours": 6, "video_lead_days": 2,
-                   "copyright_hold_hours": 6},
+                   "daily_cap": 3, "breaker_failures": 3, "breaker_hours": 6, "video_lead_days": 2},
     "approvals": {"splice_gate": "final", "audio": {"required": True, "why": ""}, "facts": {"required": True, "why": ""}},
     "legacy": None,
 }
 NUMBERS = {"grace_minutes": (10, 720), "daily_cap": (1, 25), "breaker_failures": (1, 10), "breaker_hours": (1, 72),
-           "video_lead_days": (1, 14), "copyright_hold_hours": (1, 72)}
+           "video_lead_days": (1, 14)}
 
 
 def problems(c):
@@ -220,7 +219,8 @@ def folder(slug, root=None):
     return (root or core.home()) / "brands" / slug
 
 
-def load(slug, root=None):
+def load(slug, root=None, check=True):
+    """check=False only for stopping and holding: another brand's broken file must never prevent an emergency stop."""
     path = folder(slug, root) / "brand.json"
     if path.is_symlink() or path.parent.is_symlink() or not path.is_file():
         known = ", ".join(slugs(root)) or "none yet"
@@ -230,7 +230,8 @@ def load(slug, root=None):
     except ValueError:
         raise Stop(f"{slug}: brand.json is not valid JSON") from None
     brand = Brand(config, path.parent)
-    isolated(config, root)
+    if check:
+        isolated(config, root)
     return brand
 
 

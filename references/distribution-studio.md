@@ -9,9 +9,10 @@ readings. Every command names its brand; there is no default. All commands: `pyt
 
 - A new brand starts with publishing **off**. Linking an account is not permission to publish.
 - `launch`, `clear-stop`, `link` and `disconnect` run only in a real Terminal, by the founder. Do not work around that.
-- `approve` records a decision **a person has already made**, with their name and their words. Never invent one, and never
+- `approve`, `resume`, `release`, `retire` and `clear-copyright` record a decision **a person has already made**, with their name and their words. Never invent one, and never
   turn "go on" or an engineering permission into an approval. Seeing a still is not listening; a good meter is not an ear.
-- Technical QC and SPLICE87's `final` review gate are measured. Nobody can approve them by hand.
+- Technical QC and SPLICE87's `final` review gate are measured, for every video. Nobody can approve them by hand. Still
+  images have no such measurement: the founder's creative and caption approvals are their gates.
 - Never edit `studio.sqlite`, another brand's folder, or a running studio outside the engine.
 - Secrets go from the person to the Keychain. Never ask for one in the chat, print one or put one in a file.
 - Platform rules change. Before onboarding, read the official pages listed below again.
@@ -77,10 +78,11 @@ is the folder its paths start from). Media is only read. Then write in the colle
   `cite`, and for YouTube `flags.kids` and `flags.synthetic`.
 - `facts`: `sourced`, `open` with its questions, or `not-applicable`. Only sources marked `citable` can appear in public.
 - `music.mode`: `original`, `cleared`, `in-app`, `third-party`. A third-party recording is allowed only in a `Video`, which
-  waits privately until the founder checks its copyright (`clear-copyright`).
+  waits on YouTube, private and with no date, until the founder has checked its copyright (`clear-copyright`).
 - `labels`: what you want to compare later, such as `opening` or `topic`.
 
-Importing again keeps the copy. A changed file or caption reopens its own approval and nothing else.
+Importing again keeps the copy. A changed file or caption reopens its own approval and nothing else. A post that was already
+sent cannot be dropped or change format.
 
 ## Publishing
 
@@ -100,7 +102,9 @@ the account, quota left. Otherwise it says why.
 |---|---|
 | Stop everything now | `stop --all`. One brand: `stop BRAND`. Videos waiting on YouTube are made private. |
 | It prints `COULD NOT HOLD` | The founder makes that video private in YouTube Studio at once. |
-| Hold one thing | `pause BRAND SCOPE`: `all`, `youtube`, `instagram`, a collection, an item or a post. `resume` undoes it. |
+| Hold one thing | `pause BRAND SCOPE`: `all`, `youtube`, `instagram`, a collection, an item or a post. `resume` undoes it, with the name and words of whoever decided. |
+| "NOTHING WAS CHANGED" | The name does not exist, so nothing is paused. Run it again with an id from `check`. |
+| A video on YouTube is replaced by a new cut | It is held by itself. `retire` it, the founder deletes the old upload in YouTube Studio, then `move` and `resume`. |
 | Session or Mac interrupted | `next BRAND` and `check BRAND`. The ledger knows what was sent. |
 | "Check the account" | Look on the platform. If the post is there, the next run records it. If not, after an hour: `release`, `move`, `resume`. |
 | "Authorization must be renewed" | The founder runs `link` again. The pinned account cannot change. |
@@ -115,12 +119,13 @@ the account, quota left. Otherwise it says why.
 ## Reports
 
 Readings are taken 24 hours, 72 hours and 7 days after each post. `report BRAND [COLLECTION]` writes Markdown for people and
-JSON for creative teams, with four things kept apart: measured, not reported by the platform, observations, and hypotheses to
+JSON for creative teams, with four things kept apart: measured, observations, not reported by the platform, and hypotheses to
 test. A comparison needs three posts on each side, on the same platform, read at the same age. Present hypotheses as
 hypotheses. Never fill a gap with an estimate.
 
-Account readings are deleted after 29 days and a platform's readings within 7 days of access ending. The privacy page
-promises this; changing one means changing the other.
+Account readings and written reports are deleted after 29 days, and a platform's readings within 7 days of access ending. The
+privacy page promises this; changing one means changing the other. The ten-minute check does it, and so does any command:
+while a brand is paused for long, run `doctor BRAND` weekly. To keep findings, write the lesson down, not the figures.
 
 ## Bring in an existing studio
 
@@ -128,9 +133,11 @@ Never while it has something in flight, near a premiere, or without the founder.
 compatibility table, the steps and the way back.
 
 1. `protect SLUG --profile FILE` keeps its accounts out of reach of new brands. It changes nothing in the studio.
-2. `migrate SLUG plan --profile FILE --ledger FILE …` reports what would happen and writes nothing.
-3. The founder agrees on a date. `migrate SLUG apply …` copies the ledger, with publishing off.
-4. Unload the old schedule. The new one refuses to run while the old one is loaded.
+2. `migrate SLUG plan --profile FILE --ledger FILE --name NAME --timezone ZONE --root DIR … --output DIR --slots HH:MM …
+   --old-schedule LABEL …` reports what would happen and writes nothing. Name every schedule the old studio has.
+3. The founder agrees on a date. **Unload the old schedules first.**
+4. `migrate SLUG apply`, with the same options, copies the ledger with publishing off. It refuses while an old schedule is
+   loaded, and later runs stop if one comes back or if the old studio posted anything after the copy.
 5. `doctor --live`, `rehearse`, then the founder launches. `migrate SLUG rollback` works until the first new post.
 
 ## Official pages (last read 2026-12-22)

@@ -11,7 +11,7 @@ from pathlib import Path
 
 from . import core
 from .adapters import Adapter, register
-from .core import UTC, Stop, compact, instant
+from .core import UTC, Remote, Stop, compact, instant
 
 API = "https://www.googleapis.com/youtube/v3/"
 UPLOAD = "https://www.googleapis.com/upload/youtube/v3/"
@@ -49,7 +49,12 @@ class YouTube(Adapter):
         if cfg.get("channel") != self.brand.accounts["youtube"]["id"]:
             raise Stop("The stored YouTube login was made for another channel")
         form = {k: cfg[k] for k in ("client_id", "client_secret", "refresh_token") if k in cfg}
-        answer = self.request(TOKEN, method="POST", form=dict(form, grant_type="refresh_token"), agent=self.brand.agent)
+        try:
+            answer = self.request(TOKEN, method="POST", form=dict(form, grant_type="refresh_token"), agent=self.brand.agent)
+        except Remote as exc:
+            if exc.status in (400, 401):                 # Google answers 400 when consent was revoked or has expired
+                raise Stop("YouTube: authorization must be renewed") from None
+            raise
         if not answer.get("access_token"):
             raise Stop("Google gave no access: authorization must be renewed")
         return answer["access_token"]
@@ -106,10 +111,10 @@ class YouTube(Adapter):
                 out.append(f"Declare {what} (yes or no) for YouTube")
         return out
 
-    def publish(self, p, media, urls, record, publish_at=None):
-        """With publish_at the video stays private until YouTube publishes it, so copyright checks run first."""
+    def publish(self, p, media, urls, record, private=False, publish_at=None):
+        """A private upload waits for its copyright checks. With publish_at, YouTube makes it public at that time."""
         video, language = media["video"][0], self.brand.config["language"]
-        status = {"privacyStatus": "private" if publish_at else "public", "selfDeclaredMadeForKids": p["flags"]["kids"],
+        status = {"privacyStatus": "private" if private or publish_at else "public", "selfDeclaredMadeForKids": p["flags"]["kids"],
                   "containsSyntheticMedia": p["flags"]["synthetic"]}
         if publish_at:
             status["publishAt"] = rfc3339(publish_at)
@@ -155,7 +160,9 @@ class YouTube(Adapter):
 
     def reschedule(self, p, ident, at):
         """at=None makes the video private with no date. That is the emergency hold, so it works even under a stop."""
-        status = {"privacyStatus": "private", "selfDeclaredMadeForKids": p["flags"]["kids"],
+        # An update deletes whatever it leaves out, so the owner's other settings are sent back as they are.
+        kept = {k: v for k, v in self.video(ident)["status"].items() if k in ("embeddable", "license", "publicStatsViewable")}
+        status = {**kept, "privacyStatus": "private", "selfDeclaredMadeForKids": p["flags"]["kids"],
                   "containsSyntheticMedia": p["flags"]["synthetic"], **({"publishAt": rfc3339(at)} if at else {})}
         answer = self.write(API + "videos?part=status", "videos", method="PUT", data={"id": ident, "status": status}, hold=at is None)
         if answer.get("id") != ident or answer.get("status", {}).get("privacyStatus") != "private":

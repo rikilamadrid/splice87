@@ -51,8 +51,10 @@ One studio at a time, with the founder, when nothing is in flight. Migrate the o
 **Way back:** `migrate SLUG rollback` sets the copy aside and the old schedule can be loaded again. It is refused once the new
 engine has started a post, because the old ledger would not know about it and could send it twice.
 
-**Two schedulers never serve one account:** the new one checks the old jobs before every run and stops if one is loaded, or if
-that cannot be checked. The old studio knows nothing about the new one, so step 2 is the operator's responsibility.
+**Two schedulers never serve one account:** `apply` refuses while an old job is loaded or if a name does not exist on this Mac.
+Before every run and launch, the new engine checks the old jobs and the old ledger, and stops if a job is loaded, if that cannot
+be checked, or if the old studio posted after the copy. The old studio knows nothing about the new one: loading its schedule
+again stops the new engine, not the old one.
 
 ## Security and credential isolation
 
@@ -62,7 +64,9 @@ that cannot be checked. The old studio knows nothing about the new one, so step 
 | One brand using another's login | One Keychain service per brand; each record names the account it was made for; both are checked. |
 | Two brands sharing something | Accounts, handles, Keychain service, hosting project, output and content folders are compared at every load. An unreadable neighbour stops the load. |
 | Publishing without approval | Launch is per collection and tied to the accounts and approval rules. Each approval is tied to a SHA-256. |
-| An agent launching by itself | `launch`, `clear-stop`, `link` and `disconnect` need an interactive terminal and a typed phrase. This stops mistakes, not a program determined to imitate a terminal. |
+| An agent launching by itself | `launch`, `clear-stop`, `link` and `disconnect` need an interactive terminal and a typed phrase. Approvals and `resume` need a name and that person's words. This stops mistakes and leaves a trace; it does not stop a program determined to imitate a person. |
+| A stop that seems to work and does not | Unknown names are refused. Holds follow the ledger, not the manifests, and work even if another brand's configuration is broken. What could not be held is printed and alerted. |
+| Hosted media staying public | Marked before it is uploaded, cleared after the post, retried by the next run; the deployment that carried it is removed too. |
 | Secrets in logs | They never enter arguments, files or the ledger. Error text is redacted. |
 | Data sent elsewhere | HTTPS to a fixed list of official hosts, no redirects. |
 | Deploying to another hosting account | The logged-in account must equal the one configured. |

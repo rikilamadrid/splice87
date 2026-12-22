@@ -83,7 +83,7 @@ class Vercel:
     def __init__(self, brand, *, run=run, served=transport.served, pause=time.sleep):
         self.brand, self.run, self.served, self.pause = brand, run, served, pause
         self.project = brand.config["hosting"]["project"]
-        self.origin = f"https://{self.project}.vercel.app"
+        self.origin, self.deployed = f"https://{self.project}.vercel.app", ""
 
     def account(self):
         """The logged-in hosting account must be the one the founder chose for this brand, never whichever is active."""
@@ -92,6 +92,13 @@ class Vercel:
             raise Stop(f"Set hosting.account first. The account logged in on this Mac is {found}: the founder confirms it is the right one")
         if found != want:
             raise Stop(f"Hosting is logged in as {found}, not {want}. Nothing was deployed")
+
+    def discard(self, address):
+        """Remove an earlier deployment, which keeps an address of its own. `--safe` never removes the live one."""
+        host = address.removeprefix("https://").rstrip("/")
+        if host == self.origin.removeprefix("https://") or not re.fullmatch(re.escape(self.project) + r"-[a-z0-9-]+\.vercel\.app", host):
+            return                       # never pass anything that could name the whole project
+        self.run("vercel", "remove", host, "--safe", "--yes")
 
     def deploy(self, media=None):
         """Pages plus exactly these files, named by their hash; then read every byte back from the public address."""
@@ -110,7 +117,8 @@ class Vercel:
             self.run("vercel", "link", "--yes", "--project", self.project, "--cwd", str(folder))
             for leftover in folder.glob(".env*"):
                 leftover.unlink()                       # vercel link writes a token here: never keep or upload it
-            self.run("vercel", "deploy", "--prod", "--yes", "--cwd", str(folder))
+            answer = self.run("vercel", "deploy", "--prod", "--yes", "--cwd", str(folder)).split()
+            self.deployed = next((x for x in reversed(answer) if x.startswith("https://")), "")
         finally:
             shutil.rmtree(folder, ignore_errors=True)
         for address, digest, size in urls.values():

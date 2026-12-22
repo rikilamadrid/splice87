@@ -113,8 +113,8 @@ class Instagram(Adapter):
             out.append("Story text and stickers cannot be sent by the API: put them in the picture or post it in the app")
         return out
 
-    def publish(self, p, media, urls, record, publish_at=None):
-        if publish_at:
+    def publish(self, p, media, urls, record, private=False, publish_at=None):
+        if private or publish_at:
             raise Stop("Instagram posts are sent at their time, not scheduled ahead")
 
         def container(form):

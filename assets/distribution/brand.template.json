@@ -14,7 +14,7 @@
   "publishing": {
     "days": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"], "slots": ["12:00", "18:00"],
     "grace_minutes": 90, "retry_minutes": [5, 15, 40], "daily_cap": 3, "breaker_failures": 3, "breaker_hours": 6,
-    "video_lead_days": 2, "copyright_hold_hours": 6
+    "video_lead_days": 2
   },
   "approvals": {"splice_gate": "final", "audio": {"required": true, "why": ""}, "facts": {"required": true, "why": ""}},
   "legacy": null

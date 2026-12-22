@@ -37,7 +37,7 @@ def request(endpoint, *, method="GET", token=None, data=None, form=None, file=No
         reply, conn = _send(dest, method, body, h, 600 if file else 30)
         with conn:
             if not 200 <= reply.status <= 299:
-                raise Remote(dest.hostname, reply.status)
+                raise Remote(dest.hostname, meaning(reply.status, reply.read(1 << 16)))
             content = reply.read(limit + 1)
             if len(content) > limit:
                 raise Stop("The platform's answer is too large")
@@ -50,6 +50,14 @@ def request(endpoint, *, method="GET", token=None, data=None, form=None, file=No
     finally:
         if stream:
             stream.close()
+
+
+def meaning(status, body):
+    """Meta answers 400 with code 190 when access was revoked or expired. Read as 401; the body itself is never kept."""
+    try:
+        return 401 if status == 400 and json.loads(body)["error"]["code"] == 190 else status
+    except (ValueError, KeyError, TypeError):
+        return status
 
 
 def served(endpoint, sha256, size):

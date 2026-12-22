@@ -125,6 +125,19 @@ def _sentence(words):
     return text[:1].upper() + text[1:] + "."
 
 
+def observations(net, d):
+    """What the figures show, without a cause."""
+    out, full = [], [r for r in d["posts"] if r["window"] == "7d" and r["views"] is not None]
+    if len(full) >= 2:
+        top, low = max(full, key=lambda r: r["views"]), min(full, key=lambda r: r["views"])
+        out.append(f"- At 7 days, “{top['title']}” has the most views ({num(top['views'])}) and “{low['title']}” the fewest "
+                   f"({num(low['views'])}). The median of {len(full)} posts is {num(median(r['views'] for r in full))}.")
+    if len(d["growth"]) >= 2:
+        (first, a), (last, b) = d["growth"][0], d["growth"][-1]
+        out.append(f"- {AUDIENCE[net][1]}: {num(a)} on {first[:10]}, {num(b)} on {last[:10]}.")
+    return out
+
+
 def num(v):
     return "not reported" if v is None else f"{v:,.0f}" if float(v).is_integer() else f"{v:,.1f}"
 
@@ -143,9 +156,7 @@ def markdown(brand, out):
             t += [f"| {r['title'].replace('|', '/')} | {num(r['views'])} | {num(r['hold'])} | {num(r['shared'])} | {num(r['gain'])} | {r['window']} |"
                   for r in sorted(d["posts"], key=lambda r: place.get(r["id"], 1e9))]
             t += ["", "\\* Calculated here from platform figures.", ""]
-        if len(d["growth"]) >= 2:
-            (first, a), (last, b) = d["growth"][0], d["growth"][-1]
-            t += [f"{AUDIENCE[net][1]}: {num(a)} on {first[:10]}, {num(b)} on {last[:10]}.", ""]
+        t += ["### Observations", "", *(observations(net, d) or ["Not enough readings yet."]), ""]
         t += ["### Not reported by the platform", "", _sentence(d["not_reported"]), "", "### Hypotheses to test", ""]
         t += [f"- Posts with {h['label']} “{h['higher']}” had a higher median {'share watched' if h['figure'] == 'hold' else 'view count'}: "
               f"{num(h['median_higher'])} (n={h['n_higher']}) against {num(h['median_lower'])} (n={h['n_lower']}) for “{h['lower']}”. "

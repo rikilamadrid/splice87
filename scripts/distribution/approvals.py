@@ -55,15 +55,18 @@ def technical(brand, book, path, digest, platform, run=False):
     if known or not run:
         return known or {"verdict": "NOT RUN", "fails": []}
     import resource_broker
-    out = brand.output / "qc" / digest[:12]
+    out = brand.output / "qc" / digest[:12] / platform         # one folder each: never another platform's verdict
     out.mkdir(parents=True, exist_ok=True)
+    report = out / (path.stem + ".qa.json")
+    report.unlink(missing_ok=True)
     with resource_broker.reservation(f"distribution-qc-{digest[:16]}-{platform}", "light"):
         proc = sp.run(["nice", "-n", "10", sys.executable, str(VERIFY), str(path), str(out), "--platform", platform],
                       capture_output=True, text=True, timeout=3600)
-    report = out / (path.stem + ".qa.json")
     if not report.is_file():
         return {"verdict": "ERROR", "fails": ["verify_export.py did not finish: " + core.clean(proc.stderr[-160:])]}
     doc = json.loads(report.read_text())
+    if (proc.returncode == 0) != doc["verdict"].startswith("PASS"):
+        return {"verdict": "ERROR", "fails": ["verify_export.py's exit status and verdict disagree"]}
     result = {"verdict": doc["verdict"], "fails": [f"{r['check']}: {r['detail']}" for r in doc["results"] if r["level"] == "FAIL"]}
     book.state(f"qc:{digest}:{platform}", result)
     return result
@@ -130,13 +133,21 @@ def withdraw(book, gate, target, by):
     book.event(target, "Gate", {"gate": gate, "ok": False, "by": by, "words": "", "bound": ""})
 
 
-def withdrawn(brand, book, p):
-    """An approval taken back after the piece was uploaded. Files being offline does not count."""
+def bounds(brand, book, p):
+    """The decisions a piece is sent under."""
     latest = decisions(book)
+    return {g: latest[(g, p["id"] if g == "metadata" else p["item"]["id"])]["bound"] for g in required(brand, p["item"])}
+
+
+def superseded(brand, book, p):
+    """Why an uploaded piece no longer has its approvals: taken back, or given since to a different cut or text."""
+    latest, sent = decisions(book), book.state("bounds:" + p["id"]) or {}
     for gate in required(brand, p["item"]):
         e = latest.get((gate, p["id"] if gate == "metadata" else p["item"]["id"]))
-        if e and not e["ok"]:
+        if not e or not e["ok"]:
             return GATES[gate] + " was withdrawn"
+        if e["bound"] != sent.get(gate):
+            return f"{GATES[gate]} now belongs to a newer version than the one uploaded"
     return None
 
 

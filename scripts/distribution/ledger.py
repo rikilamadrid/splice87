@@ -130,6 +130,17 @@ class Ledger:
             self.db.execute("DELETE FROM queue WHERE item=?", (item,))
             self._audit(item, "Release", {"reason": reason})
 
+    def retire(self, item, reason):
+        """Let go of an upload that never went public. Its id stays in the chain; the piece can then be sent again."""
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            row = self.entry(item)
+            if not row or row["state"] in DONE:
+                raise Stop("Only an unpublished upload can be retired")
+            self.db.execute("DELETE FROM queue WHERE item=?", (item,))
+            self.db.execute("DELETE FROM decisions WHERE item=?", (item,))
+            self._audit(item, RETRACT, {"remote": row["remote"], "reason": reason})
+
     def entry(self, item):
         r = self.db.execute("SELECT * FROM queue WHERE item=?", (item,)).fetchone()
         return dict(r) if r else None

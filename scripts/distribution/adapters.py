@@ -6,6 +6,7 @@ stop is on, and the account still has the pinned id. `hold` is the one exception
 from __future__ import annotations
 
 import time
+from difflib import SequenceMatcher
 
 from . import transport
 from .core import Stop, compact
@@ -69,7 +70,7 @@ class Adapter:
     def who(self): raise NotImplementedError   # {"id", "handle", "label", "facts"}
     def inventory(self): raise NotImplementedError   # (facts, posts)
     def quota(self, piece): raise NotImplementedError   # Stop when a post does not fit
-    def publish(self, piece, media, urls, record, publish_at=None): raise NotImplementedError   # -> id
+    def publish(self, piece, media, urls, record, private=False, publish_at=None): raise NotImplementedError   # -> id
     def verify(self, piece, ident): raise NotImplementedError   # {"id", "url", "published"} read back
     def probe(self): raise NotImplementedError   # permissions and token age
     def insights(self, post, piece, at): raise NotImplementedError   # (values, gaps)
@@ -82,4 +83,8 @@ def same_post(piece, post, strict=False):
     mine, theirs = compact(piece["title"] if piece["network"] == "youtube" else piece["text"]), compact(post.get("title"))
     if not mine or not theirs:
         return False
-    return mine == theirs or (not strict and piece["network"] != "youtube" and len(theirs) > 50 and theirs[:50] == mine[:50])
+    if mine == theirs:
+        return True
+    # A caption edited in the app after posting is still the same post; one that only opens the same way is not.
+    return (not strict and piece["network"] != "youtube" and len(theirs) > 50 and theirs[:50] == mine[:50]
+            and SequenceMatcher(None, mine, theirs, autojunk=False).ratio() >= 0.9)

@@ -34,7 +34,7 @@ def check(brand, book, connect, linked, *, alert=notify, force=False, every=3600
         try:
             remote = connect(net)
             info = remote.probe()
-            new.update(account=remote.identity["label"], id=remote.identity["id"], facts=remote.identity["facts"], **info)
+            new.update(account=remote.identity["label"], id=remote.identity["id"], **info)
             if info["missing"]:
                 new.update(status="missing permission", reason="Missing permission: " + ", ".join(info["missing"]))
             elif info.get("days_left", 99) <= 10:
@@ -51,9 +51,22 @@ def check(brand, book, connect, linked, *, alert=notify, force=False, every=3600
     return state
 
 
+def clear_reports(brand, before=None):
+    """Reports repeat platform figures, so they expire like them. `report` builds a new one from what may still be kept."""
+    for f in (brand.folder / "reports").glob("*"):
+        if before is None or f.stat().st_mtime < before:
+            f.unlink()
+
+
+def expire(brand, book, at):
+    """Cheap and local, so every command does it, even with the ten-minute check off."""
+    book.prune(at)
+    clear_reports(brand, (at - timedelta(days=29)).timestamp())
+
+
 def retention(brand, book, linked, at):
     """Account readings last 29 days. A post's readings go a week after it disappears; a platform's, five days after access ends."""
-    book.prune(at)
+    expire(brand, book, at)
     state, removed = book.state("health") or {}, []
 
     def gone_for(key, gone, days):
@@ -70,10 +83,12 @@ def retention(brand, book, linked, at):
         reason = (state.get(net) or {}).get("reason", "")
         if gone_for("withdrawn:" + net, not linked.get(net) or any(x in reason for x in WITHDRAWN), 5) and book.forget(network=net):
             removed.append(net)
+            clear_reports(brand)
     for net, r in ((book.state("accounts-last") or {}).get("result") or {}).items():
         for h in book.history():
             if h["network"] == net and "missing" in r and gone_for("gone:" + h["item"], h["item"] in r["missing"], 7) and book.forget(item=h["item"]):
                 removed.append(h["item"])
+                clear_reports(brand)
     if removed:
         book.event("studio", "Retention", {"removed": removed})
     return removed

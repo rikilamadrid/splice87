@@ -62,6 +62,11 @@ def remove(brand, *, home=None, ctl=launchctl):
     path_of(brand, home).unlink(missing_ok=True)
 
 
+def known(name, ctl=launchctl, home=None):
+    """A mistyped name would look like a job that is safely off. It counts only if it is loaded or its file exists."""
+    return ((home or Path.home()) / "Library" / "LaunchAgents" / (name + ".plist")).is_file() or loaded(name, ctl)
+
+
 def clash(brand, ctl=launchctl):
     """A migrated brand never runs while its old studio's schedule is loaded, or if that cannot be checked."""
     for name in (brand.config["legacy"] or {}).get("schedules", []):

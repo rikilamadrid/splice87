@@ -12,7 +12,7 @@ from contextlib import closing
 from pathlib import Path
 
 from . import brand as brands
-from . import content, core, ledger
+from . import content, core, ledger, schedule
 from .core import Stop
 
 PROFILE = {"brand", "channel", "handle", "ig_id", "keychain", "agent", "language", "category", "vercel", "consent"}
@@ -86,6 +86,9 @@ def plan(config, db):
         blockers.append("Unfinished posts in the old studio: " + ", ".join(found["open"]) + ". Let it finish them first")
     if not config["legacy"]["schedules"]:
         blockers.append("Name the old studio's launchd schedules, so they can never run at the same time")
+    for name in config["legacy"]["schedules"]:
+        if not schedule.known(name):
+            blockers.append(f"There is no schedule called {name} on this Mac: check the name")
     return {"ledger": found, "blockers": blockers}
 
 
@@ -93,6 +96,9 @@ def apply(config, db):
     p = plan(config, db)
     if p["blockers"]:
         raise Stop("Not migrated. " + p["blockers"][0])
+    on = [name for name in config["legacy"]["schedules"] if schedule.loaded(name)]
+    if on:
+        raise Stop(f"Not migrated. Unload the old schedule {on[0]} first, so that nothing is posted while the history is copied")
     home = brands.folder(config["brand"])
     core.private_dir(home)
     target = home / "studio.sqlite"
@@ -115,14 +121,35 @@ def apply(config, db):
     return copied
 
 
-def rollback(b):
-    """Set the copy aside. Refused once this engine has sent anything, because the old ledger would not know about it."""
+def guard(b, book, ctl=schedule.launchctl):
+    """Before every run and launch of a migrated brand: the old schedule is off, and the old studio posted nothing since the copy."""
+    schedule.clash(b, ctl)
+    old = b.config["legacy"]
+    source = Path(old["ledger"]) if old and old["ledger"] else None
+    if not source or not source.is_file():
+        return
+    try:
+        with closing(sqlite3.connect(f"{source.resolve().as_uri()}?mode=ro", uri=True, timeout=10)) as db:
+            unknown = [r[0] for r in db.execute("SELECT item FROM queue") if not book.entry(r[0])]
+    except sqlite3.Error:
+        raise Stop("The old studio's ledger cannot be read, so posts made there since the copy cannot be ruled out") from None
+    if unknown:
+        raise Stop(f"The old studio posted {unknown[0]} after its history was copied. Roll back and migrate again")
+
+
+def reversible(b):
+    """Refused once this engine has sent anything, because the old ledger would not know about it."""
     if not b.config["legacy"]:
         raise Stop(f"{b.name} was not migrated from another studio")
     with closing(ledger.Ledger(b.ledger_path)) as book:
         n = book.db.execute("SELECT max(n) FROM events WHERE step='Migrated'").fetchone()[0]
         if book.db.execute("SELECT count(*) FROM events WHERE n>? AND step=?", (n, ledger.BEGIN)).fetchone()[0]:
             raise Stop("This engine has already published for the brand. Going back would lose that history: review it with the founder")
+
+
+def rollback(b):
+    """Set the copy aside."""
+    reversible(b)
     aside = core.private_dir(b.folder.parent.parent / "set-aside") / f"{b.slug}-{core.now():%Y%m%d-%H%M%S}"
     b.folder.rename(aside)
     return aside

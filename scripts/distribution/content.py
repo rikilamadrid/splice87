@@ -154,16 +154,18 @@ def slot(brand, book, p):
     return local(brand, date.fromisoformat(s["date"]), s["time"]) if s else None
 
 
-def plan(brand, c, start):
-    """Fill the brand's own days and times in the collection's order. Nothing is saved here."""
+def plan(brand, c, start, after=None):
+    """Fill the brand's own days and times in the collection's order, never at a time already past. Nothing is saved here."""
     day, times, out = date.fromisoformat(start), brand.publishing["slots"], []
     todo = list(c["items"])
     for _ in range(3660):
         if not todo:
             break
         if DAYS[day.weekday()] in brand.publishing["days"]:
-            for t in times[:len(todo)]:
-                out.append((todo.pop(0)["id"], local(brand, day, t)))
+            for t in times:
+                when = local(brand, day, t)
+                if todo and (after is None or when > after):
+                    out.append((todo.pop(0)["id"], when))
         day += timedelta(days=1)
     return out
 
@@ -193,11 +195,10 @@ def bring(brand, book, c):
     c = check(copy.deepcopy(c))
     path = folder(brand) / f"{c['id']}.json"
     old = {x["id"]: x for x in core.read(path)["items"]} if path.is_file() else {}
-    gone = [i for i in old if i not in {x["id"] for x in c["items"]} and any(book.entry(piece_id(old[i], n)) for n in old[i]["posts"])]
-    if gone:
-        raise Stop(f"The new manifest drops {gone[0]}, which was already sent")
     for x in c["items"]:
         before = old.get(x["id"], {})
+        if before and not any(post["text"] or post["title"] for post in x["posts"].values()):
+            x["posts"] = copy.deepcopy(before["posts"])         # a folder scan knows the files, not the copy or the formats
         for net, post in x["posts"].items():
             earlier = before.get("posts", {}).get(net)
             if earlier and not post["text"] and not post["title"]:
@@ -213,6 +214,12 @@ def bring(brand, book, c):
             x["hashes"][role] = core.sha(full)
             if x["sha256"].get(role, x["hashes"][role]) != x["hashes"][role]:
                 raise Stop(f"{x['id']}: the {role} file is not the one the manifest declares")
+    new = {piece_id(x, n): x["posts"][n]["format"] for x in c["items"] for n in x["posts"]}
+    for x in old.values():
+        for n, post in x["posts"].items():
+            ident = piece_id(x, n)
+            if book.entry(ident) and new.get(ident) != post["format"]:
+                raise Stop(f"The new manifest drops or changes the format of {ident}, which was already sent")
     core.private_dir(folder(brand))
     core.save(path, c)
     book.event(c["id"], "Import", {"items": len(c["items"]), "digest": core.digest(c["items"])})

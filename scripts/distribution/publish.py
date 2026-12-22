@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 
 from . import approvals, content, control, core, health, hosting, ledger
 from .adapters import adapter, same_post
-from .core import Duplicate, Stop, clean, instant, iso
+from .core import Duplicate, Stop, Withheld, clean, instant, iso
 
 DRAFT, BLOCKED, APPROVED, SCHEDULED, PUBLISHING, STAGED, PUBLISHED, FAILED, PAUSED, MANUAL = STATUSES = (
     "Draft", "Blocked", "Approved", "Scheduled", "Publishing", "Waiting on YouTube", "Published", "Check the account", "Paused",
@@ -58,7 +58,7 @@ class Distributor:
         elif entry and entry["state"] == ledger.RECONCILE:
             state = FAILED
         elif entry:
-            state = STAGED if p["format"] == "Video" and entry["remote"] else PUBLISHING
+            state = STAGED if self.sent(p)["format"] == "Video" and entry["remote"] else PUBLISHING
         elif info["problems"]:
             state = BLOCKED
         elif hold:
@@ -80,16 +80,23 @@ class Distributor:
     # ---------- the scheduled run ----------
     def run(self, *, live=True):
         self.book.verify()
-        at, log = self.clock(), []
-        for s in self.board():
+        at, log, pieces = self.clock(), [], content.pieces(self.brand)
+        known = {p["id"] for p in pieces}
+        orphans = [self.sent({"id": h["item"], "network": h["network"], "format": ""}) for h in self.book.history()
+                   if h["state"] not in ledger.DONE and h["item"] not in known] if live else []
+        for p in pieces + orphans:                 # each one is read again at its turn: an earlier send may have taken minutes
             try:
-                result = self.step(s, at, live)
+                if p["id"] in known:
+                    s = self.status(content.piece(self.brand, p["id"]))
+                    result = self.step(s, self.clock(), live)
+                else:                              # sent once, no longer in any manifest: still ours to finish or hold
+                    s, result = {"piece": p}, self.follow(p, self.book.entry(p["id"]), self.clock())
             except Stop as exc:
                 result = {"status": "error", "note": clean(exc)}
             except OSError as exc:
                 result = {"status": "error", "note": type(exc).__name__ + " while reading a file"}
             if result:
-                log.append({"id": s["piece"]["id"], **result})
+                log.append({"id": p["id"], **result})
         summary = {"at": iso(at), "live": live, "items": log}
         self.book.state("last-run" if live else "last-rehearsal", summary)
         return summary
@@ -104,6 +111,7 @@ class Distributor:
             return None
         lead = timedelta(days=self.brand.publishing["video_lead_days"]) if p["format"] == "Video" and not p["manual"] else timedelta(0)
         late, missing = at - (s["slot"] - lead), s["info"]["problems"] + s["info"]["waiting"]
+        closed = self.closed(p, s["slot"], at)
         if missing:
             if s["hold"] or not control.launched(self.brand, self.book, p["collection"]) or \
                     not -timedelta(days=1) <= late <= lead + timedelta(days=1):
@@ -117,7 +125,6 @@ class Distributor:
         why = control.refusal(self.brand, self.book, p, at)
         if p["manual"]:
             return self.in_app(p, s, at, live) if not why else {"status": "held", "note": why}
-        closed = at >= s["slot"] - timedelta(hours=1) if lead else late >= timedelta(minutes=self.brand.publishing["grace_minutes"])
         if closed:
             if s["hold"] or not control.launched(self.brand, self.book, p["collection"]):
                 return None
@@ -144,6 +151,12 @@ class Distributor:
             return {"status": "would send", "note": f"{s['slot']:%a %d %b %H:%M}"}
         return self.send(s, attempt, at)
 
+    def closed(self, p, slot, at):
+        """Too late to send. A video needs an hour of processing and checks before its own time."""
+        if p["format"] == "Video":
+            return at >= slot - timedelta(hours=1)
+        return at - slot >= timedelta(minutes=self.brand.publishing["grace_minutes"])
+
     def day(self, h):
         planned = self.book.state("staged:" + h["item"])
         return instant(h["published"] or planned or h["at"]).astimezone(self.brand.tz).date()
@@ -163,28 +176,34 @@ class Distributor:
                 media[role] = self.derive(self.brand, *media[role])
             primary = ["video"] if "video" in media else sorted(r for r in media if r.startswith("image"))
             hashes = {r: h for r, (_, h) in media.items()}
-            self.recheck(p, info, at)
+            self.recheck(p, s)
             urls = {}
             if remote.needs_hosting:
                 hosted = True
+                self.book.state("hosting-dirty", {"at": iso()})        # before, so that a crash here still gets cleaned up
                 urls = self.host.deploy({r: v for r, v in media.items() if r != "captions"})
+                self.book.state("hosting-dirty", {"at": iso(), "address": self.host.deployed})
             for role in primary:
                 if core.sha(media[role][0]) != hashes[role]:
                     raise Stop("The media changed while preparing")
-            self.recheck(p, info, at)
+            self.recheck(p, s)
             grant = {"id": p["id"], "seal": info["seal"], "files": hashes, "approved": True, "at": iso(at), "flags": p["flags"],
                      "receipt": " | ".join(f"{g}: {w}" for g, w in info["words"].items())}
             self.book.grant(grant)
             self.book.begin(p["id"], p["network"], info["seal"], hashes, primary, grant)
             self.book.state("sent:" + p["id"], p)
+            self.book.state("bounds:" + p["id"], approvals.bounds(self.brand, self.book, p))
 
             def commit():
-                committed[0] = True
+                self.recheck(p, s)                                     # the last moment: preparing may have taken minutes
                 self.book.mark(p["id"], "commit", {"at": iso()})
+                committed[0] = True
             remote.confirm()
             remote.armed, remote.on_commit = p["id"], commit
             staged = s["slot"] if p["format"] == "Video" else None
-            ident = remote.publish(p, media, urls, lambda step, value: self.book.mark(p["id"], step, value), publish_at=staged)
+            uncleared = staged and self.uncleared(p)
+            ident = remote.publish(p, media, urls, lambda step, value: self.book.mark(p["id"], step, value),
+                                   private=bool(staged), publish_at=None if uncleared else staged)
         except Exception as exc:                                      # noqa: BLE001  any failure must be classified, never lost
             return self.failed(p, attempt, at, exc, committed[0])
         finally:
@@ -196,8 +215,11 @@ class Distributor:
         if staged:
             self.book.state("staged:" + p["id"], iso(staged))
             self.extras(p, at, remote)
-            if control.refusal(self.brand, self.book, p, at):          # a stop that arrived while it was uploading
-                return self.follow(p, self.book.entry(p["id"]), at)
+            if uncleared:
+                self.alert(f"{self.brand.name}: check copyright", f"{p['id']} is private on YouTube and has no date until its copyright is cleared.")
+                return {"status": "uploaded privately", "note": "No date until its copyright is cleared"}
+            if control.refusal(self.brand, self.book, p, self.clock()):          # a stop that arrived while it was uploading
+                return self.follow(p, self.book.entry(p["id"]), self.clock())
             return {"status": "uploaded privately", "note": f"YouTube publishes it {staged:%a %d %b %H:%M}"}
         for wait in (0, 15, 45, 90):
             if wait:
@@ -211,16 +233,23 @@ class Distributor:
             return {"status": "published", "url": result["url"]}
         return {"status": "sent", "note": "The platform has not confirmed it yet; it will be read again"}
 
-    def recheck(self, p, info, at):
-        """Read everything again right before sending: a decision may have changed while files were prepared."""
+    def recheck(self, p, s):
+        """Read everything again right before sending: a decision, a date or a file may have changed meanwhile."""
         self.book.verify()
-        fresh = content.piece(self.brand, p["id"])
+        fresh, at = content.piece(self.brand, p["id"]), self.clock()
         again = approvals.inspect(self.brand, self.book, fresh)
-        if again["problems"] or again["waiting"] or again["seal"] != info["seal"]:
-            raise Stop("The piece changed after it was approved")
+        if again["problems"] or again["waiting"] or again["seal"] != s["info"]["seal"]:
+            raise Withheld("The piece changed after it was approved")
+        if content.slot(self.brand, self.book, fresh) != s["slot"]:
+            raise Withheld("Its date was changed")
+        if self.closed(fresh, s["slot"], at):
+            raise Withheld("Its time passed while it was being prepared")
         why = control.refusal(self.brand, self.book, fresh, at)
         if why:
-            raise Stop(why)
+            raise Withheld(why)
+
+    def uncleared(self, p):
+        return p["item"]["music"]["mode"] == "third-party" and not self.book.state("copyright:" + p["id"])
 
     def failed(self, p, attempt, at, exc, committed):
         reason = clean(exc if isinstance(exc, Stop) else type(exc).__name__)
@@ -232,6 +261,8 @@ class Distributor:
             self.alert(f"{self.brand.name}: check a post", p["id"] + " may or may not be live. It will not be sent again.")
             return {"status": "check the account", "note": reason}
         self.book.release(p["id"], reason)
+        if isinstance(exc, Withheld):
+            return {"status": "held", "note": reason}
         if isinstance(exc, Duplicate):
             control.pause(self.book, p["id"], "studio", reason)
             self.alert(f"{self.brand.name}: duplicate avoided", f"{p['id']}: {reason}")
@@ -260,7 +291,13 @@ class Distributor:
         if entry["state"] == ledger.SENDING and not entry["remote"] and not self.committed(p["id"]):
             self.book.release(p["id"], "Interrupted before anything was sent")
             return {"status": "released", "note": "An interrupted attempt never reached the platform; it can be tried again"}
-        remote, row = self.connector(p["network"]), self.sent(p)
+        row = self.sent(p)
+        if not row["format"]:
+            raise Stop("There is no record of what was sent: check the account")
+        remote = self.connector(row["network"])
+        if not entry["remote"] and entry["state"] != ledger.RECONCILE:
+            self.book.mark(p["id"], "error", "Interrupted while publishing")
+            self.alert(f"{self.brand.name}: check a post", p["id"] + " may or may not be live. It will not be sent again.")
         if entry["remote"]:
             if row["format"] == "Video":
                 waiting = self.staged(p, row, entry, remote, at)
@@ -277,13 +314,11 @@ class Distributor:
         hit = self.find(remote, row)
         if hit and not hit["public"]:
             self.book.mark(p["id"], "remote", hit["id"])
-            return {"status": "found", "note": "The upload is on the account, still private"}
+            return self.staged(p, row, self.book.entry(p["id"]), remote, at) or {"status": "found", "note": "The upload is on the account"}
         if hit:
             self.book.mark(p["id"], ledger.VERIFY, {k: hit[k] for k in ("id", "url", "published")} | {"via": "found on the account"})
             control.success(self.book, p["network"])
             return {"status": "published", "url": hit["url"], "note": "found on the account"}
-        if entry["state"] != ledger.RECONCILE:
-            self.book.mark(p["id"], "error", "Interrupted while publishing")
         return {"status": "check the account", "note": f"Not found there. A person decides with: release {p['id']}"}
 
     def staged(self, p, row, entry, remote, at):
@@ -291,13 +326,10 @@ class Distributor:
         now = remote.scheduled(entry["remote"])
         if now["public"]:
             return None
-        slot = content.slot(self.brand, self.book, p)
-        hold = control.stopped(self.brand) or control.paused(self.book, p) or \
-            (None if control.launched(self.brand, self.book, p["collection"]) else "Publishing is off") or \
-            approvals.withdrawn(self.brand, self.book, row)
-        uncleared = row["item"]["music"]["mode"] == "third-party" and not self.book.state("copyright:" + p["id"])
-        if not hold and uncleared and slot and slot - at <= timedelta(hours=self.brand.publishing["copyright_hold_hours"]):
-            hold = "Copyright has not been cleared"
+        slot = content.slot(self.brand, self.book, row)
+        hold = control.stopped(self.brand) or control.paused(self.book, row) or \
+            (None if control.launched(self.brand, self.book, row["collection"]) else "Publishing is off") or \
+            approvals.superseded(self.brand, self.book, row) or ("Copyright has not been cleared" if self.uncleared(row) else None)
         if hold:
             if now["at"]:
                 try:
@@ -318,21 +350,43 @@ class Distributor:
             self.book.state("staged:" + p["id"], iso(slot))
         elif not now["at"]:
             return {"status": "private", "note": "Its time has passed: give it a new date"}
-        note = f"publishes {slot:%a %d %b %H:%M}" if slot else "scheduled"
-        return {"status": "waiting on YouTube", "note": note + (". Clear its copyright in YouTube Studio first" if uncleared else "")}
+        return {"status": "waiting on YouTube", "note": f"publishes {slot:%a %d %b %H:%M}" if slot else "scheduled"}
 
     def hold_all(self):
-        """Used by a stop, pause or revoke: make every waiting video private now. Says which ones it could not reach."""
+        """Used by a stop, pause, revoke or withdrawal: make every waiting video private now. Says which it could not reach.
+
+        It goes by the ledger, not by the manifests: what was sent is what must be held, whatever was imported since.
+        """
         done, lost = [], []
-        for s in self.board():
-            if s["state"] == STAGED:
-                try:
-                    r = self.follow(s["piece"], s["entry"], self.clock())
-                    if r["status"] == "held private":
-                        done.append(s["piece"]["id"])
-                except Stop as exc:
-                    lost.append(f"{s['piece']['id']}: {clean(exc)}")
+        for h in self.book.history():
+            row = self.sent({"id": h["item"], "format": ""})
+            if h["state"] in ledger.DONE or row["format"] not in ("Video", ""):
+                continue
+            if h["state"] == ledger.SENDING and not self.committed(h["item"]):
+                continue                 # nothing has been uploaded, and a run in progress asks again before it uploads
+            try:
+                r = self.follow(row, h, self.clock()) if row["format"] else {"status": "", "note": "no record of what was sent"}
+                if r["status"] == "held private":
+                    done.append(h["item"])
+                elif r["status"] not in ("published", "waiting on YouTube", "private", "released"):
+                    lost.append(f"{h['item']}: {r.get('note', r['status'])}")
+            except (Stop, OSError) as exc:
+                lost.append(f"{h['item']}: {clean(exc)}")
         return done, lost
+
+    def retire(self, ident, by, words):
+        """Forget an upload that was replaced by a new cut. Only once it is private with no date; the new cut then starts afresh."""
+        control.named(by, words)
+        entry = self.book.entry(ident)
+        if not entry or not entry["remote"] or entry["state"] in ledger.DONE:
+            raise Stop("Only a video that waits on YouTube can be retired")
+        now = self.connector("youtube").scheduled(entry["remote"])
+        if now["public"] or now["at"]:
+            raise Stop("It is public or still has a date. Pause it first, which makes it private")
+        self.book.retire(ident, f"{by}: {words}")
+        for key in ("staged:", "copyright:", "extras:", "sent:", "bounds:"):
+            self.book.state(key + ident, "")
+        control.pause(self.book, ident, by, "retired, give the new cut a date")
 
     def find(self, remote, row):
         if row["format"] == "Story":
@@ -420,12 +474,14 @@ class Distributor:
         self.book.state(self.quota_key(), used)
 
     def clear(self):
-        """Take the media off the public address again."""
+        """Take the media off the public address again, and remove the deployment that carried it."""
+        before = self.host.deployed or (self.book.state("hosting-dirty") or {}).get("address", "")
         try:
             self.host.deploy()
+            self.host.discard(before)
         except Exception as exc:                                      # noqa: BLE001  the post itself is unaffected
             self.alert(f"{self.brand.name}: media may still be hosted", clean(exc))
-            self.book.state("hosting-dirty", iso())
+            self.book.state("hosting-dirty", {"at": iso(), "address": before})
         else:
             if self.book.state("hosting-dirty"):
                 self.book.state("hosting-dirty", "")

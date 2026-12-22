@@ -34,6 +34,10 @@ class Unreachable(Stop):
     """No usable answer. The platform may or may not have acted."""
 
 
+class Withheld(Stop):
+    """A person's decision, or a rule, that arrived while a post was being prepared. Not a platform failure."""
+
+
 class Duplicate(Stop):
     """The account already holds this post."""
 

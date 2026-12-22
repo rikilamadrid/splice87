@@ -18,7 +18,7 @@ from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
-from distribution import (analytics, approvals, brand as brands, cli, content, control, core, credentials, health, hosting,  # noqa: E402
+from distribution import (adapters, analytics, approvals, brand as brands, cli, content, control, core, credentials, health, hosting,  # noqa: E402
                           instagram, ledger, legacy, link, onboarding, publish, schedule, transport, youtube)
 from distribution.core import Remote, Stop, Unreachable, instant, iso  # noqa: E402
 
@@ -128,10 +128,14 @@ class Net:
 
 class Host:
     def __init__(self):
-        self.live, self.calls = {}, 0
+        self.live, self.calls, self.deployed, self.discarded = {}, 0, "", []
+
+    def discard(self, address):
+        self.discarded.append(address)
 
     def deploy(self, media=None):
         self.calls += 1
+        self.deployed = f"https://x-{self.calls}.vercel.app"
         self.live = {r: f"https://x.vercel.app/{h}" for r, (_, h) in (media or {}).items()}
         return self.live
 
@@ -175,7 +179,7 @@ class Studio:
         for n in names:
             (self.media / f"{n}.mp4").write_bytes(f"{self.slug} {n}".encode())
             (self.media / f"{n}.jpg").write_bytes(f"cover {n}".encode())
-            posts = {net: {"format": f, "title": f"The {n} film" if net == "youtube" else "", "text": f"A short film about {n}, made with care and sources.",
+            posts = {net: {"format": f, "title": f"The {n} film" if net == "youtube" else "", "text": "" if f == "Story" else f"A short film about {n}, made with care and sources.",
                            "flags": {"kids": False, "synthetic": False} if net == "youtube" else {}}
                      for net, f in (formats or {"youtube": "Short", "instagram": "Reel"}).items()}
             items.append({"id": n, "title": n.title(), "duration": 12, "media": {"video": f"{n}.mp4", "cover": f"{n}.jpg"},
@@ -242,6 +246,16 @@ class Base(unittest.TestCase):
         s = Studio(self.root, slug, lambda: self.now, **options)
         self.opened.append(s)
         return s
+
+    def staged(self, **options):
+        """A video uploaded privately two days early, with its date set."""
+        self.now = T0 - timedelta(days=2)
+        s = self.studio().ready(formats={"youtube": "Video"}, **options)
+        s.run()
+        return s
+
+    def status_of(self, s, ident="video000001"):
+        return s.net.videos[ident]["status"]
 
     def refuses(self, text, fn, *args, **kw):
         with self.assertRaises(Stop) as caught:
@@ -428,12 +442,27 @@ class Approval(Base):
         s.run()
         self.assertEqual((s.net.writes, set(s.states().values())), ([], {publish.BLOCKED}))
 
+    def test_each_platform_needs_its_own_quality_report(self):
+        s = self.studio().link().collect()
+        path = s.media / "one.mp4"
+
+        def tool(verdict, code):
+            def run(cmd, **_):
+                if verdict:
+                    (Path(cmd[6]) / "one.qa.json").write_text(json.dumps({"verdict": verdict, "results": []}))
+                return subprocess.CompletedProcess(cmd, code, "", "boom")
+            return mock.patch.object(approvals.sp, "run", run)
+        for platform, verdict, code, want in (("reel", "PASS", 0, "PASS"), ("youtube", "", 1, "ERROR"), ("youtube", "PASS", 1, "ERROR"),
+                                              ("youtube", "PASS with warnings", 0, "PASS with warnings")):
+            with self.subTest((platform, verdict, code)), tool(verdict, code):
+                self.assertEqual(approvals.technical(s.brand, s.book, path, core.sha(path), platform, run=True)["verdict"], want)
+
     def test_open_questions_and_bad_copy_cannot_be_approved(self):
         s = self.studio().link().collect()
         path = content.folder(s.brand) / "c001.json"
         doc = core.read(path)
         doc["items"][0]["facts"] = {"status": "open", "open": ["Is the number right?"], "sources": []}
-        doc["items"][0]["posts"]["youtube"]["text"] = "See /Users/someone/film TODO"
+        doc["items"][0]["posts"]["youtube"]["text"] = "See /" + "Users/x/film TODO"
         core.save(path, doc)
         self.refuses("Is the number right?", approvals.decide, s.brand, s.book, "facts", "one", "Director", "yes")
         self.refuses("local path", approvals.decide, s.brand, s.book, "metadata", "one-yt", "Director", "yes")
@@ -482,6 +511,12 @@ class Publishing(Base):
                             "permalink": "https://www.instagram.com/p/x5/", "timestamp": iso(T0)}
         self.assertIn("already", s.run()["one-ig"]["note"])
         self.assertEqual((s.net.writes, s.states()["one-ig"]), ([], publish.PAUSED))
+
+    def test_captions_that_only_open_the_same_way_are_different_posts(self):
+        opening = "Every week we look at one small thing that nobody notices. "
+        p = {"network": "instagram", "title": "", "text": opening + "Today, the way an octopus tastes with its arms."}
+        self.assertTrue(adapters.same_post(p, {"title": p["text"] + " #sea"}))
+        self.assertFalse(adapters.same_post(p, {"title": opening + "This time it is about bridges, wind and a very old photograph."}))
 
     def test_the_same_film_cannot_be_registered_twice(self):
         s = self.studio().ready(formats={"youtube": "Short"})
@@ -579,6 +614,44 @@ class Recovery(Base):
                 s.reopen().run()
                 self.assertEqual(len(s.net.videos), 0 if reached else 1)
 
+    def test_an_interrupted_story_asks_for_a_person(self):
+        s = self.studio().ready(formats={"instagram": "Story"})
+        s.net.lose.add("ig")
+        s.run()
+        self.now += timedelta(hours=2)
+        s.reopen().run()
+        self.assertEqual(s.states()["one-ig"], publish.FAILED)
+        self.assertTrue(s.alerts)
+        s.d.release("one-ig", "Director", "Looked in the app, it is not there")
+
+    def test_media_left_public_by_a_crash_is_cleaned_up(self):
+        s = self.studio().ready(formats={"instagram": "Reel"})
+        deploy = s.host.deploy
+
+        def killed(media=None):
+            deploy(media)
+            raise KeyboardInterrupt
+        s.host.deploy, s.d.clear = killed, lambda: None                # the process dies before any cleanup
+        with self.assertRaises(KeyboardInterrupt):
+            s.run()
+        s.host.deploy = deploy
+        s.reopen()
+        self.assertTrue(s.book.state("hosting-dirty"))
+        s.d.clear()
+        self.assertEqual((s.host.live, s.book.state("hosting-dirty")), ({}, ""))
+
+    def test_the_deployment_that_carried_the_media_is_removed(self):
+        s = self.studio().ready(formats={"instagram": "Reel"})
+        s.run()
+        self.assertEqual(s.host.discarded, ["https://x-1.vercel.app"])
+        ran = []
+        v = hosting.Vercel(s.brand, run=lambda *c: ran.append(c) or "")
+        for address in ("", "alpha-delivery", "https://alpha-delivery.vercel.app", "https://other-abc.vercel.app"):
+            v.discard(address)                                         # none of these may ever reach `vercel remove`
+        self.assertEqual(ran, [])
+        v.discard("https://alpha-delivery-abc123-team.vercel.app")
+        self.assertEqual(ran, [("vercel", "remove", "alpha-delivery-abc123-team.vercel.app", "--safe", "--yes")])
+
     def test_only_a_person_releases_an_uncertain_post(self):
         s = self.studio().ready(formats={"youtube": "Short"})
         s.net.fail["PUT /upload"] = [Unreachable("x")]
@@ -660,14 +733,117 @@ class Stops(Base):
         self.assertEqual(s.reopen().run()["one-yt"]["status"], "published")
         self.assertEqual(len(s.net.videos), 1)
 
-    def test_uncleared_copyright_is_held(self):
-        self.now = T0 - timedelta(days=2)
-        s = self.studio().ready(formats={"youtube": "Video"}, music="third-party")
-        s.run()
+    def test_uncleared_copyright_never_has_a_date_even_if_nothing_runs(self):
+        s = self.staged(music="third-party")
+        self.assertNotIn("publishAt", self.status_of(s))
+        self.assertTrue(any("copyright" in a[0] for a in s.alerts))
         self.now = T0 - timedelta(hours=5)
         self.assertEqual(s.run()["one-yt"]["note"], "Copyright has not been cleared")
         s.book.state("copyright:one-yt", {"by": "Director"})
         self.assertEqual(s.run()["one-yt"]["status"], "waiting on YouTube")
+        self.assertEqual(instant(self.status_of(s)["publishAt"]), T0)
+
+    def test_a_stop_holds_what_was_sent_whatever_the_manifest_says_now(self):
+        def reimport(s):
+            content.bring(s.brand, s.book, content.draft(s.brand, s.media, "c002", "x") | {"id": "c002"})
+
+        def forget(s):
+            (content.folder(s.brand) / "c001.json").unlink()
+        for name, act in (("collection file gone", forget), ("another collection", reimport)):
+            with self.subTest(name):
+                self.setUp()
+                s = self.staged()
+                act(s)
+                control.stop(s.brand.stop_file, "D", "")
+                self.assertEqual(s.d.hold_all(), (["one-yt"], []))
+                self.assertNotIn("publishAt", self.status_of(s))
+
+    def test_a_stop_finds_an_upload_whose_answer_was_lost(self):
+        self.now = T0 - timedelta(days=2)
+        s = self.studio().ready(formats={"youtube": "Video"})
+        s.net.lose.add("yt")
+        self.assertEqual(s.run()["one-yt"]["status"], "check the account")
+        control.stop(s.brand.stop_file, "D", "")
+        self.assertEqual(s.d.hold_all(), (["one-yt"], []))
+        self.assertNotIn("publishAt", self.status_of(s))
+        s.net.videos.clear()
+        self.assertEqual(s.d.hold_all()[1][:1] != [], True)          # not found any more: said, not assumed
+
+    def test_importing_again_keeps_what_was_sent(self):
+        s = self.staged()
+        (s.media / "two.mp4").write_bytes(b"second film")
+        doc = content.draft(s.brand, s.media, "c001", "One")
+        doc["items"][0]["id"], doc["items"][1]["id"] = "one", "two"
+        content.bring(s.brand, s.book, doc)
+        self.assertEqual(content.piece(s.brand, "one-yt")["format"], "Video")
+        doc = core.read(content.folder(s.brand) / "c001.json")
+        doc["items"][0]["posts"]["youtube"]["format"] = "Short"
+        self.refuses("already sent", content.bring, s.brand, s.book, doc)
+        doc["items"] = doc["items"][1:]
+        self.refuses("already sent", content.bring, s.brand, s.book, doc)
+
+    def test_an_old_cut_never_goes_out_under_the_new_cuts_approval(self):
+        s = self.staged()
+        approvals.withdraw(s.book, "creative", "one", "D")
+        s.d.hold_all()
+        (s.media / "one.mp4").write_bytes(b"the corrected cut")
+        content.bring(s.brand, s.book, core.read(content.folder(s.brand) / "c001.json"))
+        s.qc().approve()
+        self.assertIn("newer version", s.run()["one-yt"]["note"])
+        self.assertNotIn("publishAt", self.status_of(s))
+        # the way forward: let go of the old upload, delete it on YouTube, give the new cut a date
+        s.d.retire("one-yt", "Director", "Replaced by the corrected cut")
+        s.book.verify()
+        control.resume(s.book, "one-yt", "D")
+        self.assertIn("already has a post", s.run()["one-yt"]["note"])
+        s.net.videos.clear()
+        control.resume(s.book, "one-yt", "D")
+        self.assertEqual(s.run()["one-yt"]["status"], "uploaded privately")
+
+    def test_a_dated_video_cannot_be_retired(self):
+        s = self.staged()
+        self.refuses("still has a date", s.d.retire, "one-yt", "Director", "x")
+
+    def test_a_reschedule_keeps_the_owners_other_settings(self):
+        s = self.staged()
+        self.status_of(s).update(embeddable=False, license="creativeCommon")
+        control.pause(s.book, "all", "D")
+        s.d.hold_all()
+        self.assertEqual((self.status_of(s)["embeddable"], self.status_of(s)["license"]), (False, "creativeCommon"))
+
+    def test_decisions_made_while_a_post_is_prepared_count(self):
+        actions = {"pause": lambda s: control.pause(s.book, "instagram", "D"), "revoke": lambda s: control.revoke(s.book, "c001", "D"),
+                   "withdraw": lambda s: approvals.withdraw(s.book, "creative", "one", "D"),
+                   "move": lambda s: cli.place(s.book, "one", T0 + timedelta(days=7)),
+                   "late": lambda s: setattr(self, "now", T0 + timedelta(hours=3))}
+        for name, act in actions.items():
+            with self.subTest(name):
+                self.setUp()
+                s = self.studio().ready(formats={"instagram": "Reel"})
+                real = s.net.request
+
+                def request(endpoint, **kw):
+                    out = real(endpoint, **kw)
+                    if "fields=status_code" in endpoint:                   # Instagram has just finished processing the container
+                        act(s)
+                    return out
+                s.net.request = request
+                self.assertEqual(s.run()["one-ig"]["status"], "held")
+                self.assertEqual((s.net.posts, s.book.history(), control.breaker(s.book, "instagram")["fails"]), ({}, [], 0))
+
+    def test_a_slow_first_post_does_not_send_the_second_late(self):
+        s = self.studio().link().collect(names=("one", "two"), formats={"youtube": "Short"}).qc().approve().launch()
+        for x in ("one", "two"):
+            cli.place(s.book, x, T0)
+        real = s.net.request
+
+        def slow(endpoint, **kw):
+            if kw.get("method") == "PUT":
+                self.now += timedelta(hours=3)
+            return real(endpoint, **kw)
+        s.net.request = slow
+        self.assertEqual(s.run()["two-yt"]["status"], "missed")
+        self.assertEqual(len(s.net.videos), 1)
 
     def test_an_old_scheduler_and_the_new_one_never_run_together(self):
         s = self.studio()
@@ -732,8 +908,33 @@ class Measuring(Base):
         self.assertEqual(health.retention(s.brand, s.book, linked, self.now), ["youtube"])
         self.assertEqual({x["network"] for x in s.book.samples()}, {"instagram"})
 
+    def test_reports_expire_with_the_figures_they_repeat(self):
+        s = self.published()
+        analytics.checkpoints(s.brand, s.book, s.connect, self.now)
+        f = analytics.report(s.brand, s.book)
+        os.utime(f, (self.now.timestamp(),) * 2)
+        health.expire(s.brand, s.book, self.now + timedelta(days=28))
+        self.assertTrue(f.exists())
+        health.expire(s.brand, s.book, self.now + timedelta(days=30))
+        self.assertFalse(f.exists())
+
+    def test_revoked_access_is_recognised_as_both_platforms_say_it(self):
+        s = self.studio().link()
+        s.net.fail["/token"] = [Remote("oauth2.googleapis.com", 400)]
+        self.refuses("authorization must be renewed", s.connect, "youtube")
+        self.assertEqual(transport.meaning(400, b'{"error":{"code":190}}'), 401)
+        self.assertEqual([transport.meaning(400, b) for b in (b"", b"x", b'{"error":{"code":100}}', b"[]")], [400] * 4)
+
 
 class Migration(Base):
+    def setUp(self):
+        super().setUp()
+        self.on = set()                                            # the old schedules loaded on this Mac
+        for name, value in (("known", lambda n, *a, **k: n == "com.example.old"), ("loaded", lambda n, *a, **k: n in self.on)):
+            p = mock.patch.object(schedule, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
     def old(self, open_item=False):
         """A studio in the format of the ones already running: same tables, same stored words."""
         folder = self.root / "old"
@@ -778,6 +979,39 @@ class Migration(Base):
         with self.assertRaises(Stop):
             legacy.apply(config, db)
         self.assertEqual(brands.slugs(), [])
+
+    def test_a_mistyped_schedule_is_not_taken_for_one_that_is_off(self):
+        db, config = self.old()
+        config["legacy"]["schedules"] = ["com.example.odl"]
+        self.refuses("no schedule called", legacy.apply, config, db)
+
+    def test_the_old_schedule_must_be_off_before_copying(self):
+        db, config = self.old()
+        self.on.add("com.example.old")
+        self.refuses("Unload the old schedule", legacy.apply, config, db)
+
+    def test_a_post_made_in_the_old_studio_after_the_copy_stops_the_new_one(self):
+        db, config = self.old()
+        legacy.apply(config, db)
+        b = brands.load("alpha")
+        with contextlib.closing(ledger.Ledger(b.ledger_path)) as book:
+            legacy.guard(b, book)
+            with contextlib.closing(ledger.Ledger(db)) as old:
+                grant = {"id": "e02-ig", "seal": "s", "receipt": "x"}
+                old.grant(grant)
+                old.begin("e02-ig", "instagram", "s", {"video": "h3"}, ["video"], grant)
+            self.refuses("posted e02-ig after", legacy.guard, b, book)
+
+    def test_a_refused_rollback_leaves_the_schedule_alone(self):
+        db, config = self.old()
+        legacy.apply(config, db)
+        with contextlib.closing(ledger.Ledger(brands.load("alpha").ledger_path)) as book:
+            grant = {"id": "e02-yt", "seal": "s", "receipt": "x"}
+            book.grant(grant)
+            book.begin("e02-yt", "youtube", "s", {"video": "h2"}, ["video"], grant)
+        with mock.patch.object(schedule, "remove") as removed, contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(cli.main(["migrate", "alpha", "rollback"]), 2)
+        removed.assert_not_called()
 
     def test_rollback_is_refused_after_the_new_engine_published(self):
         db, config = self.old()
@@ -870,6 +1104,47 @@ class CommandLine(Base):
         self.cli("run", "beta")                                    # and tried again
         self.assertNotIn("publishAt", b.net.videos["video000001"]["status"])
 
+    def test_safety_commands_refuse_a_name_that_does_not_exist(self):
+        s = self.studio().ready()
+        self.wire(s)
+        for args in (("pause", "alpha", "YouTube"), ("pause", "alpha", "one-yy"), ("revoke", "alpha", "C001"),
+                     ("withdraw", "alpha", "creative", "one-yt", "--by", "D"), ("resume", "alpha", "all", "--by", "D", "--words", "go")):
+            with self.subTest(args):
+                self.cli(*args, code=2)
+        self.cli("pause", "alpha", "youtube")
+        self.assertEqual({x["id"] for x in s.d.run()["items"] if x["status"] == "published"}, {"one-ig"})
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            cli.main(["resume", "alpha", "youtube"])                 # nobody named
+
+    def test_a_broken_neighbour_never_prevents_a_hold(self):
+        a = self.staged()
+        self.wire(a)
+        other = brands.folder("beta")
+        other.mkdir(parents=True)
+        (other / "brand.json").write_text("{")
+        self.cli("stop", "alpha")
+        self.assertNotIn("publishAt", self.status_of(a))
+        a.brand.stop_file.unlink()
+        self.assertIn("Cannot check isolation", self.cli("run", "alpha", code=2))
+        control.pause(a.book, "all", "D")
+        self.cli("run", "alpha", code=2)
+        self.assertNotIn("publishAt", self.status_of(a))
+
+    def test_disconnect_keeps_the_login_while_a_video_cannot_be_held(self):
+        s = self.staged()
+        self.wire(s)
+        s.net.fail["PUT /youtube/v3/videos"] = [Remote("www.googleapis.com", 500)]
+        with mock.patch.object(cli, "confirm"):
+            self.assertIn("login was kept", self.cli("disconnect", "alpha", "youtube", code=2))
+        self.assertTrue(s.store.get("youtube"))
+
+    def test_the_calendar_never_uses_a_time_already_past(self):
+        s = self.studio().link().collect()
+        self.wire(s)
+        self.now = T0 + timedelta(minutes=20)
+        self.assertIn("Tue 02 Mar 2027 18:00", self.cli("calendar", "alpha", "c001", "--start", "2027-03-01"))
+        self.cli("move", "alpha", "one", "2027-03-01", "18:00", code=2)
+
     def test_disconnect_removes_the_login_and_readings_but_not_the_history(self):
         s = self.studio().ready()
         s.run()
@@ -893,7 +1168,7 @@ class Secrets(Base):
             self.assertNotIn(value, dump)
 
     def test_only_official_hosts(self):
-        for bad in ("https://example.com/x", "http://graph.facebook.com/x", "https://graph.facebook.com@evil.example/x"):
+        for bad in ("https://example.com/x", "http://graph.facebook.com/x", "https://user:pw@" + "graph.facebook.com/x"):
             with self.assertRaises(Stop):
                 transport.request(bad)
 
