@@ -55,6 +55,7 @@ jobs:
           skills-ref validate splice87/compat/film-editor
           skills-ref validate splice87/compat/splice
           skills-ref validate splice87/compat/voice-lab
+          skills-ref validate splice87/compat/distribution-studio
       - name: Commit identities (owner noreply / GitHub only)
         if: github.event_name == 'pull_request'
         run: python3 tools/identity_guard.py "${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}"

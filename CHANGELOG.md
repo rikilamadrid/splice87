@@ -6,6 +6,18 @@ All notable changes to SPLICE87 (formerly Film Editor), by Lamadrid Labs. The fo
 - **MINOR**: new backward-compatible capabilities and integrations.
 - **MAJOR**: breaking changes, with migration instructions.
 
+## Unreleased
+
+### Added
+
+- **Distribution Studio** (`scripts/distribution_studio.py`, `references/distribution-studio.md`, skill `compat/distribution-studio`,
+  installed as `distribution-studio`): one engine that publishes finished work on YouTube and Instagram for many isolated
+  brands. Guided, resumable onboarding; legal pages; approvals bound to exact files and text; restart-safe scheduled publishing
+  without duplicates; per-brand and global emergency stops that also pull back videos already scheduled on YouTube;
+  readings and growth reports; read-only inspection and reversible migration of an existing studio. New brands start with
+  publishing off. Tested with simulated platforms, not yet on a live account (`docs/distribution-studio.md`).
+- `install.sh` links the `distribution-studio` skill for Claude Code and Codex.
+
 ## 1.36.1 — 2026-12-20
 
 Release notes: [docs/releases/1.36.1.md](docs/releases/1.36.1.md).

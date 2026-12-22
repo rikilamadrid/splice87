@@ -1,0 +1,21 @@
+{
+  "schema": "splice87.distribution.brand/1",
+  "brand": "my-brand",
+  "name": "My Brand",
+  "language": "en",
+  "timezone": "Europe/London",
+  "accounts": {
+    "youtube": {"handle": "mybrand", "id": "", "category": "27"},
+    "instagram": {"handle": "mybrand", "id": ""}
+  },
+  "credentials": {"service": "com.splice87.distribution.my-brand"},
+  "content": {"roots": ["/Volumes/Media/My Brand"], "output": "/Volumes/Media/My Brand Distribution"},
+  "hosting": {"provider": "vercel", "project": "my-brand-delivery", "account": "", "contact": "", "pages": ""},
+  "publishing": {
+    "days": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"], "slots": ["12:00", "18:00"],
+    "grace_minutes": 90, "retry_minutes": [5, 15, 40], "daily_cap": 3, "breaker_failures": 3, "breaker_hours": 6,
+    "video_lead_days": 2, "copyright_hold_hours": 6
+  },
+  "approvals": {"splice_gate": "final", "audio": {"required": true, "why": ""}, "facts": {"required": true, "why": ""}},
+  "legacy": null
+}
