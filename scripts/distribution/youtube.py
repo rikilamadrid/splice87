@@ -11,7 +11,7 @@ from pathlib import Path
 
 from . import core
 from .adapters import Adapter, register
-from .core import UTC, Remote, Stop, compact, instant
+from .core import UTC, Gone, Remote, Stop, compact, instant
 
 API = "https://www.googleapis.com/youtube/v3/"
 UPLOAD = "https://www.googleapis.com/upload/youtube/v3/"
@@ -139,6 +139,8 @@ class YouTube(Adapter):
     def video(self, ident):
         video_url(ident)
         items = self.yt("videos", id=ident, part="snippet,status").get("items", [])
+        if not items and ident not in {x["id"] for x in self.inventory()[1]}:
+            raise Gone("The video is no longer on the channel")
         if len(items) != 1 or items[0]["id"] != ident or items[0]["snippet"]["channelId"] != self.brand.accounts["youtube"]["id"]:
             raise Stop("The video is not on this channel")
         return items[0]

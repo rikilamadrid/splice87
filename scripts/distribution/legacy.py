@@ -121,12 +121,14 @@ def apply(config, db):
     return copied
 
 
-def guard(b, book, ctl=schedule.launchctl):
+def guard(b, book, ctl=schedule.launchctl, strict=False):
     """Before every run and launch of a migrated brand: the old schedule is off, and the old studio posted nothing since the copy."""
     schedule.clash(b, ctl)
     old = b.config["legacy"]
     source = Path(old["ledger"]) if old and old["ledger"] else None
     if not source or not source.is_file():
+        if source and strict:
+            raise Stop("The old studio's ledger is not where it was, so posts made there since the copy cannot be ruled out")
         return
     try:
         with closing(sqlite3.connect(f"{source.resolve().as_uri()}?mode=ro", uri=True, timeout=10)) as db:

@@ -23,6 +23,7 @@ from distribution import (adapters, analytics, approvals, brand as brands, cli, 
 from distribution.core import Remote, Stop, Unreachable, instant, iso  # noqa: E402
 
 TZ = ZoneInfo("Europe/Madrid")
+DISTRIBUTOR = publish.Distributor
 CH = {"alpha": "UC" + "a" * 22, "beta": "UC" + "b" * 22}
 IG = {"alpha": "17841400000000001", "beta": "17841400000000002"}
 T0 = datetime(2027, 3, 1, 18, 0, tzinfo=TZ)
@@ -128,14 +129,18 @@ class Net:
 
 class Host:
     def __init__(self):
-        self.live, self.calls, self.deployed, self.discarded = {}, 0, "", []
+        self.live, self.calls, self.discarded, self.fail = {}, 0, [], 0
 
     def discard(self, address):
+        if self.fail:
+            self.fail -= 1
+            raise Stop("vercel remove failed")
         self.discarded.append(address)
 
-    def deploy(self, media=None):
+    def deploy(self, media=None, seen=lambda address: None):
         self.calls += 1
-        self.deployed = f"https://x-{self.calls}.vercel.app"
+        if media:
+            seen(f"https://x-{self.calls}.vercel.app")
         self.live = {r: f"https://x.vercel.app/{h}" for r, (_, h) in (media or {}).items()}
         return self.live
 
@@ -158,7 +163,7 @@ class Studio:
         self.book.close()
         self.brand = brands.load(self.slug)
         self.book = ledger.Ledger(self.brand.ledger_path)
-        self.d = publish.Distributor(self.brand, self.book, self.store, clock=self.clock, sleeper=lambda *_: None, host=self.host,
+        self.d = DISTRIBUTOR(self.brand, self.book, self.store, clock=self.clock, sleeper=lambda *_: None, host=self.host,
                                      alert=lambda *a: self.alerts.append(a), derive=lambda b, p, h, limit=None: (p, h), connector=self.connect)
         return self
 
@@ -628,8 +633,8 @@ class Recovery(Base):
         s = self.studio().ready(formats={"instagram": "Reel"})
         deploy = s.host.deploy
 
-        def killed(media=None):
-            deploy(media)
+        def killed(media=None, **kw):
+            deploy(media, **kw)
             raise KeyboardInterrupt
         s.host.deploy, s.d.clear = killed, lambda: None                # the process dies before any cleanup
         with self.assertRaises(KeyboardInterrupt):
@@ -638,7 +643,19 @@ class Recovery(Base):
         s.reopen()
         self.assertTrue(s.book.state("hosting-dirty"))
         s.d.clear()
-        self.assertEqual((s.host.live, s.book.state("hosting-dirty")), ({}, ""))
+        self.assertEqual((s.host.live, s.book.state("hosting-dirty"), s.host.discarded), ({}, "", ["https://x-1.vercel.app"]))
+
+    def test_a_failed_removal_is_retried_until_it_works(self):
+        s = self.studio().ready(formats={"instagram": "Reel"})
+        s.host.fail = 2
+        s.run()
+        self.assertEqual((s.host.live, s.host.discarded), ({}, []))
+        s.d.clear()
+        s.reopen()
+        self.assertEqual(s.book.state("hosting-dirty")["pending"], ["https://x-1.vercel.app"])
+        s.d.hosted("https://x-9.vercel.app")                           # another post's media, also waiting
+        s.d.clear()
+        self.assertEqual((s.host.discarded, s.book.state("hosting-dirty")), (["https://x-1.vercel.app", "https://x-9.vercel.app"], ""))
 
     def test_the_deployment_that_carried_the_media_is_removed(self):
         s = self.studio().ready(formats={"instagram": "Reel"})
@@ -694,9 +711,9 @@ class Stops(Base):
         s = self.studio().ready(formats={"instagram": "Reel"})
         deploy = s.host.deploy
 
-        def trip(media=None):
+        def trip(media=None, **kw):
             control.stop(s.brand.stop_file, "Director", "")
-            return deploy(media)
+            return deploy(media, **kw)
         s.host.deploy = trip
         s.run()
         self.assertEqual((s.net.writes, s.net.posts), ([], {}))
@@ -766,8 +783,6 @@ class Stops(Base):
         control.stop(s.brand.stop_file, "D", "")
         self.assertEqual(s.d.hold_all(), (["one-yt"], []))
         self.assertNotIn("publishAt", self.status_of(s))
-        s.net.videos.clear()
-        self.assertEqual(s.d.hold_all()[1][:1] != [], True)          # not found any more: said, not assumed
 
     def test_importing_again_keeps_what_was_sent(self):
         s = self.staged()
@@ -799,6 +814,54 @@ class Stops(Base):
         s.net.videos.clear()
         control.resume(s.book, "one-yt", "D")
         self.assertEqual(s.run()["one-yt"]["status"], "uploaded privately")
+
+    def test_holding_can_never_set_a_date(self):
+        s = self.staged(music="third-party")
+        s.book.state("copyright:one-yt", {"by": "Director"})
+        control.pause(s.book, "instagram", "D")                        # nothing to do with this video
+        self.assertEqual(s.d.hold_all(), ([], []))
+        self.assertNotIn("publishAt", self.status_of(s))
+
+    def test_an_upload_deleted_on_youtube_is_not_a_dead_end(self):
+        s = self.staged()
+        s.net.videos.clear()
+        control.pause(s.book, "all", "D")
+        self.assertEqual(s.d.hold_all(), ([], []))
+        s.d.retire("one-yt", "Director", "Deleted in Studio")
+        self.assertIsNone(s.book.entry("one-yt"))
+
+    def test_decisions_that_race_with_a_run_win(self):
+        def upload(s):                                                 # withdrawn while the file is being uploaded
+            approvals.withdraw(s.book, "creative", "one", "D")
+
+        def dating(s):                                                 # paused while the date is being set
+            control.pause(s.book, "all", "D")
+        for name, music, act in (("upload", "original", upload), ("dating", "third-party", dating)):
+            with self.subTest(name):
+                self.setUp()
+                self.now = T0 - timedelta(days=2)
+                s = self.studio().ready(formats={"youtube": "Video"}, music=music)
+                if name == "dating":
+                    s.run()
+                    s.book.state("copyright:one-yt", {"by": "Director"})
+                real, fired = s.net.request, []
+
+                def request(endpoint, **kw):
+                    out = real(endpoint, **kw)
+                    if kw.get("method") == "PUT" and not fired:
+                        fired.append(1)
+                        act(s)
+                    return out
+                s.net.request = request
+                self.assertEqual(s.run()["one-yt"]["status"], "held private")
+                self.assertNotIn("publishAt", self.status_of(s))
+
+    def test_a_private_video_whose_time_passes_is_announced_once(self):
+        s = self.staged(music="third-party")
+        s.alerts.clear()
+        self.now = T0 + timedelta(minutes=10)
+        s.run(), s.run()
+        self.assertEqual([a[0] for a in s.alerts], ["Alpha: video not published"])
 
     def test_a_dated_video_cannot_be_retired(self):
         s = self.staged()
@@ -844,6 +907,13 @@ class Stops(Base):
         s.net.request = slow
         self.assertEqual(s.run()["two-yt"]["status"], "missed")
         self.assertEqual(len(s.net.videos), 1)
+
+    def test_a_schedule_is_known_only_if_it_is_loaded_or_has_a_file(self):
+        folder = self.root / "Library" / "LaunchAgents"
+        folder.mkdir(parents=True)
+        (folder / "com.example.off.plist").write_text("")
+        ctl = lambda *a: 0 if a[-1].startswith("gui") and a[-1].count("/") == 1 or a[-1].endswith("com.example.on") else 1  # noqa: E731
+        self.assertEqual([schedule.known("com.example." + n, ctl, self.root) for n in ("on", "off", "typo")], [True, True, False])
 
     def test_an_old_scheduler_and_the_new_one_never_run_together(self):
         s = self.studio()
@@ -908,15 +978,16 @@ class Measuring(Base):
         self.assertEqual(health.retention(s.brand, s.book, linked, self.now), ["youtube"])
         self.assertEqual({x["network"] for x in s.book.samples()}, {"instagram"})
 
-    def test_reports_expire_with_the_figures_they_repeat(self):
+    def test_reports_expire_with_the_oldest_reading_they_repeat(self):
         s = self.published()
-        analytics.checkpoints(s.brand, s.book, s.connect, self.now)
+        s.book.snapshot("youtube", [], {"subscribers": 1}, iso(self.now))
+        first = self.now
+        self.now += timedelta(days=20)
         f = analytics.report(s.brand, s.book)
-        os.utime(f, (self.now.timestamp(),) * 2)
-        health.expire(s.brand, s.book, self.now + timedelta(days=28))
+        health.expire(s.brand, s.book, first + timedelta(days=28))
         self.assertTrue(f.exists())
-        health.expire(s.brand, s.book, self.now + timedelta(days=30))
-        self.assertFalse(f.exists())
+        health.expire(s.brand, s.book, first + timedelta(days=30))
+        self.assertEqual(list(f.parent.iterdir()), [])
 
     def test_revoked_access_is_recognised_as_both_platforms_say_it(self):
         s = self.studio().link()
@@ -1001,6 +1072,9 @@ class Migration(Base):
                 old.grant(grant)
                 old.begin("e02-ig", "instagram", "s", {"video": "h3"}, ["video"], grant)
             self.refuses("posted e02-ig after", legacy.guard, b, book)
+            db.unlink()
+            legacy.guard(b, book)
+            self.refuses("not where it was", legacy.guard, b, book, strict=True)
 
     def test_a_refused_rollback_leaves_the_schedule_alone(self):
         db, config = self.old()
@@ -1041,9 +1115,8 @@ class CommandLine(Base):
 
         def distributor(brand, book, store, **kw):
             s = slug[brand.slug]
-            return real(brand, book, store, clock=lambda: self.now, sleeper=lambda *_: None, host=s.host, alert=lambda *a: s.alerts.append(a),
+            return DISTRIBUTOR(brand, book, store, clock=lambda: self.now, sleeper=lambda *_: None, host=s.host, alert=lambda *a: s.alerts.append(a),
                         derive=lambda b, p, h, limit=None: (p, h), connector=s.connect)
-        real = publish.Distributor
         for target, name, value in ((credentials, "Keychain", lambda service: by[service].store), (publish, "Distributor", distributor),
                                     (schedule, "launchctl", lambda *a: 1), (schedule, "loaded", lambda *a, **k: False),
                                     (health, "notify", lambda *a: None)):
@@ -1129,6 +1202,32 @@ class CommandLine(Base):
         control.pause(a.book, "all", "D")
         self.cli("run", "alpha", code=2)
         self.assertNotIn("publishAt", self.status_of(a))
+
+    def test_a_malformed_collection_file_never_prevents_a_hold(self):
+        for act in (("pause", "alpha", "all"), ("pause", "alpha", "one-yt"), ("revoke", "alpha", "c001"), ("withdraw", "alpha", "creative", "one", "--by", "D")):
+            for bad in ("{", '{"schema": "x"}', '{"schema": "splice87.distribution.collection/1", "id": "c001", "items": [1]}'):
+                with self.subTest((act, bad)):
+                    self.setUp()
+                    s = self.staged()
+                    self.wire(s)
+                    (content.folder(s.brand) / "c001.json").write_text(bad)
+                    self.cli(*act)
+                    self.assertNotIn("publishAt", self.status_of(s))
+
+    def test_a_refused_run_still_holds_but_never_schedules(self):
+        for paused in (True, False):
+            with self.subTest(paused=paused):
+                self.setUp()
+                s = self.staged()
+                self.wire(s)
+                if paused:
+                    control.pause(s.book, "all", "D")
+                before = dict(self.status_of(s))
+                with mock.patch.object(legacy, "guard", side_effect=Stop("old schedule loaded")):
+                    self.cli("run", "alpha", code=2)
+                (self.assertNotIn if paused else self.assertIn)("publishAt", self.status_of(s))
+                if not paused:
+                    self.assertEqual(self.status_of(s), before)
 
     def test_disconnect_keeps_the_login_while_a_video_cannot_be_held(self):
         s = self.staged()

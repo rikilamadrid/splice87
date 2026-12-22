@@ -145,7 +145,7 @@ def diagnose(b, book, store, ctl=schedule.launchctl):
              if br.get("until") and instant(br["until"]) > core.now() else "closed")
     test("Public pages", lambda: None if pages_live(b, book) else fail("not published, or out of date"))
     test("Media hosting", lambda: fail("media may still be public: run pages --deploy") if book.state("hosting-dirty") else "clear")
-    test("Old studio's schedule", lambda: legacy.guard(b, book, ctl))
+    test("Old studio's schedule", lambda: legacy.guard(b, book, ctl, strict=True))
     test("Ten-minute check", lambda: "on" if schedule.loaded(schedule.label(b), ctl) else fail("off"))
     last = book.state("last-run")
     test("Last run", lambda: f"{last['at'][:16]}, {len(last['items'])} item(s)" if last else fail("never"))

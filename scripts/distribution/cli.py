@@ -217,7 +217,7 @@ def act(a):
         b = brands.load(a.brand, check=False)              # this brand is readable; another one is not. Holding still works
         if a.cmd == "run":
             with closing(ledger.Ledger(b.ledger_path)) as book:
-                hold(b, book, credentials.Keychain(b.config["credentials"]["service"]))
+                hold_only(b, book, credentials.Keychain(b.config["credentials"]["service"]))
             crash(b, "another brand's configuration cannot be read, so nothing is published")
             raise
     if a.cmd == "migrate":
@@ -231,14 +231,28 @@ def act(a):
         return act_on(a, b, book, store)
 
 
-def scope_of(b, book, scope):
-    """A mistyped scope must fail, not look like a pause that worked."""
-    known = {"all", *b.accounts, *(h["item"] for h in book.history())}
-    for c in content.collections(b):
-        known |= {c["id"]} | {x["id"] for x in c["items"]} | {content.piece_id(x, n) for x in c["items"] for n in x["posts"]}
+def scope_of(b, book, scope, collection=False):
+    """A mistyped name must fail, not look like a pause that worked. A broken collection file must not prevent a real one."""
+    known = {e["item"] for e in book.events("Launch", "Import")}
+    if not collection:
+        known |= {"all", *b.accounts, *(h["item"] for h in book.history())}
+    if scope in known:
+        return
+    try:
+        for c in content.collections(b):
+            known |= {c["id"]} | (set() if collection else {x["id"] for x in c["items"]} | {content.piece_id(x, n) for x in c["items"] for n in x["posts"]})
+    except Stop as exc:
+        raise Stop(f"NOTHING WAS CHANGED: {scope} could not be checked. Use {b.slug} all, or a platform. {exc}") from None
     if scope not in known:
         raise Stop(f"Nothing here is called {scope}. NOTHING WAS CHANGED. Use all, {', '.join(b.accounts)}, or an id shown by check")
-    return scope
+
+
+def hold_only(b, book, store):
+    """When a run is refused, videos already on YouTube must still be held. This can never set a date."""
+    try:
+        hold(b, book, store)
+    except Exception as exc:                                 # noqa: BLE001  the reason for the refusal matters more
+        print("Scheduled videos could not be checked: " + clean(exc))
 
 
 def act_on(a, b, book, store):
@@ -275,9 +289,8 @@ def act_on(a, b, book, store):
     elif a.cmd == "pages":
         site = hosting.pages(b)
         if a.deploy:
-            hosting.Vercel(b).deploy()
+            publish.Distributor(b, book, store).clean_host()
             book.state("pages", {"digest": onboarding.pages_digest(b), "at": core.iso()})
-            book.state("hosting-dirty", "")
             origin = hosting.Vercel(b).origin
             print("\n".join([origin, *(f"{origin}/{n}" for n in site if n != "index")]))
         else:
@@ -309,7 +322,8 @@ def act_on(a, b, book, store):
             approvals.decide(b, book, a.gate, t, a.by, a.words)
             print(f"{approvals.GATES[a.gate]} recorded for {t}")
     elif a.cmd == "withdraw":
-        content.piece(b, a.target) if a.gate == "metadata" else content.item(b, a.target)
+        if (a.gate, a.target) not in approvals.decisions(book):
+            raise Stop(f"NOTHING WAS CHANGED: {a.target} has no {a.gate} approval. Creative, audio and facts belong to an item; metadata to a post")
         approvals.withdraw(book, a.gate, a.target, a.by)
         print("Withdrawn.")
         return 0 if hold(b, book, store) else 1
@@ -328,6 +342,7 @@ def act_on(a, b, book, store):
                 tick(b, book, store, live=a.cmd == "run")
         except Exception as exc:
             if a.cmd == "run":
+                hold_only(b, book, store)
                 crash(b, exc)
             raise
     elif a.cmd == "autorun":
@@ -339,14 +354,14 @@ def act_on(a, b, book, store):
             print("Off. Videos already scheduled on YouTube still publish at their time; use stop to hold them.")
     elif a.cmd == "launch":
         content.collection(b, a.collection)
-        legacy.guard(b, book)
+        legacy.guard(b, book, strict=True)
         show_board(b, book, store, a.collection, False, False)
         phrase = "PUBLISH " + b.slug.upper()
         confirm(f"Approved posts go public on {', '.join('@' + x['handle'] for x in b.accounts.values())} at their times. Type {phrase} to authorize: ", phrase)
         control.launch(b, book, a.collection, a.by, phrase)
         print(f"Publishing is authorized for {a.collection}.")
     elif a.cmd in ("revoke", "pause"):
-        content.collection(b, a.collection) if a.cmd == "revoke" else scope_of(b, book, a.scope)
+        scope_of(b, book, a.collection if a.cmd == "revoke" else a.scope, collection=a.cmd == "revoke")
         control.revoke(book, a.collection, a.by) if a.cmd == "revoke" else control.pause(book, a.scope, a.by, a.why)
         print("Publishing is off." if a.cmd == "revoke" else f"Paused: {a.scope}")
         return 0 if hold(b, book, store) else 1

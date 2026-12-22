@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 
 from . import approvals, content, control, core, health, hosting, ledger
 from .adapters import adapter, same_post
-from .core import Duplicate, Stop, Withheld, clean, instant, iso
+from .core import Duplicate, Gone, Stop, Withheld, clean, instant, iso
 
 DRAFT, BLOCKED, APPROVED, SCHEDULED, PUBLISHING, STAGED, PUBLISHED, FAILED, PAUSED, MANUAL = STATUSES = (
     "Draft", "Blocked", "Approved", "Scheduled", "Publishing", "Waiting on YouTube", "Published", "Check the account", "Paused",
@@ -181,8 +181,7 @@ class Distributor:
             if remote.needs_hosting:
                 hosted = True
                 self.book.state("hosting-dirty", {"at": iso()})        # before, so that a crash here still gets cleaned up
-                urls = self.host.deploy({r: v for r, v in media.items() if r != "captions"})
-                self.book.state("hosting-dirty", {"at": iso(), "address": self.host.deployed})
+                urls = self.host.deploy({r: v for r, v in media.items() if r != "captions"}, seen=self.hosted)
             for role in primary:
                 if core.sha(media[role][0]) != hashes[role]:
                     raise Stop("The media changed while preparing")
@@ -218,7 +217,7 @@ class Distributor:
             if uncleared:
                 self.alert(f"{self.brand.name}: check copyright", f"{p['id']} is private on YouTube and has no date until its copyright is cleared.")
                 return {"status": "uploaded privately", "note": "No date until its copyright is cleared"}
-            if control.refusal(self.brand, self.book, p, self.clock()):          # a stop that arrived while it was uploading
+            if self.holding(p):                                        # a decision that arrived while it was uploading
                 return self.follow(p, self.book.entry(p["id"]), self.clock())
             return {"status": "uploaded privately", "note": f"YouTube publishes it {staged:%a %d %b %H:%M}"}
         for wait in (0, 15, 45, 90):
@@ -286,8 +285,8 @@ class Distributor:
         old = self.book.state("sent:" + p["id"])
         return old if old and "network" in old and "flags" in old else p
 
-    def follow(self, p, entry, at):
-        """Finish what a crash, a restart or a slow platform left open. Never uploads."""
+    def follow(self, p, entry, at, hold_only=False):
+        """Finish what a crash, a restart or a slow platform left open. Never uploads. With hold_only it can never set a date."""
         if entry["state"] == ledger.SENDING and not entry["remote"] and not self.committed(p["id"]):
             self.book.release(p["id"], "Interrupted before anything was sent")
             return {"status": "released", "note": "An interrupted attempt never reached the platform; it can be tried again"}
@@ -300,7 +299,7 @@ class Distributor:
             self.alert(f"{self.brand.name}: check a post", p["id"] + " may or may not be live. It will not be sent again.")
         if entry["remote"]:
             if row["format"] == "Video":
-                waiting = self.staged(p, row, entry, remote, at)
+                waiting = self.staged(p, row, entry, remote, at, hold_only)
                 if waiting:
                     return waiting
             try:
@@ -314,43 +313,58 @@ class Distributor:
         hit = self.find(remote, row)
         if hit and not hit["public"]:
             self.book.mark(p["id"], "remote", hit["id"])
-            return self.staged(p, row, self.book.entry(p["id"]), remote, at) or {"status": "found", "note": "The upload is on the account"}
+            return self.staged(p, row, self.book.entry(p["id"]), remote, at, hold_only) or {"status": "found", "note": "The upload is on the account"}
         if hit:
             self.book.mark(p["id"], ledger.VERIFY, {k: hit[k] for k in ("id", "url", "published")} | {"via": "found on the account"})
             control.success(self.book, p["network"])
             return {"status": "published", "url": hit["url"], "note": "found on the account"}
         return {"status": "check the account", "note": f"Not found there. A person decides with: release {p['id']}"}
 
-    def staged(self, p, row, entry, remote, at):
+    def holding(self, row):
+        """Why an uploaded video may not become public by itself, or None. Needs the ledger only, never a manifest or a file."""
+        return control.stopped(self.brand) or control.paused(self.book, row) or \
+            (None if control.launched(self.brand, self.book, row["collection"]) else "Publishing is off") or \
+            approvals.superseded(self.brand, self.book, row) or ("Copyright has not been cleared" if self.uncleared(row) else None)
+
+    def staged(self, p, row, entry, remote, at, hold_only=False):
         """A video already on YouTube publishes itself at its time. Pull it back whenever publishing is no longer allowed."""
         now = remote.scheduled(entry["remote"])
         if now["public"]:
             return None
-        slot = content.slot(self.brand, self.book, row)
-        hold = control.stopped(self.brand) or control.paused(self.book, row) or \
-            (None if control.launched(self.brand, self.book, row["collection"]) else "Publishing is off") or \
-            approvals.superseded(self.brand, self.book, row) or ("Copyright has not been cleared" if self.uncleared(row) else None)
+        slot, hold = content.slot(self.brand, self.book, row), self.holding(row)
         if hold:
             if now["at"]:
-                try:
-                    remote.reschedule(row, entry["remote"], None)
-                except Stop:
-                    self.alert(f"{self.brand.name}: COULD NOT HOLD a video", f"{p['id']} still publishes at its time. Make it private in YouTube Studio now.")
-                    raise
+                self.unschedule(p, row, entry, remote)
                 self.book.event(p["id"], "Hold", {"why": hold})
                 self.alert(f"{self.brand.name}: video held", f"{p['id']} is private with no date. {hold}")
+            elif slot and slot <= at:
+                self.once(f"passed:{p['id']}:{iso(slot)}", f"{self.brand.name}: video not published", f"{p['id']} is still private and its time has passed. {hold}")
             return {"status": "held private", "note": hold}
+        if hold_only:
+            return {"status": "waiting on YouTube" if now["at"] else "private", "note": "Nothing holds it"}
         if slot and slot > at and (not now["at"] or instant(now["at"]) != slot):
             remote.armed = p["id"]
             try:
                 remote.reschedule(row, entry["remote"], slot)
             finally:
                 remote.armed = None
+            hold = self.holding(row)                                    # a pause given while the date was being set
+            if hold:
+                self.unschedule(p, row, entry, remote)
+                return {"status": "held private", "note": hold}
             self.book.event(p["id"], "Schedule on platform", {"at": iso(slot)})
             self.book.state("staged:" + p["id"], iso(slot))
         elif not now["at"]:
+            self.once(f"passed:{p['id']}:{iso(slot) if slot else ''}", f"{self.brand.name}: video not published", f"{p['id']} is still private: give it a new date.")
             return {"status": "private", "note": "Its time has passed: give it a new date"}
         return {"status": "waiting on YouTube", "note": f"publishes {slot:%a %d %b %H:%M}" if slot else "scheduled"}
+
+    def unschedule(self, p, row, entry, remote):
+        try:
+            remote.reschedule(row, entry["remote"], None)
+        except Stop:
+            self.alert(f"{self.brand.name}: COULD NOT HOLD a video", f"{p['id']} still publishes at its time. Make it private in YouTube Studio now.")
+            raise
 
     def hold_all(self):
         """Used by a stop, pause, revoke or withdrawal: make every waiting video private now. Says which it could not reach.
@@ -365,11 +379,13 @@ class Distributor:
             if h["state"] == ledger.SENDING and not self.committed(h["item"]):
                 continue                 # nothing has been uploaded, and a run in progress asks again before it uploads
             try:
-                r = self.follow(row, h, self.clock()) if row["format"] else {"status": "", "note": "no record of what was sent"}
+                r = self.follow(row, h, self.clock(), hold_only=True) if row["format"] else {"status": "", "note": "no record of what was sent"}
                 if r["status"] == "held private":
                     done.append(h["item"])
                 elif r["status"] not in ("published", "waiting on YouTube", "private", "released"):
                     lost.append(f"{h['item']}: {r.get('note', r['status'])}")
+            except Gone:
+                continue                 # deleted on the platform: there is nothing left to hold
             except (Stop, OSError) as exc:
                 lost.append(f"{h['item']}: {clean(exc)}")
         return done, lost
@@ -380,7 +396,10 @@ class Distributor:
         entry = self.book.entry(ident)
         if not entry or not entry["remote"] or entry["state"] in ledger.DONE:
             raise Stop("Only a video that waits on YouTube can be retired")
-        now = self.connector("youtube").scheduled(entry["remote"])
+        try:
+            now = self.connector("youtube").scheduled(entry["remote"])
+        except Gone:
+            now = {"public": False, "at": None}
         if now["public"] or now["at"]:
             raise Stop("It is public or still has a date. Pause it first, which makes it private")
         self.book.retire(ident, f"{by}: {words}")
@@ -473,18 +492,26 @@ class Distributor:
         used[kind] += units
         self.book.state(self.quota_key(), used)
 
+    def hosted(self, address):
+        """Remember a deployment that carries media before anything else can fail."""
+        self.book.state("hosting-dirty", {"at": iso(), "pending": [*(self.book.state("hosting-dirty") or {}).get("pending", []), address]})
+
+    def clean_host(self):
+        """Publish the pages alone, then remove every deployment that carried media. Each is forgotten only once it is gone."""
+        self.host.deploy()
+        left = list((self.book.state("hosting-dirty") or {}).get("pending", []))
+        while left:
+            self.host.discard(left[0])
+            left.pop(0)
+            self.book.state("hosting-dirty", {"at": iso(), "pending": left})
+        self.book.state("hosting-dirty", "")
+
     def clear(self):
-        """Take the media off the public address again, and remove the deployment that carried it."""
-        before = self.host.deployed or (self.book.state("hosting-dirty") or {}).get("address", "")
         try:
-            self.host.deploy()
-            self.host.discard(before)
-        except Exception as exc:                                      # noqa: BLE001  the post itself is unaffected
-            self.alert(f"{self.brand.name}: media may still be hosted", clean(exc))
-            self.book.state("hosting-dirty", {"at": iso(), "address": before})
-        else:
-            if self.book.state("hosting-dirty"):
-                self.book.state("hosting-dirty", "")
+            self.clean_host()
+        except Exception as exc:                                      # noqa: BLE001  the post itself is unaffected; the next run retries
+            self.once("hosting:" + iso()[:10], f"{self.brand.name}: media may still be hosted", clean(exc))
+            self.book.state("hosting-dirty", {"at": iso(), "pending": (self.book.state("hosting-dirty") or {}).get("pending", [])})
 
     def once(self, key, title, message):
         if not self.book.state("alerted:" + key):

@@ -25,7 +25,15 @@ def folder(brand):
 
 
 def collections(brand):
-    return [check(core.read(p)) for p in sorted(folder(brand).glob("*.json"))]
+    out = []
+    for p in sorted(folder(brand).glob("*.json")):
+        try:
+            out.append(check(core.read(p)))
+        except Stop as exc:
+            raise Stop(f"{p.name}: {exc}") from None
+        except (ValueError, KeyError, TypeError, AttributeError):
+            raise Stop(f"The collection file {p.name} is malformed. Correct it: nothing is published meanwhile") from None
+    return out
 
 
 def collection(brand, ident):

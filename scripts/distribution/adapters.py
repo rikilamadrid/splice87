@@ -75,6 +75,8 @@ class Adapter:
     def probe(self): raise NotImplementedError   # permissions and token age
     def insights(self, post, piece, at): raise NotImplementedError   # (values, gaps)
     def lint(self, piece): return []
+    def scheduled(self, ident): raise Stop(f"{self.label} has no scheduled posts")
+    def reschedule(self, piece, ident, at): raise Stop(f"{self.label} has no scheduled posts")
     def extras(self, piece, ident, media, done): return []              # cover, captions, playlist
 
 

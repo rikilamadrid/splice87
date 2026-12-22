@@ -94,6 +94,7 @@ the account, quota left. Otherwise it says why.
 - Failures before anything is sent are retried after 5, 15 and 40 minutes, inside a 90-minute window. A post that misses its
   window is paused, never sent late.
 - If the platform may have received a post, it is **never sent again**. The account is read until the post appears.
+- A caption almost identical to one already on the account counts as the same post and is paused. Write a different one.
 - Licensed in-app music and Story stickers cannot be sent by the API. The founder posts those; the engine finds them.
 
 ## Stop, pause, recover

@@ -170,6 +170,7 @@ def report(brand, book, collection=None):
     out, folder = analyse(brand, book, collection), brand.folder / "reports"
     core.private_dir(folder)
     name = f"{core.now():%Y-%m-%d}" + (f"-{collection}" if collection else "")
-    core.save(folder / f"{name}.json", out)
+    out["oldest_reading"] = min([out["built"], *(at for d in out["platforms"].values() for at, _ in d["growth"])], key=instant)
     core.atomic(folder / f"{name}.md", markdown(brand, out))
+    core.save(folder / f"{name}.json", out)
     return folder / f"{name}.md"

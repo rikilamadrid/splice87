@@ -5,7 +5,7 @@ import subprocess as sp
 import time
 from datetime import timedelta
 
-from .core import Remote, Stop, Unreachable, clean, instant, iso
+from .core import Remote, Stop, Unreachable, clean, instant, iso, read
 
 REMIND = 6 * 3600
 WITHDRAWN = ("authorization must be renewed", "Account not linked")
@@ -52,16 +52,21 @@ def check(brand, book, connect, linked, *, alert=notify, force=False, every=3600
 
 
 def clear_reports(brand, before=None):
-    """Reports repeat platform figures, so they expire like them. `report` builds a new one from what may still be kept."""
-    for f in (brand.folder / "reports").glob("*"):
-        if before is None or f.stat().st_mtime < before:
+    """Reports repeat platform figures, so each expires with the oldest account reading in it."""
+    for f in (brand.folder / "reports").glob("*.json"):
+        try:
+            keep = before is not None and instant(read(f)["oldest_reading"]) >= before
+        except (ValueError, KeyError, TypeError, AttributeError, Stop):
+            keep = False
+        if not keep:
+            f.with_suffix(".md").unlink(missing_ok=True)
             f.unlink()
 
 
 def expire(brand, book, at):
     """Cheap and local, so every command does it, even with the ten-minute check off."""
     book.prune(at)
-    clear_reports(brand, (at - timedelta(days=29)).timestamp())
+    clear_reports(brand, at - timedelta(days=29))
 
 
 def retention(brand, book, linked, at):
