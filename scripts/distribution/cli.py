@@ -57,7 +57,7 @@ def only_one(b):
         try:
             fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise Stop("Another run is in progress for this brand") from None
+            raise core.Busy("Another run is in progress for this brand") from None
         yield
 
 
@@ -285,7 +285,10 @@ def act_on(a, b, book, store):
         before = b.policy()
         b = onboarding.configure(b, changes)
         book.event("studio", "Settings", {"changed": sorted(changes), "policy": b.policy()})
-        print("Saved." + (" The approval rules changed, so every launch must be authorized again." if b.policy() != before else ""))
+        if b.policy() != before:
+            print("Saved. The approval rules changed, so every launch must be authorized again.")
+            return 0 if hold(b, book, store) else 1
+        print("Saved.")
     elif a.cmd == "pages":
         site = hosting.pages(b)
         if a.deploy:
@@ -340,6 +343,8 @@ def act_on(a, b, book, store):
         try:
             with only_one(b):
                 tick(b, book, store, live=a.cmd == "run")
+        except core.Busy:
+            raise                                            # that run does the work, and a hold here would trip over it
         except Exception as exc:
             if a.cmd == "run":
                 hold_only(b, book, store)
@@ -421,9 +426,11 @@ def cmd_calendar(a, b, book):
 
 def hold(b, book, store):
     """Videos already on YouTube publish by themselves, so a stop has to pull them back."""
-    done, lost = publish.Distributor(b, book, store).hold_all()
+    done, lost, gone = publish.Distributor(b, book, store).hold_all()
     if done:
         print("Made private on YouTube: " + ", ".join(done))
+    if gone:
+        print("YouTube says these were deleted, so there was nothing to hold. Check in YouTube Studio: " + ", ".join(gone))
     for x in lost:
         print("COULD NOT HOLD, make it private in YouTube Studio now: " + x)
     return not lost

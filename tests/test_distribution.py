@@ -37,7 +37,7 @@ class Net:
         self.channel, self.handle, self.ig_id = CH[slug], slug, IG[slug]
         self.videos, self.posts, self.containers = {}, {}, {}
         self.writes, self.fail, self.lose, self.n = [], {}, set(), 0
-        self.insights_ok = True
+        self.insights_ok, self.blank = True, set()                      # calls that answer 200 with nothing in it
 
     def request(self, endpoint, *, method="GET", token=None, data=None, form=None, file=None, headers=None, response_headers=False, agent=""):
         u = url.urlsplit(endpoint)
@@ -57,6 +57,8 @@ class Net:
             if v["status"].get("publishAt") and instant(v["status"]["publishAt"]) <= now:
                 v["snippet"]["publishedAt"] = v["status"].pop("publishAt")
                 v["status"]["privacyStatus"] = "public"
+        if method == "GET" and path.rsplit("/", 1)[-1] in self.blank:
+            return {"items": []} if "empty" in self.blank else {}
         if path.endswith("/token"):
             return {"access_token": "at", "refresh_token": "rt", "scope": " ".join(youtube.SCOPES.values())}
         if path.endswith("/channels"):
@@ -657,6 +659,15 @@ class Recovery(Base):
         s.d.clear()
         self.assertEqual((s.host.discarded, s.book.state("hosting-dirty")), (["https://x-1.vercel.app", "https://x-9.vercel.app"], ""))
 
+    def test_a_later_post_does_not_forget_an_earlier_removal(self):
+        s = self.studio().link().collect(names=("one", "two"), formats={"instagram": "Reel"}).qc().approve().dates().launch()
+        s.host.fail = 1
+        s.run()
+        self.now += timedelta(days=1)
+        s.reopen().run()
+        self.assertEqual(len(s.net.posts), 2)
+        self.assertEqual(sorted(s.host.discarded), ["https://x-1.vercel.app", "https://x-3.vercel.app"])
+
     def test_the_deployment_that_carried_the_media_is_removed(self):
         s = self.studio().ready(formats={"instagram": "Reel"})
         s.run()
@@ -735,7 +746,7 @@ class Stops(Base):
                 video = next(iter(s.net.videos.values()))
                 self.assertEqual(instant(video["status"]["publishAt"]), T0)
                 act(s)
-                self.assertEqual(s.d.hold_all(), (["one-yt"], []))
+                self.assertEqual(s.d.hold_all(), (["one-yt"], [], []))
                 self.now = T0 + timedelta(hours=1)
                 s.run()
                 self.assertEqual(s.net.videos["video000001"]["status"]["privacyStatus"], "private")
@@ -772,7 +783,7 @@ class Stops(Base):
                 s = self.staged()
                 act(s)
                 control.stop(s.brand.stop_file, "D", "")
-                self.assertEqual(s.d.hold_all(), (["one-yt"], []))
+                self.assertEqual(s.d.hold_all(), (["one-yt"], [], []))
                 self.assertNotIn("publishAt", self.status_of(s))
 
     def test_a_stop_finds_an_upload_whose_answer_was_lost(self):
@@ -781,7 +792,7 @@ class Stops(Base):
         s.net.lose.add("yt")
         self.assertEqual(s.run()["one-yt"]["status"], "check the account")
         control.stop(s.brand.stop_file, "D", "")
-        self.assertEqual(s.d.hold_all(), (["one-yt"], []))
+        self.assertEqual(s.d.hold_all(), (["one-yt"], [], []))
         self.assertNotIn("publishAt", self.status_of(s))
 
     def test_importing_again_keeps_what_was_sent(self):
@@ -819,16 +830,32 @@ class Stops(Base):
         s = self.staged(music="third-party")
         s.book.state("copyright:one-yt", {"by": "Director"})
         control.pause(s.book, "instagram", "D")                        # nothing to do with this video
-        self.assertEqual(s.d.hold_all(), ([], []))
+        self.assertEqual(s.d.hold_all(), ([], [], []))
         self.assertNotIn("publishAt", self.status_of(s))
 
     def test_an_upload_deleted_on_youtube_is_not_a_dead_end(self):
         s = self.staged()
         s.net.videos.clear()
         control.pause(s.book, "all", "D")
-        self.assertEqual(s.d.hold_all(), ([], []))
+        self.assertEqual(s.d.hold_all(), ([], [], ["one-yt"]))
         s.d.retire("one-yt", "Director", "Deleted in Studio")
         self.assertIsNone(s.book.entry("one-yt"))
+
+    def test_a_platform_hiccup_is_not_taken_for_a_deleted_video(self):
+        for blank in ({"videos"}, {"videos", "empty"}, {"videos", "playlistItems"}):
+            with self.subTest(blank):
+                self.setUp()
+                s = self.staged()
+                s.net.blank = blank
+                control.stop(s.brand.stop_file, "D", "")
+                done, lost, gone = s.d.hold_all()
+                self.assertEqual((done, len(lost), gone), ([], 1, []))
+                with self.assertRaises(Stop):
+                    s.d.retire("one-yt", "Director", "It looks deleted")
+                self.assertTrue(s.book.entry("one-yt"))
+                s.net.blank = set()
+                self.assertEqual(s.d.hold_all(), (["one-yt"], [], []))
+                self.assertNotIn("publishAt", self.status_of(s))
 
     def test_decisions_that_race_with_a_run_win(self):
         def upload(s):                                                 # withdrawn while the file is being uploaded
@@ -1228,6 +1255,31 @@ class CommandLine(Base):
                 (self.assertNotIn if paused else self.assertIn)("publishAt", self.status_of(s))
                 if not paused:
                     self.assertEqual(self.status_of(s), before)
+
+    def test_new_approval_rules_hold_what_was_authorized_under_the_old_ones(self):
+        s = self.staged()
+        self.wire(s)
+        self.assertIn("authorized again", self.cli("set", "alpha", "approvals.audio.required=false", "approvals.audio.why=silent series"))
+        self.assertNotIn("publishAt", self.status_of(s))
+
+    def test_settings_changed_while_a_post_is_prepared_stop_it(self):
+        s = self.studio().ready(formats={"instagram": "Reel"})
+        real = s.net.request
+
+        def request(endpoint, **kw):
+            out = real(endpoint, **kw)
+            if "fields=status_code" in endpoint:
+                onboarding.configure(brands.load("alpha"), {"approvals.audio.required": False, "approvals.audio.why": "x"})
+            return out
+        s.net.request = request
+        self.assertEqual((s.run()["one-ig"]["status"], s.net.posts), ("held", {}))
+
+    def test_a_second_run_leaves_the_first_alone(self):
+        s = self.staged()
+        self.wire(s)
+        with cli.only_one(s.brand), mock.patch.object(cli, "hold") as held:
+            self.assertIn("Another run", self.cli("run", "alpha", code=2))
+        held.assert_not_called()
 
     def test_disconnect_keeps_the_login_while_a_video_cannot_be_held(self):
         s = self.staged()

@@ -77,17 +77,28 @@ class YouTube(Adapter):
         return {"id": x["id"], "handle": x["snippet"].get("customUrl", "").lstrip("@"), "label": x["snippet"].get("title", ""),
                 "facts": facts, "uploads": x["contentDetails"]["relatedPlaylists"]["uploads"]}
 
-    def inventory(self):
-        me, ids, cursor, posts = self.confirm(), [], "", []
+    def uploads(self, me):
+        """Every upload id, private ones included. An answer without a list is an error, never an empty channel."""
+        ids, cursor = [], ""
         for _ in range(20):
             page = self.yt("playlistItems", part="contentDetails", playlistId=me["uploads"], maxResults=50,
                            **({"pageToken": cursor} if cursor else {}))
-            ids += [x["contentDetails"]["videoId"] for x in page.get("items", [])]
+            if "items" not in page:
+                raise Stop("YouTube did not return the channel's uploads")
+            ids += [x["contentDetails"]["videoId"] for x in page["items"]]
             cursor = page.get("nextPageToken")
             if not cursor:
                 break
+        return ids, not cursor
+
+    def inventory(self):
+        me, posts = self.confirm(), []
+        ids, _ = self.uploads(me)
         for n in range(0, len(ids), 50):
-            for x in self.yt("videos", part="snippet,status,statistics", id=",".join(ids[n:n + 50])).get("items", []):
+            found = self.yt("videos", part="snippet,status,statistics", id=",".join(ids[n:n + 50])).get("items", [])
+            if not found:
+                raise Stop("YouTube lists uploads but returned none of them: the account cannot be read reliably now")
+            for x in found:
                 posts.append({"id": x["id"], "title": x["snippet"]["title"], "published": x["snippet"]["publishedAt"],
                               "public": x["status"]["privacyStatus"] == "public", "url": video_url(x["id"]),
                               "views": int(x.get("statistics", {}).get("viewCount", 0))})
@@ -139,8 +150,11 @@ class YouTube(Adapter):
     def video(self, ident):
         video_url(ident)
         items = self.yt("videos", id=ident, part="snippet,status").get("items", [])
-        if not items and ident not in {x["id"] for x in self.inventory()[1]}:
-            raise Gone("The video is no longer on the channel")
+        if not items:
+            ids, complete = self.uploads(self.confirm())          # a second source, because one empty answer proves nothing
+            if complete and ident not in ids:
+                raise Gone("The video is no longer on the channel")
+            raise Stop("YouTube lists the video but did not return it: try again")
         if len(items) != 1 or items[0]["id"] != ident or items[0]["snippet"]["channelId"] != self.brand.accounts["youtube"]["id"]:
             raise Stop("The video is not on this channel")
         return items[0]

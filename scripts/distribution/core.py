@@ -34,6 +34,10 @@ class Unreachable(Stop):
     """No usable answer. The platform may or may not have acted."""
 
 
+class Busy(Stop):
+    """Another run holds this brand's lock."""
+
+
 class Gone(Stop):
     """The confirmed account no longer has this post."""
 

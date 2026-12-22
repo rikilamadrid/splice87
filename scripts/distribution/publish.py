@@ -11,7 +11,7 @@ import time
 from datetime import timedelta
 from zoneinfo import ZoneInfo
 
-from . import approvals, content, control, core, health, hosting, ledger
+from . import approvals, brand as brands, content, control, core, health, hosting, ledger
 from .adapters import adapter, same_post
 from .core import Duplicate, Gone, Stop, Withheld, clean, instant, iso
 
@@ -180,7 +180,7 @@ class Distributor:
             urls = {}
             if remote.needs_hosting:
                 hosted = True
-                self.book.state("hosting-dirty", {"at": iso()})        # before, so that a crash here still gets cleaned up
+                self.book.state("hosting-dirty", {"at": iso(), "pending": self.pending()})        # before: a crash here still gets cleaned up
                 urls = self.host.deploy({r: v for r, v in media.items() if r != "captions"}, seen=self.hosted)
             for role in primary:
                 if core.sha(media[role][0]) != hashes[role]:
@@ -235,6 +235,8 @@ class Distributor:
     def recheck(self, p, s):
         """Read everything again right before sending: a decision, a date or a file may have changed meanwhile."""
         self.book.verify()
+        if brands.load(self.brand.slug, self.brand.folder.parent.parent).config != self.brand.config:
+            raise Withheld("The brand's settings changed: the next run uses them")
         fresh, at = content.piece(self.brand, p["id"]), self.clock()
         again = approvals.inspect(self.brand, self.book, fresh)
         if again["problems"] or again["waiting"] or again["seal"] != s["info"]["seal"]:
@@ -367,11 +369,13 @@ class Distributor:
             raise
 
     def hold_all(self):
-        """Used by a stop, pause, revoke or withdrawal: make every waiting video private now. Says which it could not reach.
+        """Used by a stop, pause, revoke or withdrawal: make every waiting video private now.
+
+        Returns what was held, what could not be, and what the account says was deleted.
 
         It goes by the ledger, not by the manifests: what was sent is what must be held, whatever was imported since.
         """
-        done, lost = [], []
+        done, lost, gone = [], [], []
         for h in self.book.history():
             row = self.sent({"id": h["item"], "format": ""})
             if h["state"] in ledger.DONE or row["format"] not in ("Video", ""):
@@ -385,10 +389,10 @@ class Distributor:
                 elif r["status"] not in ("published", "waiting on YouTube", "private", "released"):
                     lost.append(f"{h['item']}: {r.get('note', r['status'])}")
             except Gone:
-                continue                 # deleted on the platform: there is nothing left to hold
+                gone.append(h["item"])   # said aloud, and kept in the ledger, so that the next hold looks again
             except (Stop, OSError) as exc:
                 lost.append(f"{h['item']}: {clean(exc)}")
-        return done, lost
+        return done, lost, gone
 
     def retire(self, ident, by, words):
         """Forget an upload that was replaced by a new cut. Only once it is private with no date; the new cut then starts afresh."""
@@ -494,12 +498,15 @@ class Distributor:
 
     def hosted(self, address):
         """Remember a deployment that carries media before anything else can fail."""
-        self.book.state("hosting-dirty", {"at": iso(), "pending": [*(self.book.state("hosting-dirty") or {}).get("pending", []), address]})
+        self.book.state("hosting-dirty", {"at": iso(), "pending": [*self.pending(), address]})
+
+    def pending(self):
+        return list((self.book.state("hosting-dirty") or {}).get("pending", []))
 
     def clean_host(self):
         """Publish the pages alone, then remove every deployment that carried media. Each is forgotten only once it is gone."""
         self.host.deploy()
-        left = list((self.book.state("hosting-dirty") or {}).get("pending", []))
+        left = self.pending()
         while left:
             self.host.discard(left[0])
             left.pop(0)
@@ -511,7 +518,7 @@ class Distributor:
             self.clean_host()
         except Exception as exc:                                      # noqa: BLE001  the post itself is unaffected; the next run retries
             self.once("hosting:" + iso()[:10], f"{self.brand.name}: media may still be hosted", clean(exc))
-            self.book.state("hosting-dirty", {"at": iso(), "pending": (self.book.state("hosting-dirty") or {}).get("pending", [])})
+            self.book.state("hosting-dirty", {"at": iso(), "pending": self.pending()})
 
     def once(self, key, title, message):
         if not self.book.state("alerted:" + key):
