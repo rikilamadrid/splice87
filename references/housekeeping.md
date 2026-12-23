@@ -48,6 +48,7 @@ preferences; not yet confirmed in a relaunched application, so check the list af
 
 `housekeeping.py quarantine PATH ... --reason TEXT` previews, `--apply` moves to `SPLICE87 Quarantine/<time>/` on the
 same external volume (or the data home for the internal disk), with a `manifest.json` written before anything moves.
-`housekeeping.py restore MANIFEST --apply` puts everything back and skips an item when something else is at its place. It refuses anything inside a
+`housekeeping.py restore MANIFEST --apply` puts everything back and skips an item when something else is at its place. It works from wherever the folder is now; the audit
+stops listing a set whose drive or folder was renamed. It refuses anything inside a
 production or a git checkout, open files, and anything changed in the last 24 hours. Nothing here deletes: the space
 returns only when the director approves emptying a quarantine folder.

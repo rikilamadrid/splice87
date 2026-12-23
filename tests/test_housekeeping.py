@@ -142,6 +142,7 @@ class Recents(unittest.TestCase):
         tag = b"<BE.Prefs.MRU.Document.%d>%s</BE.Prefs.MRU.Document.%d>\n"
         for app, data in (("premiere", tag % (0, b"/f/live", 0) + tag % (1, b"/f/b", 1) + tag % (0, b"/f/gone", 0)),
                           ("premiere", tag % (0, b"/f/a", 0) + b"<BE.Prefs.MRU.Document.1/>\n"),
+                          ("premiere", tag % (0, b"/f/a", 0) + b"<BE.Prefs.MRU.Document.Is.Cloud.0>1</BE.Prefs.MRU.Document.Is.Cloud.0>\n"),
                           ("after-effects", ae_prefs(["/f/a", "/f/b"]).split(b'\r\t"MRU Version"')[0])):
             p = self.prefs(app)
             p.write_bytes(data)
@@ -269,8 +270,27 @@ class Quarantine(unittest.TestCase):
         (manifest.parent / "000" / "a").rename(self.d / "elsewhere")
         self.make("a/other.txt")
         self.assertEqual(H.restore(manifest)[0]["why"], "the quarantined copy is gone")
-        manifest.write_text("[]")
-        self.assertEqual(quiet("restore", manifest)[0], 2)
+        for bad in ("[]", '{"kind": "splice87/quarantine", "items": null}', '{"kind": "splice87/quarantine", "items": ["x"]}'):
+            manifest.write_text(bad)
+            self.assertEqual(quiet("restore", manifest)[0], 2, bad)
+
+    def test_a_manifest_that_cannot_be_updated_hides_nothing(self):
+        real, calls = H.write_json, []
+
+        def full_disk(path, doc):
+            calls.append(path)
+            if len(calls) == 2:
+                raise OSError(28, "No space left on device")
+            real(path, doc)
+        with mock.patch.object(H, "write_json", full_disk):
+            rows, manifest = H.quarantine([self.a, self.b], "test", self.d / "q", apply=True)
+        self.assertEqual([bool(r["why"]) for r in rows], [False, True])
+        self.assertTrue(self.b.exists() and not self.a.exists(), "nothing else moves")
+        calls.clear()
+        with mock.patch.object(H, "write_json", full_disk), self.assertRaises(OSError):
+            H.restore(manifest, apply=True)
+        self.assertTrue(self.a.exists(), "it moved back before the write failed")
+        self.assertEqual([r["why"] for r in H.restore(manifest)], ["already in place"] * 2)
 
     def test_a_refused_item_does_not_stop_the_others(self):
         code, out = quiet("quarantine", self.a, self.d / "nothing", "--reason", "x", "--to", self.d / "q", "--apply")

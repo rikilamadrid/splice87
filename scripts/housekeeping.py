@@ -53,7 +53,7 @@ AE_TOKEN = re.compile(rb'"([^"]*)"|([0-9A-Fa-f]+)')
 PR_ENTRY = re.compile(rb"[ \t]*<BE\.Prefs\.MRU\.Document\.((?:[A-Za-z]+\.)?)(\d+)>([^<]*)"
                       rb"</BE\.Prefs\.MRU\.Document\.\1\2>(?:\r\n|\r|\n)?")
 RAW = {"after-effects": re.compile(rb"MRU Project Path ID # \d"),          # every entry, however it is written
-       "premiere": re.compile(rb"<BE\.Prefs\.MRU\.Document\.(?:[A-Za-z]+\.)?\d")}
+       "premiere": re.compile(rb"<BE\.Prefs\.MRU\.Document\.[^<>]*\d")}
 
 
 class Refusal(Exception):
@@ -195,8 +195,8 @@ def prune_file(app, prefs, drop, expected):
             os.chmod(copy, prefs.stat().st_mode & 0o777)
         if running(app) is not False or prefs.read_bytes() != before:
             raise Refusal(f"{app} started, or its preferences changed, meanwhile; nothing written")
+        done = True                                       # from here the backup may be the only old copy
         os.replace(partial, prefs)
-        done = True
     finally:
         partial.unlink(missing_ok=True)
         if not done:
@@ -327,14 +327,21 @@ def quarantine(paths, reason, to=None, min_age_hours=24.0, apply=False):
     ledger().parent.mkdir(parents=True, exist_ok=True)
     with ledger().open("a", encoding="utf-8") as f:
         f.write(json.dumps({"manifest": str(manifest), "at": doc["at"], "reason": reason}) + "\n")
+    stopped = None
     for r in good:
+        if stopped:
+            r.update(state="failed", why=stopped)
+            continue
         try:
             (bucket / r["to"]).parent.mkdir()
             os.rename(r["from"], bucket / r["to"])
             r["state"] = "quarantined"
         except OSError as e:
             r.update(state="failed", why=f"could not be moved: {e.strerror or e}")
-        write_json(manifest, doc)
+        try:
+            write_json(manifest, doc)
+        except OSError as e:                              # what moved stays restorable: restore looks at the folder too
+            stopped = f"not tried: the manifest could not be updated ({e.strerror or e})"
     return rows, manifest
 
 
@@ -360,11 +367,13 @@ def restore(manifest, apply=False):
         else:
             why = None
             if apply:
+                r["state"] = "restoring"                  # so an interruption is not read as a loss next time
+                write_json(manifest, doc)
                 try:
                     os.rename(src, dst)
                     r["state"] = "restored"
                 except OSError as e:
-                    why = f"could not be moved: {e.strerror or e}"
+                    r["state"], why = "quarantined", f"could not be moved: {e.strerror or e}"
                 write_json(manifest, doc)
         rows.append({"to": str(dst), "why": why})
     return rows
@@ -500,7 +509,7 @@ def main(argv=None):
         a.cmd, a.json, a.checkout = "audit", False, None
     try:
         return {"audit": cmd_audit, "recents": cmd_recents, "quarantine": cmd_quarantine, "restore": cmd_restore}[a.cmd](a)
-    except (Refusal, OSError, ValueError, KeyError) as e:
+    except (Refusal, OSError, ValueError, KeyError, TypeError) as e:
         print(f"refused: {e}", file=sys.stderr)
         return 2
 
