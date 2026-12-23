@@ -6,7 +6,8 @@ with cleanup.py, caches and stale scratch with storage.py, superseded exports wi
 worktrees with tools/worktrees.py. See references/housekeeping.md.
 
   housekeeping.py audit [--json]                    free space, generically named Adobe projects, recent-file lists,
-                                                    finished worktrees and what is quarantined (read-only)
+                                                    what is quarantined, and with --checkout DIR that repository's
+                                                    worktrees by state (read-only)
   housekeeping.py recents [--app APP] [--generic] [--apply]
                                                     drop recent entries whose file is gone; --generic also drops
                                                     names that say nothing (scene.aep, Untitled Project.prproj).
@@ -40,7 +41,7 @@ import storage  # noqa: E402
 from splice_home import data_home  # noqa: E402
 
 GENERIC = re.compile(r"(scene|comp|composition|project|test|temp|validate|new project|untitled( project)?)"
-                     r"([ _-]*[0-9a-f]{1,8})?( - \d+)?\.(aep|prproj|psd|ai)", re.I)
+                     r"([ _-]*\d{1,8}|[ _-]+(?=[a-f]*\d)[0-9a-f]{8})?( - \d+)?\.(aep|prproj|psd|ai)", re.I)
 APPS = {
     "after-effects": {"process": re.compile(r"After Effects( \d{4})?( \(Beta\))?"),
                       "prefs": "Library/Preferences/Adobe/After Effects/*/Adobe After Effects * Prefs.txt"},
@@ -51,6 +52,8 @@ AE_ENTRY = re.compile(rb'\t"MRU Project Path ID # (\d+), ([^"\r\n]+)" = ((?:[^\r
 AE_TOKEN = re.compile(rb'"([^"]*)"|([0-9A-Fa-f]+)')
 PR_ENTRY = re.compile(rb"[ \t]*<BE\.Prefs\.MRU\.Document\.((?:[A-Za-z]+\.)?)(\d+)>([^<]*)"
                       rb"</BE\.Prefs\.MRU\.Document\.\1\2>(?:\r\n|\r|\n)?")
+RAW = {"after-effects": re.compile(rb"MRU Project Path ID # \d"),          # every entry, however it is written
+       "premiere": re.compile(rb"<BE\.Prefs\.MRU\.Document\.(?:[A-Za-z]+\.)?\d")}
 
 
 class Refusal(Exception):
@@ -94,6 +97,13 @@ def entries(app, data):
     return out
 
 
+def understood(app, data):
+    """Every entry in the file is one the patterns read, and none is numbered twice."""
+    rx, key = (AE_ENTRY, (1, 2)) if app == "after-effects" else (PR_ENTRY, (2, 1))
+    seen = [(int(m[key[0]]), m[key[1]]) for m in rx.finditer(data)]
+    return len(seen) == len(set(seen)) == len(RAW[app].findall(data))
+
+
 def prune(app, data, drop):
     """`data` without the entries numbered in `drop`; the rest are renumbered from 0 in their old order."""
     rx, group = (AE_ENTRY, 1) if app == "after-effects" else (PR_ENTRY, 2)
@@ -120,13 +130,14 @@ def verdict(path):
     p = Path(path)
     if not p.is_absolute():
         return "unreadable"
-    if p.parts[1:2] == ("Volumes",) and len(p.parts) > 3 and not os.path.ismount(Path(*p.parts[:3])):
-        return "offline"
     try:
+        for q in (p, Path(os.path.realpath(p))):          # a link may lead to a drive that is away
+            if q.parts[1:2] == ("Volumes",) and len(q.parts) > 3 and not os.path.ismount(Path(*q.parts[:3])):
+                return "offline"
         p.stat()
     except FileNotFoundError:
         return "missing"
-    except OSError:
+    except (OSError, ValueError):
         return "unreadable"
     return "generic" if GENERIC.fullmatch(p.name) else "ok"
 
@@ -153,29 +164,43 @@ def recents(home, apps=None):
     return rows
 
 
-def prune_file(app, prefs, drop):
-    """Rewrite one preferences file; -> the backup path."""
+def write_synced(path, data, mode="wb"):
+    with open(path, mode) as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def prune_file(app, prefs, drop, expected):
+    """Rewrite one preferences file; -> the backup path. `expected` is the {index: path} the decision was made on."""
     prefs = Path(prefs)
     if prefs.is_symlink():
         raise Refusal(f"{prefs} is a symlink")
     before = prefs.read_bytes()
     old = entries(app, before)
+    if old != expected:
+        raise Refusal(f"{prefs.name} changed since it was read; run it again")
+    if not understood(app, before):
+        raise Refusal(f"{prefs.name} holds entries in a form this tool does not know; nothing written")
     after = prune(app, before, drop)
-    if list(entries(app, after).values()) != [p for n, p in sorted(old.items()) if n not in drop]:
+    if [p for _, p in sorted(entries(app, after).items())] != [p for n, p in sorted(old.items()) if n not in drop]:
         raise Refusal(f"{prefs.name}: the pruned list does not read back as expected; nothing written")
     backup = prefs.with_name(f"{prefs.name}.bak-recents-{dt.datetime.now():%Y%m%d-%H%M%S-%f}")
     partial = prefs.with_name(f"{prefs.name}.{os.getpid()}.tmp")
+    done = False
     try:
-        with backup.open("xb") as f:
-            f.write(before)
-        partial.write_bytes(after)
+        write_synced(backup, before, "xb")
+        write_synced(partial, after)
         for copy in (backup, partial):
             os.chmod(copy, prefs.stat().st_mode & 0o777)
         if running(app) is not False or prefs.read_bytes() != before:
             raise Refusal(f"{app} started, or its preferences changed, meanwhile; nothing written")
         os.replace(partial, prefs)
+        done = True
     finally:
         partial.unlink(missing_ok=True)
+        if not done:
+            backup.unlink(missing_ok=True)
     return backup
 
 
@@ -195,7 +220,7 @@ def cmd_recents(a):
             code = 2
             continue
         try:
-            print(f"  pruned; backup {prune_file(row['app'], row['prefs'], drop)}")
+            print(f"  pruned; backup {prune_file(row['app'], row['prefs'], drop, {e['index']: e['path'] for e in row['entries']})}")
         except (Refusal, OSError) as e:
             print(f"  refused: {e}")
             code = 2
@@ -213,6 +238,14 @@ def mount_of(path):
     return p
 
 
+def is_quarantine(folder):
+    try:
+        doc = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(doc, dict) and doc.get("kind") == "splice87/quarantine"
+
+
 def refusal(path, min_age_hours, now=None):
     """Why `path` may not be quarantined, or None."""
     p = Path(path)
@@ -225,6 +258,8 @@ def refusal(path, min_age_hours, now=None):
             return "inside a production: use cleanup.py or retention.py"
         if (parent / ".git").exists():
             return "inside a git checkout: use git or tools/worktrees.py"
+        if is_quarantine(parent):
+            return "already in a quarantine folder"
     newest, unreadable = p.lstat().st_mtime, []
     if p.is_dir():
         for folder, dirs, files in os.walk(p, onerror=unreadable.append):
@@ -258,9 +293,12 @@ def ledger():
 def quarantine(paths, reason, to=None, min_age_hours=24.0, apply=False):
     """-> (rows, manifest path or None). One volume at a time; the manifest is written before anything moves."""
     paths = [Path(os.path.abspath(p)) for p in paths]
-    if any(a != b and b in a.parents for a in paths for b in paths) or len(set(paths)) != len(paths):
+    there = [p for p in paths if os.path.lexists(p)]
+    ids = [(p.lstat().st_dev, p.lstat().st_ino) for p in there]      # "a" and "A" may be one folder
+    above = [(q.stat().st_dev, q.stat().st_ino) for p in there for q in p.parents]
+    if len(set(ids)) != len(ids) or set(ids) & set(above):
         raise Refusal("the paths repeat or contain each other")
-    if len({p.lstat().st_dev for p in paths if os.path.lexists(p)}) > 1:
+    if len({dev for dev, _ in ids}) > 1:
         raise Refusal("the paths are on different volumes; quarantine one volume at a time")
     rows = [{"from": str(p), "why": refusal(p, min_age_hours)} for p in paths]
     good = [r for r in rows if not r["why"]]
@@ -270,7 +308,7 @@ def quarantine(paths, reason, to=None, min_age_hours=24.0, apply=False):
     if to:
         base = Path(to).resolve()
     elif storage.is_internal(source):
-        base = data_home() / "quarantine"
+        base = data_home().resolve() / "quarantine"
     else:
         base = mount_of(source) / "SPLICE87 Quarantine"
     if any(Path(r["from"]).resolve() in (base, *base.parents) for r in good):
@@ -281,7 +319,7 @@ def quarantine(paths, reason, to=None, min_age_hours=24.0, apply=False):
         bucket.rmdir()
         raise Refusal(f"{base} is on another volume")
     for n, r in enumerate(good):
-        r.update(to=str(bucket / f"{n:03d}" / Path(r["from"]).name), state="planned")
+        r.update(to=f"{n:03d}/{Path(r['from']).name}", state="planned")     # relative: the drive may be renamed
     manifest = bucket / "manifest.json"
     doc = {"kind": "splice87/quarantine", "schema": 1, "reason": reason,
            "at": dt.datetime.now().astimezone().isoformat(timespec="seconds"), "items": good}
@@ -290,9 +328,12 @@ def quarantine(paths, reason, to=None, min_age_hours=24.0, apply=False):
     with ledger().open("a", encoding="utf-8") as f:
         f.write(json.dumps({"manifest": str(manifest), "at": doc["at"], "reason": reason}) + "\n")
     for r in good:
-        Path(r["to"]).parent.mkdir()
-        os.rename(r["from"], r["to"])
-        r["state"] = "quarantined"
+        try:
+            (bucket / r["to"]).parent.mkdir()
+            os.rename(r["from"], bucket / r["to"])
+            r["state"] = "quarantined"
+        except OSError as e:
+            r.update(state="failed", why=f"could not be moved: {e.strerror or e}")
         write_json(manifest, doc)
     return rows, manifest
 
@@ -300,15 +341,18 @@ def quarantine(paths, reason, to=None, min_age_hours=24.0, apply=False):
 def restore(manifest, apply=False):
     manifest = Path(manifest).resolve()
     doc = json.loads(manifest.read_text(encoding="utf-8"))
-    if doc.get("kind") != "splice87/quarantine":
+    if not isinstance(doc, dict) or doc.get("kind") != "splice87/quarantine":
         raise Refusal("not a quarantine manifest")
     rows = []
     for r in doc["items"]:
-        src, dst = Path(r["to"]), Path(r["from"])
-        if r["state"] == "restored" or not os.path.lexists(src) and os.path.lexists(dst):
-            why = "already in place"
-        elif manifest.parent not in src.parents or ".." in src.parts or not os.path.lexists(src):
+        src, dst = manifest.parent / r["to"], Path(r["from"])
+        here = re.fullmatch(r"\d{3,}/[^/]+", r["to"]) and Path(r["to"]).name not in (".", "..")
+        if not here or src.parent.resolve() != src.parent:
             why = "not in this quarantine folder"
+        elif r["state"] != "quarantined" and not os.path.lexists(src):
+            why = "already in place" if os.path.lexists(dst) else "gone from both places"
+        elif not os.path.lexists(src):
+            why = "the quarantined copy is gone"
         elif os.path.lexists(dst):
             why = "something else is at the original place"
         elif not dst.parent.is_dir():
@@ -316,8 +360,11 @@ def restore(manifest, apply=False):
         else:
             why = None
             if apply:
-                os.rename(src, dst)
-                r["state"] = "restored"
+                try:
+                    os.rename(src, dst)
+                    r["state"] = "restored"
+                except OSError as e:
+                    why = f"could not be moved: {e.strerror or e}"
                 write_json(manifest, doc)
         rows.append({"to": str(dst), "why": why})
     return rows
@@ -382,9 +429,10 @@ def held():
         return out
     for line in lines:
         try:
-            doc = json.loads(Path(json.loads(line)["manifest"]).read_text(encoding="utf-8"))
-            n = sum(os.path.lexists(i["to"]) for i in doc["items"])
-        except (OSError, ValueError, KeyError):
+            manifest = Path(json.loads(line)["manifest"])
+            doc = json.loads(manifest.read_text(encoding="utf-8"))
+            n = sum(os.path.lexists(manifest.parent / i["to"]) for i in doc["items"])
+        except (OSError, ValueError, KeyError, TypeError):
             continue
         if n:
             out.append({"manifest": json.loads(line)["manifest"], "items": n, "reason": doc.get("reason"), "at": doc.get("at")})

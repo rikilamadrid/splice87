@@ -7,6 +7,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import sys
 import tempfile
 import time
@@ -124,18 +125,53 @@ class Recents(unittest.TestCase):
         p = self.prefs("premiere")
         before = p.read_bytes()
         with mock.patch.object(H, "running", return_value=True), self.assertRaises(H.Refusal):
-            H.prune_file("premiere", p, {1})
+            H.prune_file("premiere", p, {1}, H.entries("premiere", before))
         self.assertEqual(p.read_bytes(), before)
+        self.assertEqual(list(p.parent.iterdir()), [p], "a refusal leaves no backup or partial file")
+
+    def test_a_list_that_changed_since_it_was_read_is_refused(self):
+        p = self.prefs("premiere")
+        seen = H.entries("premiere", p.read_bytes())
+        p.write_bytes(H.prune("premiere", p.read_bytes(), {1}))
+        now = p.read_bytes()
+        with mock.patch.object(H, "running", return_value=False), self.assertRaisesRegex(H.Refusal, "changed since"):
+            H.prune_file("premiere", p, {1}, seen)
+        self.assertEqual(p.read_bytes(), now)
+
+    def test_unknown_forms_and_repeated_numbers_are_refused(self):
+        tag = b"<BE.Prefs.MRU.Document.%d>%s</BE.Prefs.MRU.Document.%d>\n"
+        for app, data in (("premiere", tag % (0, b"/f/live", 0) + tag % (1, b"/f/b", 1) + tag % (0, b"/f/gone", 0)),
+                          ("premiere", tag % (0, b"/f/a", 0) + b"<BE.Prefs.MRU.Document.1/>\n"),
+                          ("after-effects", ae_prefs(["/f/a", "/f/b"]).split(b'\r\t"MRU Version"')[0])):
+            p = self.prefs(app)
+            p.write_bytes(data)
+            with mock.patch.object(H, "running", return_value=False), self.assertRaisesRegex(H.Refusal, "does not know"):
+                H.prune_file(app, p, {0}, H.entries(app, data))
+            self.assertEqual(p.read_bytes(), data)
+
+    def test_more_than_ten_entries_in_text_order(self):
+        paths = [f"/f/{n}.aep" for n in range(12)]
+        for app, make in (("after-effects", ae_prefs), ("premiere", pr_prefs)):
+            p, data = self.prefs(app), make(paths)
+            rx = H.AE_ENTRY if app == "after-effects" else H.PR_ENTRY
+            blocks = sorted((m[0] for m in rx.finditer(data)), key=lambda b: b.split(b"#")[-1] if app == "after-effects" else b)
+            p.write_bytes(rx.sub(b"", data) + b"".join(blocks))
+            with mock.patch.object(H, "running", return_value=False):
+                H.prune_file(app, p, {3}, H.entries(app, p.read_bytes()))
+            self.assertEqual([v for _, v in sorted(H.entries(app, p.read_bytes()).items())], paths[:3] + paths[4:])
 
     def test_unmounted_volume_is_not_missing(self):
         self.assertEqual(H.verdict("/Volumes/No Such Drive 87/Film/Film.prproj"), "offline")
+        (self.d / "films").symlink_to("/Volumes/No Such Drive 87/Films")
+        self.assertEqual(H.verdict(str(self.d / "films" / "a.prproj")), "offline", "also through a link")
         self.assertEqual(H.verdict(None), "unreadable")
+        self.assertEqual(H.verdict("/f/a\0"), "unreadable")
         self.assertIsNone(H.ae_path(b'"/a"E2809'), "an odd hexadecimal run is not guessed")
 
     def test_generic_names(self):
         for n in ("scene.aep", "composition.aep", "Untitled Project.prproj", "Untitled Project fe3ed5d1 - 1.aep", "validate-162540.prproj"):
             self.assertTrue(H.GENERIC.fullmatch(n), n)
-        for n in ("Eurotrip.prproj", "Opening scene.aep", "Scene of the crime.aep", "Project Summer.prproj"):
+        for n in ("Harbour Film.prproj", "Project Face.prproj", "Project Decade.prproj", "Comp Ada.aep", "testbed.aep", "Opening scene.aep", "Scene of the crime.aep", "Project Summer.prproj"):
             self.assertFalse(H.GENERIC.fullmatch(n), n)
 
 
@@ -193,6 +229,48 @@ class Quarantine(unittest.TestCase):
                 H.quarantine(bad, "test", self.d / "q", apply=True)
         with self.assertRaises(H.Refusal):
             H.quarantine([self.a], "test", self.a / "q", apply=True)
+
+    def test_a_linked_data_home_and_a_moved_folder_still_restore(self):
+        link = self.d / "home-link"
+        link.symlink_to(HOME)
+        with mock.patch.object(H, "data_home", return_value=link), mock.patch.object(H.storage, "is_internal", return_value=True):
+            _, manifest = H.quarantine([self.a], "test", apply=True)
+            self.assertEqual([r["why"] for r in H.restore(manifest, apply=True)], [None])
+        _, manifest = H.quarantine([self.b], "test", self.d / "q", apply=True)
+        moved = self.d / "q-renamed"
+        (self.d / "q").rename(moved)
+        self.assertEqual([r["why"] for r in H.restore(moved / manifest.parent.name / "manifest.json", apply=True)], [None])
+        self.assertTrue((self.a / "notes.txt").exists() and (self.b / "notes.txt").exists())
+
+    def test_a_failed_move_is_reported_and_the_rest_continue(self):
+        real = os.rename
+        with mock.patch.object(H.os, "rename", side_effect=lambda s, d: real(s, d) if Path(s) != self.a else self.fail_move()):
+            code, out = quiet("quarantine", self.a, self.b, "--reason", "x", "--to", self.d / "q", "--apply")
+        self.assertEqual(code, 2)
+        self.assertIn("could not be moved", out)
+        manifest = Path(re.search(r"manifest: (.*)", out)[1])
+        self.assertTrue(self.a.exists() and not self.b.exists())
+        self.assertEqual([r["why"] for r in H.restore(manifest, apply=True)], ["already in place", None])
+
+    @staticmethod
+    def fail_move():
+        raise PermissionError(13, "Permission denied")
+
+    def test_hostile_or_stale_manifests(self):
+        _, manifest = H.quarantine([self.a], "test", self.d / "q", apply=True)
+        self.assertIn("already in a quarantine", H.refusal(manifest.parent / "000" / "a", 24))
+        doc = json.loads(manifest.read_text())
+        (manifest.parent / "001").symlink_to(self.b.parent)
+        for to in ("001/b", "../../b", str(self.b), "000/.."):
+            manifest.write_text(json.dumps({**doc, "items": [{**doc["items"][0], "to": to}]}))
+            self.assertEqual(H.restore(manifest, apply=True)[0]["why"], "not in this quarantine folder", to)
+        self.assertTrue(self.b.exists())
+        manifest.write_text(json.dumps(doc))
+        (manifest.parent / "000" / "a").rename(self.d / "elsewhere")
+        self.make("a/other.txt")
+        self.assertEqual(H.restore(manifest)[0]["why"], "the quarantined copy is gone")
+        manifest.write_text("[]")
+        self.assertEqual(quiet("restore", manifest)[0], 2)
 
     def test_a_refused_item_does_not_stop_the_others(self):
         code, out = quiet("quarantine", self.a, self.d / "nothing", "--reason", "x", "--to", self.d / "q", "--apply")

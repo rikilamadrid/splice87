@@ -40,13 +40,14 @@ A recent-file list shows only the file name, so ten projects called `scene.aep` 
 nothing. Only the preferences file changes, never a project. After Effects and Premiere rewrite the list when they quit,
 so `--apply` refuses while the application runs; never quit an application the director or another session is using. The
 previous file stays next to it as `*.bak-recents-<time>`; to undo, close the application and copy it back. An entry on a
-drive that is not mounted is kept. For Illustrator, Photoshop and Media Encoder use the application's own command
+drive that is not mounted is kept. A file written in a form the tool does not know is refused whole. Tested on synthetic
+preferences; not yet confirmed in a relaunched application, so check the list after the first use. For Illustrator, Photoshop and Media Encoder use the application's own command
 (*File > Open Recent > Clear*, where it exists): their lists are not in a documented text format.
 
 ## Quarantine
 
 `housekeeping.py quarantine PATH ... --reason TEXT` previews, `--apply` moves to `SPLICE87 Quarantine/<time>/` on the
 same external volume (or the data home for the internal disk), with a `manifest.json` written before anything moves.
-`housekeeping.py restore MANIFEST --apply` puts everything back and never replaces a file. It refuses anything inside a
+`housekeeping.py restore MANIFEST --apply` puts everything back and skips an item when something else is at its place. It refuses anything inside a
 production or a git checkout, open files, and anything changed in the last 24 hours. Nothing here deletes: the space
 returns only when the director approves emptying a quarantine folder.

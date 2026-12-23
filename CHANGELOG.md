@@ -11,8 +11,8 @@ All notable changes to SPLICE87 (formerly Film Editor), by Lamadrid Labs. The fo
 ### Added
 
 - **Studio housekeeping** (`scripts/housekeeping.py`, `splice.py housekeeping`, `references/housekeeping.md`): a read-only
-  audit across productions (free space, generically named Adobe projects, recent-file lists, finished worktrees,
-  quarantined items); pruning of dead or generic entries from the After Effects and Premiere recent-project lists, only
+  audit across productions (free space, generically named Adobe projects, recent-file lists, quarantined
+  items, and a repository's worktrees with `--checkout`); pruning of dead or generic entries from the After Effects and Premiere recent-project lists, only
   while the application is closed and with a backup; and a same-volume quarantine with a manifest and `restore`. It is a
   checkpoint after closeout and at the end of an engineering session. Tested on synthetic preferences; pruning has not yet
   been confirmed in a relaunched application.
