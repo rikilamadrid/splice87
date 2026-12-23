@@ -161,8 +161,8 @@ class Recents(unittest.TestCase):
             self.assertEqual([v for _, v in sorted(H.entries(app, p.read_bytes()).items())], paths[:3] + paths[4:])
 
     def test_unmounted_volume_is_not_missing(self):
-        self.assertEqual(H.verdict("/Volumes/No Such Drive 87/Film/Film.prproj"), "offline")
-        (self.d / "films").symlink_to("/Volumes/No Such Drive 87/Films")
+        self.assertEqual(H.verdict("/Volumes/X/Film/Film.prproj"), "offline")
+        (self.d / "films").symlink_to("/Volumes/X/Films")
         self.assertEqual(H.verdict(str(self.d / "films" / "a.prproj")), "offline", "also through a link")
         self.assertEqual(H.verdict(None), "unreadable")
         self.assertEqual(H.verdict("/f/a\0"), "unreadable")
