@@ -84,7 +84,7 @@ class Routing(Base):
                 self.assertIn("scripts/", out, verb)
         self.assertEqual(set(splice.VERBS), {"start", "resume", "status", "import", "inspire", "edit", "review",
                                              "export", "archive", "doctor", "update", "help", "checkpoint", "recover", "run", "approve",
-                                             "revise"})
+                                             "revise", "housekeeping"})
         for route in (r for _, _, r in splice.VERBS.values() if r):
             for item in route:
                 if item.startswith("python3 scripts/"):

@@ -2819,6 +2819,8 @@ def main(argv=None):
                            vault_config=a.vault_config, also_scan=a.also_scan)
         elif a.cmd == "verify":
             r = verify_plan(a.project, a.plan, vault_config=a.vault_config)
+            if r.get("ok"):
+                print("next: `splice.py housekeeping` (read-only, across productions; references/housekeeping.md)", file=sys.stderr)
         elif a.cmd == "recover":
             r = recover(a.project, a.plan, a.path)
         elif a.cmd == "checkpoint":

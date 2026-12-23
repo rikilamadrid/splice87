@@ -352,6 +352,7 @@ removed when the job ends, never loose into a session scratchpad. A mix simulati
 | Before any render or export | `storage.py estimate --project <root> --minutes M --res WxH [--prores hq]`; the exporters gate themselves |
 | After export and QA | post-export housekeeping (below), then `relocate-plan` |
 | Weekly, or when the tier drops | `inventory`, `relocate-plan`, `plan --older-than-days 14`, `hygiene` |
+| After a production closeout, at the end of an engineering session, and weekly | `splice.py housekeeping` (read-only; `references/housekeeping.md`) |
 | At handoff | `storage.py status`; record the tier in `editing/state.md` |
 
 ## Retention classes

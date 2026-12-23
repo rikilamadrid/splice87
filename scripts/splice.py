@@ -25,6 +25,7 @@ web_render.py and creative_styles.py, which it calls read-only. See references/s
                                                  to its artifact (the fingerprint is printed at the stop)
   splice.py revise --none|--note TEXT --by NAME --basis "their words" [--project ROOT]   the director's decision on the master
   splice.py inspire [--project ROOT]             a reasoned style menu from the brief (creative_styles suggest)
+  splice.py housekeeping [audit|recents|quarantine|restore]   studio housekeeping (housekeeping.py; audit by default)
   splice.py update                               install currency and the update command (never runs it)
   splice.py import|edit|review|export|archive    not automated here: prints the plain-language request and the
                                                  existing scripts the agent uses for it
@@ -233,6 +234,7 @@ VERBS = {
     "recover": ("inspect or recover production ownership", "Recover an interrupted production", None),
     "checkpoint": ("save or recover a private session checkpoint", "Resume a harness checkpoint", None),
     "doctor": ("check this machine: apps, tools, storage", "Check my setup", None),
+    "housekeeping": ("what is cluttering the studio, and tidy it reversibly", "Tidy up the studio", None),
     "inspire": ("a short menu of looks for this film, with reasons", "Propose a look for this film", None),
     "update": ("is this install current, and how to update it", "Is SPLICE87 up to date?", None),
     "help": ("these commands", "What can you do?", None),
@@ -1640,6 +1642,9 @@ def main(argv=None):
     if args and args[0] == "recover":
         import session
         return session.main(args)
+    if args and args[0] == "housekeeping":
+        import housekeeping
+        return housekeeping.main(args[1:])
     argv = args
     ap = argparse.ArgumentParser(description="SPLICE87 commands (see references/studio-experience.md)")
     sub = ap.add_subparsers(dest="verb")
