@@ -111,6 +111,11 @@ gate refuses it; see `storage.md`).
   references under the plan's scan roots again (a project saved or created after the plan refuses the whole plan; a
   file referenced now is skipped), re-verifies each file and moves it to the source volume's Trash (`--trash-dir` to
   choose one); use `--permanent` only on explicit request.
+- One closeout reads the archive once. `archive`, `reclaim-plan` and `lifecycle.py set local-cleanup|archived` share the
+  archive's journal of digests: a file is read again only if its size, dates or inode changed since it was hashed
+  (`lifecycle.py ... --full-rehash` reads everything). `reclaim-apply` still re-reads every file it moves.
+- Links to installed skills (`.claude/skills/...`) inside a project are not part of the film: they are recorded and not
+  followed.
 - Run `vault.py ops` at session start to find interrupted or failed vault operations; rerun the recorded command to resume.
 - For Takeout in a vault envelope use `takeout_batch.py ... --vault-envelope REL`; the part tracker lives in the envelope.
 

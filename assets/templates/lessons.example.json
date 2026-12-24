@@ -76,7 +76,7 @@
   {
    "id": "L05",
    "title": "Approved elements survive revisions",
-   "rule": "A revision changes what was asked and keeps everything already approved.",
+   "rule": "A revision changes what was asked and keeps everything already approved, also in a rebuild from scratch: it starts from the list of what the director liked (intent.py carried).",
    "category": "revisions",
    "severity": "hard",
    "check": "attest",
@@ -179,7 +179,7 @@
   {
    "id": "L11",
    "title": "A repair never makes it worse",
-   "rule": "A restored passage is compared with its source at matched loudness; removing one defect must not uncover or amplify another.",
+   "rule": "A restored passage is compared with its source at matched loudness; removing one defect must not uncover or amplify another. A second complaint about the same sound ends the repair: mute it and rebuild the place.",
    "category": "restoration",
    "severity": "hard",
    "check": "attest",
@@ -196,7 +196,7 @@
   {
    "id": "L12",
    "title": "An ending that lands",
-   "rule": "The ending resolves this film's own idea and leaves room before the cut to black.",
+   "rule": "The ending answers this film's own premise, does not recap the film, and leaves room before the cut to black.",
    "category": "endings",
    "severity": "advisory",
    "check": "attest",

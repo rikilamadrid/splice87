@@ -575,7 +575,9 @@ def tool(name, args):
         start = float(os.environ.get("FAKE_TRACK_DB", "0"))
         level = float(os.environ.get("FAKE_BASE_DB", "0")) + sum(state["volumes"].get(i, start) - start
                                                                   for i in range(n)) / n
-        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=4",
+        picture = (["-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25:duration=4"]
+                   if args["outputPath"].endswith(".mp4") else [])
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=4", *picture,
                         "-af", f"volume={level}dB", args["outputPath"]], check=True)
         return text({"exported": args["outputPath"], "exists": True}, {"changes": []})
     if name == "set_keyframe_interpolation":

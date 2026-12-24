@@ -15,6 +15,7 @@ every session reads the same file. Writes go through splice.update_brief (sessio
     intent.py redirect --project ROOT --film NAME --basis "their words" [--keep R44 ...] [--drop R46 ...] [--apply]
         the creative direction of ONE film changed: its earlier hard creative instructions stop applying to it, except
         exclusions, runtime caps and those kept. Other films sharing the ledger keep every one of them.
+    intent.py carried --before OLD.json --after NEW.json       sources the rebuild leaves out
     intent.py list --project ROOT [--all] [--json]
     intent.py participant --project ROOT --id P2 --label "aunt" [--confirmed-by director] [--reference FILE@SECONDS]
     intent.py lineage --project ROOT --derived FILE --source FILE [--range A-B] [--tool T --parameters JSON]
@@ -294,6 +295,10 @@ def cmd_redirect(a):
     root = Path(a.project).resolve()
     items = [i for i in load_items(root, film=a.film)]
     obsolete, kept = redirect_plan(items, a.film, a.keep, a.drop)
+    asked = [i for i in obsolete if i["kind"] == "inclusion"]
+    if asked:
+        print(f"{len(asked)} thing(s) the director asked to see would leave with the old direction. A new start is not a "
+              f"reason to lose them: keep the ones that still belong (--keep {' '.join(i['id'] for i in asked)})")
     for label, rows in (("no longer applies", obsolete), ("still applies", [i for i in kept if i["strength"] == "hard"])):
         for i in rows:
             print(f"{label:<18} {i['id']:<5} {i['kind']:<10} {i['text'][:110]}")
@@ -311,6 +316,24 @@ def cmd_redirect(a):
     if gone:
         _splice().update_brief(root, change)
     print(f"{len(gone)} requirement(s) no longer apply to {a.film}. Record the new direction with intent.py add --film")
+    return 0
+
+
+def cmd_carried(a):
+    """What an earlier plan showed and a later one does not. A rebuild once dropped scenes the director had praised."""
+    seen = []
+    for plan in (a.before, a.after):
+        path = Path(plan).resolve()
+        found = {}
+        for u in uses_from_plan(json.loads(path.read_text()), path.parent, a.media_root):
+            found.setdefault(Path(u["path"]).name, []).append(u)
+        seen.append(found)
+    before, after = seen
+    lost = sorted(set(before) - set(after))
+    for name in lost:
+        print(f"not in the new plan: {name} ({len(before[name])} use(s))")
+    print(f"{len(before) - len(lost)} of {len(before)} sources carried over, {len(lost)} left out: name any the director "
+          "liked, or say who asked for the change (matched by file name; check trimmed ranges by eye)")
     return 0
 
 
@@ -948,6 +971,11 @@ def main(argv=None):
     p.add_argument("--said-by", default="director")
     p.add_argument("--apply", action="store_true")
     p.set_defaults(f=cmd_redirect)
+    p = sub.add_parser("carried", help="sources of an earlier plan that a rebuild leaves out")
+    p.add_argument("--before", required=True)
+    p.add_argument("--after", required=True)
+    p.add_argument("--media-root")
+    p.set_defaults(f=cmd_carried)
     p = sub.add_parser("list")
     p.add_argument("--project", required=True)
     p.add_argument("--all", action="store_true")

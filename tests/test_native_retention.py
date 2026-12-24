@@ -815,7 +815,7 @@ class AtTheReviewExport(Fake):
         out = self.tmp / "exports" / name
         p = subprocess.run([sys.executable, str(SKILL / "scripts" / "native_finish.py"), "--project", str(self.project),
                             "--expect-project", "Sandbox.prproj", "--sequence", "Film v05", "--out", str(out),
-                            "--target", "-16.5", "--assume-lease", "--timeout", "60", *extra],
+                            "--gate", "none", "--target", "-16.5", "--assume-lease", "--timeout", "60", *extra],
                            capture_output=True, text=True, env=self.env, timeout=180)
         return p.returncode, p.stdout + p.stderr
 
@@ -1019,7 +1019,7 @@ class FilesAtTheCheckpoint(Fake):
             os.utime(f, (old, old))
         out = self.tmp / "exports2" / "Film_v05.wav"
         p = subprocess.run([sys.executable, str(SKILL / "scripts" / "native_finish.py"), "--project", str(self.project),
-                            "--expect-project", "Sandbox.prproj", "--sequence", "Film v05", "--out", str(out), "--target", "-16.5",
+                            "--expect-project", "Sandbox.prproj", "--sequence", "Film v05", "--out", str(out), "--gate", "none", "--target", "-16.5",
                             "--assume-lease", "--save", "--timeout", "60"], capture_output=True, text=True, env=self.env, timeout=180)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertEqual(self.remaining(), ["Film v04", "Film v05"])
@@ -1392,7 +1392,7 @@ class BuildExitCodeStaysTheBuilds(Fake):
         self.seed([f"Film v0{n}" for n in range(1, 6)])
         out = self.tmp / "exports3" / "Film_v05.wav"
         p = subprocess.run([sys.executable, str(SKILL / "scripts" / "native_finish.py"), "--project", str(self.project),
-                            "--expect-project", "Sandbox.prproj", "--sequence", "Film v05", "--out", str(out), "--target", "-16.5",
+                            "--expect-project", "Sandbox.prproj", "--sequence", "Film v05", "--out", str(out), "--gate", "none", "--target", "-16.5",
                             "--assume-lease", "--retention", "apply", "--timeout", "30"], capture_output=True, text=True,
                            env=self.env, timeout=120)
         self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
@@ -1404,7 +1404,7 @@ class BuildExitCodeStaysTheBuilds(Fake):
         self.versions({"Film": {"validated": [1, 2, 3, 4, 5]}})
         out = self.tmp / "exports4" / "Film_v05.wav"
         p = subprocess.run([sys.executable, str(SKILL / "scripts" / "native_finish.py"), "--project", str(self.project),
-                            "--expect-project", "Sandbox.prproj", "--sequence", "Film v05", "--out", str(out), "--target", "-16.5",
+                            "--expect-project", "Sandbox.prproj", "--sequence", "Film v05", "--out", str(out), "--gate", "none", "--target", "-16.5",
                             "--assume-lease", "--timeout", "60", "--retention", "report"], capture_output=True, text=True,
                            env={**self.env, "FAKE_PANEL_GONE_AFTER": "1"}, timeout=180)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)

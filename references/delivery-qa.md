@@ -157,17 +157,18 @@ A creatively approved film with an uncleared track is ready for review, not for 
 ## Review gate (before the director sees anything)
 
 `scripts/review_gate.py` runs before the director sees an export. It re-implements nothing: it runs
-`verify_export.py` and `audio_qa.py` and adds what they cannot enforce on their own. It does not replace the director's
+`verify_export.py`, `audio_qa.py` and `picture_qa.py` and adds what they cannot enforce on their own. It does not replace the director's
 hard requirements (`intent.py check`), the independent review record (`story_review.py review-init`), exact artifact
 approvals (`story_review.py approve-artifact`) or definitive delivery; run those as before.
 
-1. **Proof before production.** `check --kind cut|final` refuses until approved proofs cover `hook`, `music` and
-   `identity` and the scope (title, editions, target lengths) is written down. A proof is short (≤ 90 s by default)
+1. **Proof before production.** `check --kind cut|final` refuses until approved proofs cover `hook`, `story` (one human
+   scene and the last image, so the premise is judged before a full cut exists), `music` and `identity`, and the scope (title, editions, target lengths) is written down. A proof is short (≤ 90 s by default)
    and passes its own gate (`--kind proof`) before `approve-proof` records the director's words. `waive-proof` is the
    director's call and still names a short proof; every later report shows the waiver.
 2. **Measured is not heard.** Each high-severity `audio_qa.py` flag needs `attest --flag SECONDS --evidence "what you
    heard"`, and each hard lesson needs `attest --lesson ID` with evidence that cites times. Attestations bind to the
-   export's SHA-256: a new export starts with none.
+   export's SHA-256: a new export starts with none. Each high-severity `picture_qa.py` finding is answered the same way
+   after looking at that second.
 3. **Lessons compound.** The register (`FILM_EDITOR_HOME/lessons.json`, seeded by `lessons init` from
    `assets/templates/lessons.example.json`) holds studio quality floors, not techniques. A director correction is
    `lessons recur ID` when a lesson covers it (a recurrence after a lesson was written is the clearest sign a rule is
@@ -175,6 +176,17 @@ approvals (`story_review.py approve-artifact`) or definitive delivery; run those
    the same need, so one film's taste never becomes a template. `exempt` lets the director lift one lesson for one
    production, with the reason recorded.
 
+`native_finish.py` runs this gate on the file it delivers (`--gate cut` by default), and a delivery package written from
+the current template (`"review_gate": true`) is incomplete until each export passed it.
+
+**What the picture check sees** (`scripts/picture_qa.py`, about 25 s for an 8-minute film, all on the Mac): panels missing
+beside a picture, text over a detected face, text held for less than its reading time, small text, faces cut by the frame,
+pictures that return. They are candidates from two frames a second, and signs in the scene are sometimes read as titles.
+Its report ends with what it did **not** judge; carry that list into the review instead of calling the picture clean.
+Run it on a `plan_preview.py` render to find the same faults before Premiere opens, and with `--against REVIEWED_EXPORT`
+after a correction to see which seconds changed and look only at those.
+
 `review_gate.py status --project ROOT` shows proof coverage and gate history; `lessons stats` shows, per lesson, how
-often it recurred after being written down and how often the gate caught it before the director did.
+often it recurred after being written down and how often the gate caught it before the director did, and per production
+the full exports and minutes spent on them.
 

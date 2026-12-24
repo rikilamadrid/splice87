@@ -394,7 +394,10 @@ Lessons they encode, verified on Premiere 26.3 in production:
   parses the first (`premiere_client.Client.call_json`).
 - **Finishing is gain-only and native.** `native_finish.py` exports with `export_sequence`, measures with ffmpeg
   `ebur128`, applies one offset to every audio track (`set_track_volume`, relative to each track's current value,
-  so the balance is kept), re-exports and measures again; the reported numbers are always the delivered file's.
+  so the balance is kept) and measures again; the reported numbers are always the delivered file's. The corrected
+  file reuses the exported picture bit for bit (`--correct auto`), so one full export is enough; Premiere exports again
+  only for a clipped mix, a guided build, a non-MP4/MOV output or `--correct export`. A track or master effect after
+  the fader (a limiter) can make the project's next export differ slightly from that file.
   True peak above `--tp` reduces the offset and is reported; finishing adds no limiter (the builder's per-clip
   safety ceiling is the only one, and it is reported). Each round writes a new
   file and an existing output stops the run (`export_sequence` overwrites silently).

@@ -6,13 +6,22 @@ Run only by the single Premiere operator holding the Premiere lease, after `sess
 
   native_finish.py --project ROOT --expect-project "My Film.prproj" --sequence "Film v07" --out /abs/Film_v07.mp4
                    --target -16.5 [--tp -2.0] [--tol 0.5] [--preset "H264 Match Source - High bitrate"] [--rounds 3]
-                   [--max-track-gain 6] [--save]
+                   [--max-track-gain 6] [--save] [--correct auto|export] [--gate cut|final|proof|none]
 
 Loudness is the last step and gain-only: the same dB offset goes on every audio track's volume (set_track_volume,
 relative to its current value), so the mix balance is unchanged. If true peak would exceed --tp, the offset is
 reduced and the shortfall reported; no limiter is added. If a track would pass --max-track-gain, the offset is
-reduced for every track alike. Every correction is re-exported and measured: the reported numbers are always
-those of the file delivered.
+reduced for every track alike. The reported numbers are always measured on the file delivered.
+
+One full export is the aim. A loudness correction does not change the picture, so by default (--correct auto) the
+same gain that goes on the tracks is applied to the export just made: the picture stream is copied bit for bit and
+checked, the sound is encoded at 320 kb/s. Premiere exports the whole film again only when a gain cannot repair the
+file (the mix already reaches full scale: the samples are clipped), when the export is not MP4/MOV, when the picture check fails, for a guided build, or with
+--correct export. A peak-limited correction aims PEAK_MARGIN under the ceiling and a remainder under --tol is left
+alone: 0.1 dB used to cost another export of the film.
+
+The delivered file then goes through review_gate.py (technical, sound, picture and lessons) as --gate cut. What is
+missing is printed; the exit code still reports the export.
 
 Exports never overwrite: each round writes a new file (<out>.r1.mp4, <out>.r2.mp4 ...) and an existing --out or
 round file stops the run. The last round becomes --out. Writes <out>.qa.json. Measured only: listening stays
@@ -46,11 +55,16 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from audio_qa import audio_measurement_error, parse_ebur128_summary  # noqa: E402
 import premiere_client as prc  # noqa: E402
+import audio_master  # noqa: E402
 import song_manifest  # noqa: E402
 import storage  # noqa: E402
 import storage_plan  # noqa: E402
 from native_build import (BuildError, assumed_lease, check_lease, check_open_project, read_generation,  # noqa: E402
                           save_and_verify, timeline_fingerprint)
+
+
+PEAK_MARGIN = 0.2          # dB under the ceiling for a peak-limited correction: AAC moves the peak a little
+CLIPPED_TP = -0.1          # an export peaking here has clipped samples that no later gain can restore
 
 
 def measure(path):
@@ -93,8 +107,39 @@ def correction(measured, target, tp_max, tol):
     if measured["TP"] + off > tp_max:
         limited = tp_max - measured["TP"]
         note = f"true peak limits the offset to {limited:+.2f} dB of the {off:+.2f} dB needed"
-        off = limited
+        if measured["TP"] <= tp_max and limited <= tol:
+            return 0.0, note                     # inside the ceiling already: what is left is not worth a new export
+        off = limited - PEAK_MARGIN
     return (0.0 if abs(off) < 0.05 else round(off, 2)), note
+
+
+def gain_copy(src, out, off):
+    """OUT = SRC with OFF dB on the sound and the same picture, or None (and why) when Premiere has to export again."""
+    if src.suffix.lower() not in (".mp4", ".mov", ".m4v"):
+        return None, "not an MP4/MOV export"
+    try:
+        audio_master.encode(src, out, f"volume={off:.2f}dB", "320k")
+        picture = audio_master.video_md5(src)
+        if picture and picture == audio_master.video_md5(out):
+            return out, None
+        why = "the copied picture is not identical"
+    except (audio_master.Refused, audio_master.Rejected) as e:
+        why = str(e)
+    out.unlink(missing_ok=True)                  # our own round file, just written
+    return None, why
+
+
+def review(a, out):
+    """Run the review gate on the delivered file. A problem here is printed, never turned into the export's result."""
+    root = a.gate_project or a.project
+    try:
+        p = subprocess.run([sys.executable, str(Path(__file__).with_name("review_gate.py")), "check", "--project", str(root),
+                            "--export", str(out), "--kind", a.gate, "--platform", a.gate_platform],
+                           capture_output=True, text=True, timeout=1800)
+        print(p.stdout.rstrip() or p.stderr.rstrip()[-600:])
+    except (OSError, subprocess.SubprocessError) as e:
+        print(f"native_finish: the review gate did not run ({e}); run review_gate.py check before showing the film",
+              file=sys.stderr)
 
 
 def deliver(src, out):
@@ -205,6 +250,12 @@ def main(argv=None):
     ap.add_argument("--tol", type=float, default=0.5)
     ap.add_argument("--preset", default="H264 Match Source - High bitrate")
     ap.add_argument("--rounds", type=int, default=3, help="maximum exports")
+    ap.add_argument("--correct", choices=("auto", "export"), default="auto",
+                    help="auto: loudness corrections reuse the exported picture; export: Premiere exports the film again")
+    ap.add_argument("--gate", choices=("proof", "cut", "final", "none"), default="cut",
+                    help="review_gate.py stage to run on the delivered file")
+    ap.add_argument("--gate-platform", choices=("youtube", "reel", "square", "none"), default="none")
+    ap.add_argument("--gate-project", help="production folder of the gate records (default --project)")
     ap.add_argument("--max-track-gain", type=float, default=6.0, help="no track volume above this, dB")
     ap.add_argument("--save", action="store_true", help="save_project at the end (ask the director first)")
     ap.add_argument("--timeout", type=float, default=1800.0, help="seconds per call (exports block)")
@@ -223,6 +274,7 @@ def main(argv=None):
     storage.add_override(ap)
     a = ap.parse_args(argv)
     out = Path(a.out)
+    started = time.monotonic()
     try:
         if not out.is_absolute():
             raise BuildError("--out must be an absolute path")
@@ -296,13 +348,18 @@ def main(argv=None):
             check_target(require_active=False)
             s.call_json("set_active_sequence", sequence=sq["id"])
             rounds, notes, applied = [], list(music_notes), 0.0
+            exports, copied = 0, None
             for n in range(1, a.rounds + 1):
                 path = round_path(out, n)
                 if guided:
                     check_timeline()
                 else:
                     check_target()
-                s.call_json("export_sequence", outputPath=str(path), preset=a.preset, sequence=sq["id"])
+                method = "gain on the exported picture" if copied else "export"
+                if not copied:
+                    s.call_json("export_sequence", outputPath=str(path), preset=a.preset, sequence=sq["id"])
+                    exports += 1
+                copied = None
                 if guided:
                     check_timeline()
                 if not path.is_file():
@@ -311,9 +368,9 @@ def main(argv=None):
                     lease()
                 with Path(f"{path}.round.json").open("x") as record:
                     json.dump(dict(kind="film-editor/native-export-round", sequence=a.sequence, round=n,
-                                   file=str(path), sha256=file_sha256(path), bytes=path.stat().st_size), record, indent=1)
+                                   method=method, file=str(path), sha256=file_sha256(path), bytes=path.stat().st_size), record, indent=1)
                     record.write("\n")
-                m = dict(measure(path), file=str(path))
+                m = dict(measure(path), file=str(path), method=method)
                 rounds.append(m)
                 print(f"round {n}: I {m['I']} LUFS · LRA {m['LRA']} LU · TP {m['TP']} dBTP")
                 off, note = correction(m, a.target, a.tp, a.tol)
@@ -334,6 +391,10 @@ def main(argv=None):
                     check_target()
                     s.call_json("set_track_volume", trackIndex=i, volumeDb=round(cur + off, 2))
                 applied += off
+                if a.correct == "auto" and not guided and m["TP"] < CLIPPED_TP:
+                    copied, why = gain_copy(path, round_path(out, n + 1), off)
+                    if why:
+                        notes.append(f"round {n + 1} exported again from Premiere: {why}")
             if guided:
                 saved = save_and_verify(s.call_json, a.expect_project, a.project, before=check_timeline, require_write=True)
                 check_timeline()
@@ -362,12 +423,19 @@ def main(argv=None):
         final = dict(final, file=str(out))
         rounds[-1] = final
         qa = dict(sequence=a.sequence, file=str(out), preset=a.preset, target_lufs=a.target, tp_max=a.tp,
-                  gain_applied_db=round(applied, 2), rounds=rounds, final=final, notes=notes,
+                  gain_applied_db=round(applied, 2), full_exports=exports, rounds=rounds, final=final, notes=notes,
                   loudness_ok=abs(final["I"] - a.target) <= a.tol, true_peak_ok=final["TP"] <= a.tp,
                   probe=probe(out), sha256=file_sha256(out), native_sequence=native, finished_at=time.strftime("%Y-%m-%dT%H:%M:%S"),
                   note="Measured only. Nobody has listened: the heard verdict is the director's.", **guided_qa)
         Path(f"{out}.qa.json").write_text(json.dumps(qa, indent=1) + "\n")
-        print(json.dumps({k: qa[k] for k in ("final", "gain_applied_db", "loudness_ok", "true_peak_ok", "notes")}))
+        import review_gate
+        review_gate.append_jsonl(review_gate.data_home() / "review-gate-events.jsonl",
+                                 {"at": review_gate.now(), "event": "export", "sha256": qa["sha256"], "gate": a.gate,
+                                  "production": review_gate.production_name(a.gate_project or a.project),
+                                  "full_exports": exports, "seconds": round(time.monotonic() - started)})
+        print(json.dumps({k: qa[k] for k in ("final", "gain_applied_db", "full_exports", "loudness_ok", "true_peak_ok", "notes")}))
+        if a.gate != "none":
+            review(a, out)
         if not (qa["loudness_ok"] and qa["true_peak_ok"]):
             return 6
         if a.retention == "off" or native is None:

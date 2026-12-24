@@ -622,6 +622,23 @@ class FinalApproval(Package):
             with self.subTest(missing), self.assertRaises(D.DeliveryError):
                 self.approve(**{missing: " "})
 
+    def test_a_package_that_asks_for_the_review_gate_needs_it_passed(self):
+        import review_gate
+        self.assertTrue(any("never ran on" in v for v in self.problems()[1]["verified"]), "older package: a note only")
+        self.assertTrue(D.template(self.root)["review_gate"])
+        p = self.pkg()
+        p["review_gate"] = True
+        self.write(p)
+        self.assertIn("review gate: never ran on", self.problems()[0])
+        for e in p["exports"]:
+            digest = D.sha(self.root / e["file"])
+            review_gate.write_atomic(review_gate.gate_record_path(self.root, digest, "final"), json.dumps({"verdict": "PASS"}))
+        self.assertNotIn("review gate", self.problems()[0])
+        review_gate.write_atomic(review_gate.gate_record_path(self.root, digest, "final"),
+                                 json.dumps({"verdict": "REFUSED", "missing": ["x", "y"]}))
+        self.assertIn("refused with 2 open point(s)", self.problems()[0])
+        self.assertTrue(self.approve()["ok"], "the director saw it and approved it: accepted, and named")
+
     def test_requirements_of_another_film_are_named_and_not_applied(self):
         film = self.pkg()["production"]
         self.intent.main(["add", "--project", str(self.root), "--kind", "pacing", "--hard", "--text", "show the ferry",

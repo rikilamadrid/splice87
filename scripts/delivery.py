@@ -404,7 +404,7 @@ def template(root):
             "creative_review": {"file": "editing/review-notes.md", "reviewer": "", "author": "",
                                 "record": "editing/review-record.json"},
             "factual_integrity": {"plan": "editing/plan.json", "inventory": "editing/facts-inventory.json"},
-            "stage": "definitive"}
+            "review_gate": True, "stage": "definitive"}
 
 
 STAGES = ("review", "definitive")
@@ -802,6 +802,13 @@ def check(root, package=None):
         else:
             problems.append(r["finding"])
     verified += verified_di
+    for finding_ in review_gate_findings(root, pkg):
+        if stage != "definitive" or not pkg.get("review_gate"):      # a package written before the gate was required
+            verified.append(f"note: {finding_}")
+        elif bound:
+            settle("review gate", "review-gate", finding_, disclose=False)
+        else:
+            problems.append(finding_)
     if accepted:
         verified.append(f"{len(accepted)} creative finding(s) accepted by {acceptance['creative_approval']['approved_by']} "
                         "on these exact exports: closed, not pending and not passes")
@@ -852,6 +859,26 @@ def director_acceptance(block):
     if unknown:
         problems.append(f"director_acceptance: unknown key(s) {', '.join(unknown)}")
     return out, problems
+
+
+def review_gate_findings(root, pkg):
+    """Exports that review_gate.py never passed. The gate existed for a whole production and nobody ran it."""
+    import review_gate
+    out = []
+    for f in dict.fromkeys(e.get("file") for e in pkg.get("exports") or [] if isinstance(e, dict)):
+        if not isinstance(f, str) or not (root / f).is_file():
+            continue
+        digest, seen = sha(root / f), []
+        for kind in ("final", "cut"):
+            try:
+                seen.append(json.loads(review_gate.gate_record_path(root, digest, kind).read_text()))
+            except (OSError, ValueError):
+                pass
+        if not seen:
+            out.append(f"review gate: never ran on {f} (review_gate.py check --kind final)")
+        elif all(r.get("verdict") != "PASS" for r in seen):
+            out.append(f"review gate: {f} was refused with {len(seen[0].get('missing', []))} open point(s)")
+    return out
 
 
 def delivered_files(pkg):

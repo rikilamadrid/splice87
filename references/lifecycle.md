@@ -34,7 +34,25 @@ Approval and archival rest on four facts that are recorded separately and never 
 | **Creative approval** | the director's acceptance of the cut, in their own words | — (required for Approved) |
 | **Archival authorization** | the director's word that the approved deliverables may be archived as delivered | — |
 
-When the director accepts the cut and authorises its archival while factual or creative findings remain, record both
+**A final approval is asked for once.** Before asking, run `delivery.py check` and tell the director in one message
+what the review found and what could not be judged. When they approve, record it:
+
+`delivery.py approve --project ROOT --by NAME --statement "their words" --disclosed "where they were told" [--archive "their words"]`
+
+It binds the approval to the SHA-256 of the master and every export. From then on creative findings on those files
+(requirements unmet or not judged, sections the reviewer failed, a review gate that never ran) are
+`accepted_exceptions`: closed, named, never counted as passes. It refuses, and writes nothing, while something the
+director cannot settle is missing: technical validation, runtime caps, rejected media that cannot be identified in the
+plan, unverified facts, a stale review. A fault found later, or one changed byte of an export, opens it again.
+
+**Requirements belong to a film and to a direction.** Several films may share one ledger: `intent.py add --film NAME`
+limits an instruction to the films it names. When one film changes direction,
+`intent.py redirect --film NAME --basis "their words"` lists what stops applying to that film (dry run; `--apply`
+records it); exclusions and runtime caps stay, other films keep everything. Do it when the direction changes, not at
+delivery: one closeout was stopped by 28 instructions, most of them written for other episodes or an older cut.
+`exports/delivery.json` → `production` is the film's name.
+
+Without `approve`, when the director accepts the cut and authorises its archival while factual or creative findings remain, record both
 statements in `exports/delivery.json` → `director_acceptance` (`creative_approval` and `archival_authorization`, each
 with `approved_by`, `at` and the director's `statement`, quoted, not paraphrased into a stronger claim). The fact check
 must still have been run and the independent review must still exist; their unresolved findings become

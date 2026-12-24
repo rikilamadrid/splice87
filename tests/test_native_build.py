@@ -974,9 +974,15 @@ class Levels(unittest.TestCase):
         self.assertEqual(nf.correction({"I": -16.4, "TP": -3}, -16.5, -2, 0.5), (0.0, None))
         self.assertEqual(nf.correction({"I": -20, "TP": -8}, -16.5, -2, 0.5), (3.5, None))
         off, note = nf.correction({"I": -20, "TP": -4}, -16.5, -2, 0.5)
-        self.assertEqual(off, 2.0)
+        self.assertAlmostEqual(off, 2.0 - nf.PEAK_MARGIN)
         self.assertIn("true peak", note)
         self.assertEqual(nf.correction({"I": -14, "TP": -1}, -16.5, -2, 0.5), (-2.5, None))
+
+    def test_a_tenth_of_a_decibel_is_not_worth_another_export(self):
+        off, _ = nf.correction({"I": -17.2, "TP": 0.0}, -16.5, -2, 0.5)
+        self.assertAlmostEqual(off, -2.0 - nf.PEAK_MARGIN)             # lands under the ceiling at the first correction
+        self.assertEqual(nf.correction({"I": -19.3, "TP": -2.1}, -16.5, -2, 0.5)[0], 0.0)
+        self.assertLess(nf.correction({"I": -19.2, "TP": -1.9}, -16.5, -2, 0.5)[0], 0)      # over the ceiling: still fixed
 
 
 @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg not installed")
@@ -1001,7 +1007,7 @@ class Finish(unittest.TestCase):
     def finish(self, *extra, **env):
         p = subprocess.run([sys.executable, str(SKILL / "scripts" / "native_finish.py"), "--project", str(self.project),
                             "--expect-project", "Sandbox.prproj", "--sequence", "Film v07", "--out", str(self.out),
-                            "--target", "-16.5", "--assume-lease", "--timeout", "60", *extra],
+                            "--target", "-16.5", "--assume-lease", "--timeout", "60", "--gate", "none", *extra],
                            capture_output=True, text=True, env={**self.env, **env}, timeout=180)
         return p.returncode, p.stdout, p.stderr
 
@@ -1026,6 +1032,37 @@ class Finish(unittest.TestCase):
         self.assertEqual(len(vols), 4)
         self.assertEqual(len({v["volumeDb"] for v in vols}), 1)        # one delta for every track: balance kept
         self.assertTrue(self.out.exists())
+
+    def exports_asked(self):
+        return sum('"name": "export_sequence"' in x for x in self.log.read_text().splitlines())
+
+    def test_a_loudness_correction_does_not_export_the_film_again(self):
+        self.out = self.out.with_suffix(".mp4")
+        rc, out, err = self.finish()
+        self.assertEqual(rc, 0, out + err)
+        qa = json.loads(Path(f"{self.out}.qa.json").read_text())
+        self.assertEqual((qa["full_exports"], self.exports_asked(), len(qa["rounds"])), (1, 1, 2), qa)
+        self.assertTrue(qa["loudness_ok"] and qa["true_peak_ok"], qa)
+        self.assertEqual(len(self.volume_calls()), 4)                   # the project's tracks carry the same gain
+        self.assertEqual(nf.audio_master.video_md5(nf.round_path(self.out, 1)), nf.audio_master.video_md5(self.out))
+        event = json.loads((self.tmp / "home" / "review-gate-events.jsonl").read_text().splitlines()[-1])
+        self.assertEqual((event["event"], event["full_exports"]), ("export", 1))
+
+    def test_clipped_sound_and_a_direct_request_still_export_from_premiere(self):
+        self.out = self.out.with_suffix(".mp4")
+        rc, out, err = self.finish(FAKE_BASE_DB="24")
+        self.assertGreaterEqual(self.exports_asked(), 2, out + err)
+        self.log.unlink()
+        self.out = self.out.with_name("Film_v08.mp4")
+        self.finish("--correct", "export")
+        self.assertEqual(self.exports_asked(), 2)
+
+    def test_the_review_gate_runs_on_the_delivered_file_and_only_reports(self):
+        self.out = self.out.with_suffix(".mp4")
+        rc, out, err = self.finish("--gate", "cut")
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("REFUSED", out)
+        self.assertEqual(len(list((self.project / ".film-editor" / "review-gate").glob("*.cut.json"))), 1)
 
     def test_sequence_switch_between_track_adjustments_stops_before_next_mutation(self):
         rc, output, error = self.finish("--save", FAKE_SWITCH_AT="3")

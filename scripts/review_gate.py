@@ -5,11 +5,11 @@ studio's lessons, and no full cut is built before a short proof was approved. St
 Why (2026-12-20 studio retrospective, 18 productions): the measuring tools and the creative rules already existed, yet
 the median approved film took 8–10 full rounds. Rules lived in eight prose files nobody re-read at delivery, the proof
 gate was waived in one sentence, measurements were presented as listening ("success was measured, not heard"), and the
-director was the first real reviewer. This gate orchestrates the existing checks (verify_export.py, audio_qa.py); it
+director was the first real reviewer. This gate orchestrates the existing checks (verify_export.py, audio_qa.py, picture_qa.py); it
 re-implements none of them. It adds three things they could not enforce on their own:
 
-  1. PROOF BEFORE PRODUCTION. A cut or final is refused until an approved proof covers the hook, the music and the
-     visual identity, and the scope (title, editions, length) is written down. The director may waive the proof, but a
+  1. PROOF BEFORE PRODUCTION. A cut or final is refused until an approved proof covers the hook, the story
+     (one human scene and the last image), the music and the visual identity, and the scope (title, editions, length) is written down. The director may waive the proof, but a
      waiver still names a short proof file: the cheap alternative is always on the table.
   2. MEASURED IS NOT HEARD. Every high-severity audio flag needs a listening note citing its time, and every lesson
      that a meter cannot judge needs an attestation with timestamps, bound to the exact export (SHA-256). Change one
@@ -23,7 +23,7 @@ re-implements none of them. It adds three things they could not enforce on their
                          [--proof-max 90] [--skip-measure REASON] [--json]
     review_gate.py attest --project ROOT --export FILE (--lesson ID | --flag SECONDS) --evidence "..." [--by NAME]
     review_gate.py approve-proof --project ROOT --export FILE --by NAME --basis "their words"
-                         --covers hook,music,identity --scope "title; editions; target lengths"
+                         --covers hook,story,music,identity --scope "title; editions; target lengths"
     review_gate.py waive-proof --project ROOT --by NAME --reason "..." --proof FILE --scope "..."
     review_gate.py exempt --project ROOT --lesson ID --by NAME --reason "..."    (the director lifts one lesson here)
     review_gate.py status --project ROOT [--json]
@@ -54,8 +54,9 @@ from splice_home import data_home  # noqa: E402
 
 SCHEMA = 1
 KINDS = ("proof", "cut", "final")
-COVERS = ("hook", "music", "identity")
-CHECKS = ("attest", "verify_export", "audio_qa")
+COVERS = ("hook", "story", "music", "identity")      # story: one human scene and the last image, so the premise is judged
+SINCE_STORY = 2                 # proofs approved before `story` was asked for (no "asked") keep covering what they did
+CHECKS = ("attest", "verify_export", "audio_qa", "picture_qa")
 SEVERITIES = ("hard", "advisory")
 GATE_DIR = ".film-editor/review-gate"
 TIMESTAMP = re.compile(r"\b\d{1,2}:\d{2}(?::\d{2})?(?:\.\d+)?\b|\b\d+(?:\.\d+)?\s?s\b")
@@ -254,9 +255,10 @@ def run_tool(args, timeout):
 
 
 def measure(export, out, platform, timeout=3600):
-    """verify_export.py (technical FAILs) and audio_qa.py (high-severity candidates for a human ear)."""
+    """verify_export.py (technical FAILs), audio_qa.py (high-severity candidates for a human ear) and picture_qa.py
+    (high-severity candidates for an eye)."""
     out.mkdir(parents=True, exist_ok=True)
-    res = {"verify_export": None, "audio_qa": None, "flags": []}
+    res = {"verify_export": None, "audio_qa": None, "picture_qa": None, "flags": []}
     vplat = platform if platform in ("youtube", "reel", "square") else "none"
     qa = out / "verify" / f"{Path(export).stem}.qa.json"
     aq = out / "audio" / f"{Path(export).stem}.audio-qa.json"
@@ -280,6 +282,17 @@ def measure(export, out, platform, timeout=3600):
         res["audio_qa"] = {"summary": doc.get("summary"), "whole_file_high": whole, "report": str(aq)}
     except (OSError, ValueError, KeyError, TypeError):
         res["audio_qa"] = {"error": f"audio_qa.py exit {rc}: {log[-400:]}"}
+    pq = out / "picture" / f"{Path(export).stem}.picture-qa.json"
+    pq.unlink(missing_ok=True)
+    rc, log = run_tool([HERE / "picture_qa.py", export, "--out", out / "picture"], timeout)
+    try:
+        doc = json.loads(pq.read_text())
+        res["flags"] += [{"t": f["t"], "t_end": f["t_end"], "kind": f["kind"], "detail": f["detail"], "sense": "look"}
+                         for f in doc["findings"] if f["level"] == "high"]
+        res["picture_qa"] = {"notes": sum(f["level"] == "note" for f in doc["findings"]), "report": str(pq),
+                             "not_judged": doc["not_judged"]}
+    except (OSError, ValueError, KeyError, TypeError):
+        res["picture_qa"] = {"error": f"picture_qa.py exit {rc}: {log[-400:]}"}
     return res
 
 
@@ -310,8 +323,9 @@ def evaluate(root, export, kind, platform="none", proof_max=90.0, skip_measure=N
         if waiver:
             notes.append(f"PROOF WAIVED by {waiver['by']} ({waiver['at'][:10]}): {waiver['reason']} "
                          f"— proof on file: {Path(waiver['proof']).name}")
-        elif not set(COVERS) <= covered:
-            lacking = ", ".join(c for c in COVERS if c not in covered)
+        elif lacking := [c for c in COVERS if c not in covered and not (c == "story" and p["approvals"] and all(
+                a.get("asked", 1) < SINCE_STORY for a in p["approvals"]))]:
+            lacking = ", ".join(lacking)
             missing.append(f"no approved proof covers: {lacking}. Gate a short proof (--kind proof), show it, and "
                            f"record the director's word with approve-proof (or waive-proof, which still names a proof)")
         if not (p["approvals"] or p["waivers"]) or not any(a.get("scope") for a in p["approvals"] + p["waivers"]):
@@ -329,6 +343,11 @@ def evaluate(root, export, kind, platform="none", proof_max=90.0, skip_measure=N
         aq = m.get("audio_qa") or {}
         if aq.get("error"):
             missing.append(f"audio not measured: {aq['error']}")
+        pq = m.get("picture_qa") or {}
+        if pq.get("error"):
+            missing.append(f"picture not examined: {pq['error']}")
+        elif pq.get("notes"):
+            notes.append(f"{pq['notes']} smaller picture notes (text size and time, cut faces, repeats): {pq['report']}")
         for w in aq.get("whole_file_high", []):
             open_items.append(f"audio (whole file): {w}")
 
@@ -336,8 +355,9 @@ def evaluate(root, export, kind, platform="none", proof_max=90.0, skip_measure=N
     heard = [a for a in att if a.get("flag") is not None]
     for fl in m.get("flags", []):
         if not any(abs(float(a["flag"]) - fl["t"]) <= FLAG_TOLERANCE_S for a in heard):
-            missing.append(f"listen at {fmt_t(fl['t'])}: {fl['kind']} — {fl['detail']} "
-                           f"(attest --flag {fl['t']} --evidence 'what you heard')")
+            verb, sensed = ("look", "saw") if fl.get("sense") == "look" else ("listen", "heard")
+            missing.append(f"{verb} at {fmt_t(fl['t'])}: {fl['kind']} — {fl['detail']} "
+                           f"(attest --flag {fl['t']} --evidence 'what you {sensed}')")
 
     # 3. lessons
     reg = load_register()
@@ -448,7 +468,7 @@ def cmd_approve_proof(a):
         return 2
     doc = proofs(a.project)
     doc["approvals"].append({"at": now(), "export": str(export), "sha256": digest, "by": a.by, "basis": a.basis,
-                             "covers": covers, "scope": a.scope})
+                             "covers": covers, "asked": SINCE_STORY, "scope": a.scope})
     save_proofs(a.project, doc)
     append_jsonl(data_home() / "review-gate-events.jsonl", {"at": now(), "event": "proof-approved",
                  "production": production_name(a.project), "sha256": digest, "covers": covers})
@@ -615,6 +635,12 @@ def lesson_stats(as_json=False):
         p = per_prod.setdefault(e["production"], {"proof": 0, "cut": 0, "final": 0, "refused": 0, "passed": 0})
         p[e["gate"]] += 1
         p["refused" if e["verdict"] != "PASS" else "passed"] += 1
+    for e in events:
+        if e.get("event") == "export" and e.get("production"):
+            p = per_prod.setdefault(e["production"], {"proof": 0, "cut": 0, "final": 0, "refused": 0, "passed": 0})
+            p["finishes"] = p.get("finishes", 0) + 1
+            p["full_exports"] = p.get("full_exports", 0) + e.get("full_exports", 0)
+            p["export_minutes"] = round(p.get("export_minutes", 0) + e.get("seconds", 0) / 60, 1)
     out = {"lessons": rows, "productions": per_prod,
            "documented_but_recurring": sum(1 for r in rows if r["recurred_after_written"]),
            "gate_runs": len(gates), "refusals": sum(1 for e in gates if e["verdict"] != "PASS")}
@@ -628,7 +654,9 @@ def lesson_stats(as_json=False):
               f"{r['caught_by_gate']}")
     for prod, p in sorted(per_prod.items()):
         print(f"  {prod}: proofs {p['proof']}, cuts {p['cut']}, finals {p['final']} "
-              f"(refused {p['refused']}, passed {p['passed']})")
+              f"(refused {p['refused']}, passed {p['passed']})"
+              + (f"; {p['full_exports']} full exports for {p['finishes']} finished files, {p['export_minutes']} min"
+                 if p.get("finishes") else ""))
     return 0
 
 
@@ -649,7 +677,7 @@ def main(argv=None):
     t = sub.add_parser("attest", help="record what was heard or seen, bound to the export's SHA-256")
     t.add_argument("--project", required=True); t.add_argument("--export", required=True)
     g = t.add_mutually_exclusive_group(required=True)
-    g.add_argument("--lesson"); g.add_argument("--flag", type=float, help="time (s) of an audio flag you listened to")
+    g.add_argument("--lesson"); g.add_argument("--flag", type=float, help="time (s) of a flag you listened to or looked at")
     t.add_argument("--evidence", required=True, help="what you heard/saw, with times (e.g. 'at 0:41 the wind...')")
     t.add_argument("--by", default="agent")
 

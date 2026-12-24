@@ -69,7 +69,7 @@ class Base(unittest.TestCase):
                 self.assertEqual(run("attest", "--project", self.root, "--export", export, "--lesson", l["id"],
                                      "--evidence", EVIDENCE)[0], 0)
 
-    def pass_proof(self, covers="hook,music,identity"):
+    def pass_proof(self, covers="hook,story,music,identity"):
         """Gate the proof to PASS and record the director's approval (the record the CLI would write)."""
         self.attest_all(self.proof, "proof")
         rec = self.gate(self.proof, "proof")
@@ -106,6 +106,31 @@ class ProofBeforeProduction(Base):
         self.attest_all(self.cut, "cut")
         rec = self.gate(self.cut, "cut")
         self.assertEqual(rec["verdict"], "PASS", rec["missing"])
+
+    def test_the_story_is_part_of_the_proof_but_older_approvals_keep_their_word(self):
+        """31 of 54 full exports of one film were of premises later rejected: a proof of the hook alone hid that."""
+        self.pass_proof(covers="hook,music,identity")
+        self.attest_all(self.cut, "cut")
+        self.assertTrue(any("covers: story" in m for m in self.gate(self.cut, "cut")["missing"]))
+        doc = G.proofs(self.root)
+        for a in doc["approvals"]:
+            del a["asked"]                                # as recorded before the story was asked for
+        G.save_proofs(self.root, doc)
+        self.assertEqual(self.gate(self.cut, "cut")["verdict"], "PASS")
+
+    def test_picture_faults_are_looked_at_before_the_director_sees_them(self):
+        self.pass_proof()
+        self.attest_all(self.cut, "cut")
+        found = {**CLEAN, "picture_qa": {"notes": 2, "report": "x"}, "flags": [
+            {"t": 2.0, "t_end": 2.4, "kind": "panel-black", "detail": "right 50% of the frame is black", "sense": "look"}]}
+        rec = self.gate(self.cut, "cut", measured=found)
+        self.assertEqual(len(rec["missing"]), 1)
+        self.assertTrue(rec["missing"][0].startswith("look at 0:02"), rec["missing"])
+        run("attest", "--project", self.root, "--export", self.cut, "--flag", "2.0", "--evidence",
+            "at 0:02 the panel is a deliberate wipe, seen frame by frame")
+        self.assertEqual(self.gate(self.cut, "cut", measured=found)["verdict"], "PASS")
+        failed = {**CLEAN, "picture_qa": {"error": "no decoder"}}
+        self.assertTrue(any("picture not examined" in m for m in self.gate(self.cut, "cut", measured=failed)["missing"]))
 
     def test_a_long_file_is_not_a_proof(self):
         if not FFMPEG:

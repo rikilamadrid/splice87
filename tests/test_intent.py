@@ -91,6 +91,15 @@ class Intent(unittest.TestCase):
         self.assertNotEqual(run("redirect", "--project", str(self.root), "--film", "Part One", "--basis", "x",
                                 "--keep", "R99")[0], 0)
 
+    def test_a_rebuild_names_the_sources_it_leaves_out(self):
+        old = self.plan([self.clip(self.media / "beach.mov", 0, 4), self.clip(self.media / "market.mov", 4, 8)])
+        new = old.with_name("new.json")
+        new.write_text(json.dumps({"video": [self.clip(self.media / "market.mov", 0, 4)]}))
+        code, out = run("carried", "--before", str(old), "--after", str(new))
+        self.assertEqual(code, 0, out)
+        self.assertIn("not in the new plan: beach.mov", out)
+        self.assertIn("1 of 2 sources carried over", out)
+
     def test_a_range_exclusion_only_blocks_that_range(self):
         self.add("--kind", "exclusion", "--hard", "--text", "not the fall", "--media", str(self.media / "beach.mov"),
                  "--range", "10-20")

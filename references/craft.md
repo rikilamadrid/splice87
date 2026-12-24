@@ -112,7 +112,8 @@ Find the arc before choosing shots.
 - **Never let audio snap.** Every clip edge with audible sound gets a short fade (2–6 frames) or a crossfade.
   Hard audio cuts are allowed only as deliberate punctuation.
 - **Voices:** if someone speaks, the words matter more than the picture under them. Duck music; consider a
-  subtitle for Reels (sound off).
+  subtitle for Reels (sound off). Play an exchange from its set-up to its payoff, with the music out, and show the
+  original words when they are translated.
 
 ## 8. Colour and atmosphere
 

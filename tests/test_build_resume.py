@@ -761,7 +761,7 @@ class FinishLease(unittest.TestCase):
                        FAKE_LEASE_LOSE_AFTER="2")        # set_active_sequence, then the first export: lease lost
             p = subprocess.run([sys.executable, str(SKILL / "scripts" / "native_finish.py"), "--project", str(project),
                                 "--expect-project", "Sandbox.prproj", "--sequence", "Film v07", "--out",
-                                str(tmp / "exports" / "Film_v07.wav"), "--target", "-16.5", "--assume-lease", str(lease),
+                                str(tmp / "exports" / "Film_v07.wav"), "--gate", "none", "--target", "-16.5", "--assume-lease", str(lease),
                                 "--timeout", "60"], capture_output=True, text=True, env=env, timeout=180)
             self.assertEqual(p.returncode, 7, p.stdout + p.stderr)
             names = [json.loads(l)["params"]["name"] for l in log.read_text().splitlines()
