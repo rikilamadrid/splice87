@@ -491,6 +491,24 @@ def productions_within(path, pol, depth=4):
     return found
 
 
+def recorded_inside(path, top):
+    """The film a path belongs to when `top` (a child of a production root) is only a folder of productions, such as
+    a channel: the nearest folder below `top`, at or above `path`, with its own lifecycle record. `top` itself must
+    be no production (no record, .film-editor/, CLAUDE.md or project file directly in it); otherwise None, so a stray record
+    copied inside a production never answers for it."""
+    top = Path(top)
+    if (top / ".film-editor").exists() or (top / "CLAUDE.md").exists() or not top.is_dir() or \
+            any(is_project_file(x) for x in top.iterdir() if x.is_file()):
+        return None
+    p = Path(path).expanduser().resolve()
+    for c in [p, *p.parents]:
+        if c == top or not c.is_relative_to(top):
+            return None
+        if state_path(c).is_file():
+            return c
+    return None
+
+
 def gate(path, allowed, action, pol=None):
     """Refuse an archival, cleanup or relocation command on a production that is protected or not in an allowed
     state. A path that is a production root, or holds productions without being inside one (a folder of
@@ -512,6 +530,9 @@ def gate(path, allowed, action, pol=None):
         raise Refused(f"{action} refused: {prod.name} is a protected production (never touched)")
     if not prod.is_dir():
         raise Refused(f"{action} refused: the production folder {prod} is missing, so its lifecycle cannot be checked")
+    prod = recorded_inside(path, prod) or prod
+    if is_protected(prod, pol):
+        raise Refused(f"{action} refused: {prod.name} is a protected production (never touched)")
     doc = load(prod)
     if doc["state"] not in allowed:
         need = " or ".join(LABELS[s] for s in allowed)

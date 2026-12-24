@@ -31,7 +31,9 @@ Release notes: [docs/releases/1.39.0.md](docs/releases/1.39.0.md).
 
 Fixes from the NS001 closeout (a 25 fps essay film; evidence in the production's retrospective).
 
-
+- **A film kept inside a channel folder answers with its own lifecycle record** (`Channel/Film`) at the archive and cleanup gates.
+  The channel folder must not be a production itself (no record, `.film-editor/`, `CLAUDE.md` or project file at its top);
+  otherwise it still answers for everything inside.
 - **The review gate can pass a film that is not 30 fps or has intended blacks.** `review_gate.py check` takes `--fps` and
   `--black-ok START-END`, hands them to `verify_export.py` and records them. The defaults are unchanged, an undeclared
   black inside the film still fails (one at its head or tail is a note), and every black inside a declared range needs an `attest --look` on that exact export. `native_finish.py`
