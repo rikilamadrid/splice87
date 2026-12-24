@@ -37,6 +37,7 @@ For a harness transfer or context reset, recover the named private checkpoint wi
 
 ## Routing
 
+- **Writing or revising an audiovisual essay:** use [the essay-writing method](references/essay-writing.md) to test the argument on cards, challenge each paragraph, verify what the audience can hear and see, and submit one scored script for approval before production.
 - **Documentary coverage and short creative checkpoints:** when the director names missing footage or asks for a proof before a rebuild, use `references/evidence-first-checkpoint.md`. Recheck unresolved leads against current mounts and archive identities. Validate the selected windows with `scripts/coverage_checkpoint.py` and judge the actual exported story, graphics and sound before approval.
 - **Music-led camera and graphic studies:** use `scripts/music_composition.py sync|render` for aligned cameras, beat-driven panel cuts, colour changes, annotations, waveform titles and full-canvas typography. See `references/music-composition.md`.
 - **Creative proofs and revision review:** before full assembly, use the rendered studies in `references/creative-review.md` to test the hardest story, music, framing and graphic decisions in the intended formats. Recheck the relevant windows in each revision against the best approved evidence.

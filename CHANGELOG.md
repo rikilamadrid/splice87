@@ -18,6 +18,11 @@ Release notes: [docs/releases/1.39.0.md](docs/releases/1.39.0.md).
 - Six [illustrated genre studies](references/creative-lab/film-school/storyboards.md#six-films-on-paper) with title, palette, composition and sound decisions. An [identity rehearsal](references/creative-lab/film-school/field-guide.md#choose-an-identity) tests the need for a treatment before native work.
 - Two [paper storyboards](references/creative-lab/film-school/storyboards.md), narration and listening exercises, optional checks on the order of evidence and locally readable HTML from the same sources.
 
+### Added (essay writing)
+
+- [The essay-writing method](references/essay-writing.md) for an audiovisual essay: argument cards, a separate job for each reader,
+  evidence in the right medium, a voice test and one scored script for the director's approval before production.
+
 ### Added (music-led studies and maintenance, first proposed as 1.35.0 in #143)
 
 - **Music-led multicamera studies** (`scripts/music_composition.py sync|render`, `references/music-composition.md`): measured
