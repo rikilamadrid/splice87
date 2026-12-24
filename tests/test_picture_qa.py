@@ -162,7 +162,10 @@ class Command(unittest.TestCase):
                 longer = Path(d) / name
                 subprocess.run(["ffmpeg", "-v", "error", "-i", str(film), "-f", "lavfi", "-i", "sine=duration=6", "-c:v", "copy",
                                 str(longer)], check=True)
-                self.assertEqual(Q.inspect(longer, use_vision=False)["frames"], 100, name)
+                rep = Q.inspect(longer, use_vision=False)
+                self.assertEqual(rep["frames"], 100, name)
+                self.assertEqual([(f["t"], f["level"]) for f in rep["findings"] if f["kind"] == "picture-ends"], [(4.0, "high")])
+            self.assertNotIn("picture-ends", [f["kind"] for f in Q.inspect(film, use_vision=False)["findings"]])
             half = Path(d) / "half.mkv"
             subprocess.run(["ffmpeg", "-v", "error", "-i", str(film), "-c", "copy", str(half)], check=True)
             half.write_bytes(half.read_bytes()[:half.stat().st_size // 2])

@@ -179,7 +179,7 @@ approvals (`story_review.py approve-artifact`) or definitive delivery; run those
 `native_finish.py` runs this gate on the file it delivers (`--gate cut` by default), and a delivery package written from
 the current template (`"review_gate": true`) is incomplete until each export passed it.
 
-**What the picture check sees** (`scripts/picture_qa.py`, about 25 s for an 8-minute film, all on the Mac): panels missing
+**What the picture check sees** (`scripts/picture_qa.py`, an 8-minute film took 35 s, more on a busy Mac; nothing leaves it): panels missing
 beside a picture, text over a detected face, text held for less than its reading time, small text, faces cut by the frame,
 pictures that return. They are candidates from two frames a second, and signs in the scene are sometimes read as titles.
 Its report ends with what it did **not** judge; carry that list into the review instead of calling the picture clean.

@@ -15,9 +15,10 @@ It reads the decoded picture, so it needs no plan. verify_export.py finds a fram
   text-on-face    on-screen text over a detected face.
   text-too-brief  a line that is up for less time than reading it takes (motion_lifecycle.reading_time).
   text-too-small  a line smaller than MIN_TEXT of the shorter side.
+  picture-ends    the picture stops well before the sound does.
   shot-repeated   the same picture returning later: an intended callback, or a repeat nobody chose.
   face-cut        a face touching the edge of the frame.
-`high` findings (panel-black, text-on-face, text less than half its reading time) are looked at before the director
+`high` findings (panel-black, picture-ends, text-on-face, text less than half its reading time) are looked at before the director
 sees the export: review_gate.py lists each with its time. Everything else is `note`, a place worth a look.
 
 These are CANDIDATES from sampled frames, not a review. Text inside the scene (a sign, a shirt) is read like a title. A
@@ -73,7 +74,8 @@ def probe(path):
         length = v.get("duration")                    # the picture's own length: the sound may run on after it
         if not length and (tag := (v.get("tags") or {}).get("DURATION")):
             length = sum(float(x) * 60 ** i for i, x in enumerate(reversed(tag.split(":"))))
-        return v["width"], v["height"], float(num) / float(den), float(length or d["format"]["duration"])
+        whole = float(d["format"]["duration"])
+        return v["width"], v["height"], float(num) / float(den), float(length or whole), whole
     except (ValueError, KeyError, IndexError, ZeroDivisionError) as e:
         raise QAError(f"{path}: not a readable video ({p.stderr.strip()[-200:] or e})") from None
 
@@ -207,7 +209,7 @@ def repeated(frames, fps, step_s=0.5, same=0.985):
 # ---------------------------------------------------------------- text and faces (Apple Vision)
 
 def vision(path, duration, fps=VISION_FPS, jobs=VISION_JOBS):
-    """vision_dense.swift over the export, split between a few processes (about 20 s for an 8 minute film)."""
+    """vision_dense.swift over the export, split between a few processes (an 8 minute film: about 20 s on a free Mac)."""
     import swift_tools
     exe = swift_tools.compiled("vision_dense", "reading text and faces on the export")
     n = max(1, min(jobs, int(duration // 20) or 1))
@@ -356,9 +358,11 @@ def clock(t):
 
 
 def inspect(path, use_vision=True, rows=None, against=None):
-    w, h, fps, duration = probe(path)
+    w, h, fps, duration, whole = probe(path)
     frames = read_frames(path, fps, duration)
     found = panel_findings(frames, fps) + repeated(frames, fps)
+    if whole > duration * 1.05 and whole > duration + 0.5:
+        found.append(finding("picture-ends", "high", duration, whole, f"the picture stops {whole - duration:.1f} s before the sound"))
     skipped = []
     if rows is None and use_vision:
         if sys.platform == "darwin":
@@ -372,7 +376,7 @@ def inspect(path, use_vision=True, rows=None, against=None):
     found.sort(key=lambda f: (f["level"] != "high", f["t"]))
     since = None
     if against:
-        _, _, old_fps, old_duration = probe(against)
+        _, _, old_fps, old_duration, _ = probe(against)
         if abs(old_fps - fps) > 0.01:
             raise QAError(f"--against runs at {old_fps:.2f} fps and the export at {fps:.2f}: not comparable frame by frame")
         ranges = changes(read_frames(against, fps, old_duration), frames, fps)
