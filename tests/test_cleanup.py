@@ -1651,6 +1651,21 @@ class VaultedFinalProducts(Vaulted):
         self.assertTrue((envelope / "manifest.json").is_file())               # the old envelope is untouched
         self.vault.verify("Productions/Trip")
 
+    def test_a_film_inside_a_channel_folder_is_copied_but_never_cleaned(self):
+        film = self.roots / "Channel" / "Film 01"
+        film.parent.mkdir()
+        self.prod.rename(film)
+        go = lambda **kw: C.archive_products(film, pol=self.pol, vault_config=self.vcfg,  # noqa: E731
+                                             inspector=self.inspector, apply=True, **kw)
+        self.assertEqual(go(vault=True)["status"], "archived")
+        (self.tmp / "local").mkdir()
+        for refused in (lambda: go(to=self.tmp / "local"), lambda: C.make_plan(film, "closeout", pol=self.pol)):
+            with self.assertRaisesRegex(C.Refused, "is not a production folder"):
+                refused()
+        (film.parent / "Main.prproj").write_text("x")           # the channel is a production itself: it answers
+        with self.assertRaisesRegex(C.Refused, "is not a production folder"):
+            go(vault=True)
+
 
 class VaultedFinalProductsLifecycle(Vaulted):
     def test_local_cleanup_with_a_vault_final_products_archive(self):
