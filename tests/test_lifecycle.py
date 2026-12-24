@@ -159,6 +159,88 @@ class Schema(unittest.TestCase):
             self.assertIn("INVALID", r.stdout)
 
 
+class CloseoutCost(Base):
+    """A real closeout spent 42 minutes asking the disk utility who the vault was, once per file, and read 34 GB again
+    that it had verified minutes before. The checks stay; the repetition goes."""
+
+    def closeout(self, state="local-cleanup", hasher=None, **kw):
+        return self.set(state, hasher=hasher, **({"archive": "Productions/Synthetic Trip"} | kw
+                                                 if state == "local-cleanup" else kw))
+
+    def test_the_guard_asks_for_the_volume_identity_a_fixed_number_of_times(self):
+        counts = []
+        for extra in (0, 60):
+            for n in range(extra):
+                (self.prod / "music" / f"note {n}.txt").write_text(str(n))
+            rel = f"Productions/Trip {extra}"
+            asked = []
+            self.vault.inspector = self.inspector
+            self.to_approved() if not extra else None
+            self.vault.archive(self.prod, rel)
+            inspector = lambda path: asked.append(1) or dict(self.identity)  # noqa: E731
+            vroot, vault = L.vault_root(self.vcfg, inspector)
+            rep = L.verify_vault_copy(self.prod, L.load(self.prod), vroot, archive=rel, vault=vault)
+            self.assertEqual(rep["problems"], [])
+            counts.append(len(asked))
+        self.assertEqual(counts[0], counts[1], "identity checks must not grow with the number of files")
+
+    def test_a_vault_swapped_during_the_pass_is_still_caught(self):
+        self.to_approved()
+        self.archive()
+        answers = iter([dict(self.identity), dict(self.identity)])
+        inspector = lambda path: next(answers, {**self.identity, "volume_uuid": "another-volume"})  # noqa: E731
+        vroot, vault = L.vault_root(self.vcfg, inspector)
+        rep = L.verify_vault_copy(self.prod, L.load(self.prod), vroot, archive="Productions/Synthetic Trip", vault=vault)
+        self.assertTrue(any("identity" in p for p in rep["problems"]), rep["problems"])
+
+    def test_the_guard_reuses_what_the_archive_just_read_and_never_a_changed_file(self):
+        self.to_approved()
+        self.archive()
+        rel = "Productions/Synthetic Trip"
+        digests = V.HashJournal.for_archive(rel)
+        doc, _ = self.closeout(hasher=digests)
+        self.assertGreater(digests.reused, 0)
+        ev = doc["history"][-1]["evidence"]["hash_journal"]
+        self.assertEqual((ev["reused"], ev["hashed"]), (digests.reused, digests.hashed))
+        clip = self.volume / rel / "data" / "01 - Footage" / "a.mp4"
+        st = clip.stat()
+        clip.write_bytes(b"damaged clip   a" * 100)                      # same size, and its old time put back
+        os.utime(clip, ns=(st.st_atime_ns, st.st_mtime_ns))
+        vroot, vault = L.vault_root(self.vcfg, self.inspector)
+        rep = L.verify_vault_copy(self.prod, L.load(self.prod), vroot, vault=vault, hasher=V.HashJournal.for_archive(rel))
+        self.assertTrue(any("integrity" in p for p in rep["problems"]), rep["problems"])
+
+    def test_links_recorded_in_the_manifest_do_not_block_the_cleanup(self):
+        (self.prod / "CLAUDE.md").write_text("notes")
+        os.symlink("CLAUDE.md", self.prod / "AGENTS.md")
+        (self.prod / ".claude" / "skills").mkdir(parents=True)
+        os.symlink("/nowhere/installed-skill", self.prod / ".claude" / "skills" / "splice87")
+        self.to_approved()
+        self.archive()                                                    # no --exclude needed for the skill link
+        manifest = json.loads((self.volume / "Productions/Synthetic Trip" / "manifest.json").read_text())
+        self.assertEqual([x["reason"] for x in manifest["exclusions"]], ["installed skill link"])
+        self.assertEqual(self.closeout()[0]["state"], "local-cleanup")
+
+    def test_a_link_that_changed_or_was_never_recorded_still_blocks(self):
+        (self.prod / "CLAUDE.md").write_text("notes")
+        self.to_approved()
+        self.archive()
+        os.symlink("CLAUDE.md", self.prod / "AGENTS.md")
+        with self.assertRaisesRegex(L.Refused, "AGENTS.md"):
+            self.closeout()
+
+    def test_an_external_link_that_is_not_the_skill_still_needs_a_decision(self):
+        elsewhere = self.tmp / "footage-elsewhere"
+        elsewhere.mkdir()
+        os.symlink(elsewhere, self.prod / "more footage")
+        self.to_approved()
+        with self.assertRaisesRegex(V.VaultError, "requires explicit --exclude"):
+            self.archive()
+        self.vault.archive(self.prod, "Productions/Synthetic Trip", exclude=["more footage"])
+        with self.assertRaisesRegex(L.Refused, "more footage"):           # excluded, so not proven to be archived
+            self.closeout()
+
+
 class Transitions(Base):
     def test_unrecorded_production_is_active_and_skipping_is_refused(self):
         self.assertEqual(L.load(self.prod)["state"], "active")

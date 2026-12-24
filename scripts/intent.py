@@ -12,6 +12,9 @@ every session reads the same file. Writes go through splice.update_brief (sessio
     For a hard format cap, give --max-duration SECONDS with film, edition:youtube or edition:instagram scope.
     intent.py supersede --project ROOT ID --text "..." [...]   newer explicit feedback replaces ID (kept in history)
     intent.py withdraw --project ROOT ID --reason "..."          the director lifted it (kept in history)
+    intent.py redirect --project ROOT --film NAME --basis "their words" [--keep R44 ...] [--drop R46 ...] [--apply]
+        the creative direction of ONE film changed: its earlier hard creative instructions stop applying to it, except
+        exclusions, runtime caps and those kept. Other films sharing the ledger keep every one of them.
     intent.py list --project ROOT [--all] [--json]
     intent.py participant --project ROOT --id P2 --label "aunt" [--confirmed-by director] [--reference FILE@SECONDS]
     intent.py lineage --project ROOT --derived FILE --source FILE [--range A-B] [--tool T --parameters JSON]
@@ -41,6 +44,7 @@ import hashlib
 import json
 import os
 import sys
+import unicodedata
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -132,6 +136,22 @@ def _next_id(items):
     return f"R{max(nums or [0]) + 1}"
 
 
+def film_key(name):
+    return " ".join(unicodedata.normalize("NFC", str(name or "")).split()).casefold()
+
+
+def applies_to(item, film):
+    """Whether a requirement holds for `film`. Several films may share one ledger: `films` limits a requirement to the
+    films it names, `obsolete_for` records the ones whose direction has moved on. No film named: it holds."""
+    if not film:
+        return True
+    films = item.get("films")
+    if isinstance(films, list) and films and film_key(film) not in {film_key(x) for x in films}:
+        return False
+    gone = item.get("obsolete_for")
+    return not (isinstance(gone, list) and any(isinstance(x, dict) and film_key(x.get("film")) == film_key(film) for x in gone))
+
+
 def valid_source_range(value):
     return (isinstance(value, (tuple, list)) and len(value) == 2
             and all(isinstance(t, (int, float)) and not isinstance(t, bool) for t in value)
@@ -193,6 +213,8 @@ def _item(a, root, items):
     it = {"id": _next_id(items), "kind": a.kind, "strength": "hard" if a.hard else "preference", "text": a.text,
           "scope": a.scope or "film", "status": "active",
           "provenance": {"said_by": a.said_by, "at": now(), "source": a.source or ""}, "history": []}
+    if getattr(a, "film", None):
+        it["films"] = list(a.film)
     tgt = _target(a, root)
     if tgt:
         it["target"] = tgt
@@ -225,8 +247,9 @@ def cmd_add(a, supersedes=None):
             old["superseded_by"] = it["id"]
             old["history"].append({"at": now(), "event": "superseded", "by": it["id"], "said_by": a.said_by})
             it["supersedes"] = old_id
-            if "target" not in it and "target" in old:
-                it["target"] = old["target"]
+            for k in ("target", "films", "obsolete_for"):         # a newer wording keeps what it applies to
+                if k not in it and k in old:
+                    it[k] = old[k]
         items.append(it)
         out.update(it)
 
@@ -249,6 +272,45 @@ def cmd_withdraw(a):
 
     sp.update_brief(Path(a.project).resolve(), change)
     print(f"{a.id} withdrawn (kept in history)")
+    return 0
+
+
+def redirect_plan(items, film, keep=(), drop=()):
+    """(obsolete, kept) for one film when its creative direction changes. What was excluded stays excluded and format
+    caps stay measured unless the director drops them by ID; everything else hard was written for the old direction."""
+    unknown = sorted({*keep, *drop} - {i["id"] for i in items})
+    if unknown:
+        raise SystemExit(f"no active requirement for {film}: {', '.join(unknown)}")
+    obsolete, kept = [], []
+    for i in items:
+        override = isinstance(i.get("target"), dict) and "storage_override" in i["target"]
+        stays = i["id"] in keep or override or (i["id"] not in drop and (
+            i["strength"] != "hard" or i["kind"] == "exclusion" or duration_cap(i)))
+        (kept if stays else obsolete).append(i)
+    return obsolete, kept
+
+
+def cmd_redirect(a):
+    root = Path(a.project).resolve()
+    items = [i for i in load_items(root, film=a.film)]
+    obsolete, kept = redirect_plan(items, a.film, a.keep, a.drop)
+    for label, rows in (("no longer applies", obsolete), ("still applies", [i for i in kept if i["strength"] == "hard"])):
+        for i in rows:
+            print(f"{label:<18} {i['id']:<5} {i['kind']:<10} {i['text'][:110]}")
+    if not a.apply:
+        print(f"dry run: {len(obsolete)} requirement(s) would stop applying to {a.film}; other films keep them. Add --apply")
+        return 0
+    gone = {i["id"] for i in obsolete}
+
+    def change(doc):
+        for it in ledger(doc)["items"]:
+            if it.get("id") in gone:
+                it.setdefault("obsolete_for", []).append({"film": a.film, "at": now(), "basis": a.basis, "said_by": a.said_by})
+                it.setdefault("history", []).append({"at": now(), "event": "obsolete", "film": a.film, "said_by": a.said_by})
+
+    if gone:
+        _splice().update_brief(root, change)
+    print(f"{len(gone)} requirement(s) no longer apply to {a.film}. Record the new direction with intent.py add --film")
     return 0
 
 
@@ -300,11 +362,11 @@ def storage_override_ids(root):
     return {rec["ledger_id"]} if rec.get("ledger_id") and rec.get("state") == "active" else set()
 
 
-def load_items(root, include_all=False):
+def load_items(root, include_all=False, film=None):
     sp = _splice()
     doc = sp.load_brief(root) or {}
     items = [normalise(i) for i in ledger(dict(doc))["items"]]
-    return items if include_all else [i for i in items if i["status"] == "active"]
+    return items if include_all else [i for i in items if i["status"] == "active" and applies_to(i, film)]
 
 
 def instruction_digest(item):
@@ -328,7 +390,7 @@ def normalise(i):
 
 
 def cmd_list(a):
-    items = load_items(Path(a.project).resolve(), a.all)
+    items = load_items(Path(a.project).resolve(), a.all, a.film)
     if a.json:
         print(json.dumps(items, indent=1))
         return 0
@@ -754,7 +816,7 @@ def _loc(u):
 
 def cmd_check(a):
     root = Path(a.project).resolve()
-    items = load_items(root)
+    items = load_items(root, film=a.film)
     hashes = Hashes(root)
     participants = _jload(meta_dir(root) / "participants.json", {"participants": {}})["participants"]
     level = "planned"
@@ -861,6 +923,7 @@ def main(argv=None):
             p.add_argument("--max-duration", type=float, help="hard format runtime cap in seconds")
             p.add_argument("--said-by", default="director")
             p.add_argument("--source", help="where it was said (a review of v03, a message)")
+            p.add_argument("--film", action="append", help="holds only for this film (repeatable); default every film here")
 
     p = sub.add_parser("add")
     common(p)
@@ -876,9 +939,19 @@ def main(argv=None):
     p.add_argument("--reason", required=True)
     p.add_argument("--said-by", default="director")
     p.set_defaults(f=cmd_withdraw)
+    p = sub.add_parser("redirect", help="one film's direction changed: retire its older creative instructions")
+    p.add_argument("--project", required=True)
+    p.add_argument("--film", required=True)
+    p.add_argument("--basis", required=True, help="the director's words")
+    p.add_argument("--keep", nargs="*", default=[])
+    p.add_argument("--drop", nargs="*", default=[])
+    p.add_argument("--said-by", default="director")
+    p.add_argument("--apply", action="store_true")
+    p.set_defaults(f=cmd_redirect)
     p = sub.add_parser("list")
     p.add_argument("--project", required=True)
     p.add_argument("--all", action="store_true")
+    p.add_argument("--film")
     p.add_argument("--json", action="store_true")
     p.set_defaults(f=cmd_list)
     p = sub.add_parser("participant")
@@ -897,6 +970,7 @@ def main(argv=None):
     p.add_argument("--parameters", help="JSON: how it was made")
     p.set_defaults(f=cmd_lineage)
     p = sub.add_parser("check")
+    p.add_argument("--film")
     p.add_argument("--project", required=True)
     p.add_argument("--plan")
     p.add_argument("--production")

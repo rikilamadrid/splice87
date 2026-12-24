@@ -36,7 +36,7 @@ class Base(unittest.TestCase):
         (self.root / "Synthetic Trip.prproj").write_bytes(b"synthetic")
 
 
-class PackageCheck(Base):
+class Package(Base):
     def setUp(self):
         super().setUp()
         self.pkg_path = make_delivery_package(self.root)
@@ -51,6 +51,8 @@ class PackageCheck(Base):
         r = D.check(self.root)
         return " | ".join(r["problems"]), r
 
+
+class PackageCheck(Package):
     def test_complete_package_passes(self):
         text, r = self.problems()
         self.assertTrue(r["ok"], text)
@@ -545,6 +547,90 @@ class PackageCheck(Base):
         r = run()
         self.assertEqual(r.returncode, 2)
         self.assertIn("MISSING publication description", r.stdout)
+
+
+class FinalApproval(Package):
+    """A closed film was stopped by 28 instructions written for other films or older cuts, after the director had
+    approved it. The approval of these exact files ends the creative discussion; nothing else is waved through."""
+
+    def setUp(self):
+        super().setUp()
+        import intent
+        import splice
+        import story_review
+        self.intent = intent
+        splice.save_brief(self.root, splice.new_brief(self.root, "director"))
+        for text in ("never return to the lake", "hold the quiet opening"):
+            intent.main(["add", "--project", str(self.root), "--kind", "pacing", "--hard", "--text", text])
+        (self.root / "editing/final-plan.json").write_text(json.dumps({"video": []}))
+        p = self.pkg()
+        p["director_intent"] = {"plan": "editing/final-plan.json"}
+        self.write(p)
+        rec = story_review.review_init(self.root / p["master"], "Independent", "Editor", project=self.root)
+        for c in story_review.CATEGORIES:
+            rec["observations"][c].update(status="pass", at=[0])
+        rec["observations"]["framing"].update(status="fail", notes="half the frame is black at 0:01")
+        rec["director_requirements"]["R1"].update(status="fail", basis="creative-review", at=[0.5], notes="returns at 0:00.5")
+        (self.root / p["creative_review"]["record"]).write_text(json.dumps(rec))
+
+    def approve(self, **kw):
+        return D.approve(self.root, **{"by": "Director", "statement": "I approve both films and accept the review.",
+                                       "disclosed": "message of 23 December listing the review findings"} | kw)
+
+    def test_a_final_approval_closes_creative_findings_as_accepted_never_as_passes(self):
+        self.assertFalse(self.problems()[1]["ok"])
+        r = self.approve()
+        self.assertTrue(r["ok"], r["problems"])
+        text, r = self.problems()
+        self.assertTrue(r["ok"], text)
+        self.assertEqual({x["id"] for x in r["accepted_exceptions"]}, {"R1", "R2", "framing"})
+        self.assertEqual(r["open_findings"], [])
+        self.assertTrue(any("accepted by Director" in v and "not passes" in v for v in r["verified"]))
+        self.assertTrue(any("0/2 hard requirement(s) satisfied" in v for v in r["verified"]))
+
+    def test_a_new_export_voids_the_approval(self):
+        self.approve()
+        master = self.root / self.pkg()["master"]
+        master.write_bytes(master.read_bytes() + b"\0")
+        self.assertIn("changed since the approval", self.problems()[0])
+
+    def test_a_fault_found_after_the_approval_is_a_problem_again(self):
+        self.approve()
+        p = self.pkg()
+        rec_path = self.root / p["creative_review"]["record"]
+        rec = json.loads(rec_path.read_text())
+        rec["observations"]["sound"].update(status="fail", notes="a click at 0:01")
+        rec_path.write_text(json.dumps(rec))
+        self.assertIn("never told to the director", self.problems()[0])
+
+    def test_technical_failures_runtime_caps_and_rejected_media_are_not_the_approvals_to_settle(self):
+        qa = self.root / "exports/qa/instagram.qa.json"
+        before, package = qa.read_text(), self.pkg_path.read_text()
+        qa.write_text(json.dumps({"results": [{"level": "FAIL", "check": "true peak"}]}))
+        r = self.approve()
+        self.assertFalse(r["ok"])
+        self.assertEqual(self.pkg_path.read_text(), package, "a refused approval writes nothing")
+        qa.write_text(before)
+        self.intent.main(["add", "--project", str(self.root), "--kind", "format", "--hard", "--text", "cap",
+                          "--scope", "edition:instagram", "--max-duration", "0.5"])
+        r = self.approve()
+        self.assertTrue(any("runtime cap" in x for x in r["problems"]), r["problems"])
+        self.assertFalse(r["ok"])
+
+    def test_the_words_and_the_disclosure_are_required(self):
+        for missing in ("by", "statement", "disclosed"):
+            with self.subTest(missing), self.assertRaises(D.DeliveryError):
+                self.approve(**{missing: " "})
+
+    def test_requirements_of_another_film_are_named_and_not_applied(self):
+        film = self.pkg()["production"]
+        self.intent.main(["add", "--project", str(self.root), "--kind", "pacing", "--hard", "--text", "show the ferry",
+                          "--film", "Another Episode"])
+        self.assertNotIn("R3 ", self.problems()[0])
+        self.assertTrue(any("do not apply to" in v and "R3" in v for v in self.problems()[1]["verified"]))
+        self.intent.main(["add", "--project", str(self.root), "--kind", "pacing", "--hard", "--text", "show the summit",
+                          "--film", film.upper()])                       # the same film, typed differently
+        self.assertIn("R4 cannot be verified", self.problems()[0])
 
 
 class Candidates(Base):

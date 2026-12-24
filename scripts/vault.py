@@ -130,6 +130,13 @@ class HashJournal:
         self.hashed += 1
         return digest
 
+    @classmethod
+    def for_archive(cls, relative, max_age_s=24 * 3600):
+        """The one journal every step of an archive's closeout shares (archive, lifecycle, reclaim), so a file whose
+        bytes were read and matched today is not read again by the next step while it has not changed."""
+        name = hashlib.sha256(unicodedata.normalize('NFC', str(relative)).encode()).hexdigest()[:16]
+        return cls(data_home() / 'state' / 'hash-journals' / f'{name}.jsonl', max_age_s=max_age_s)
+
     def report(self):
         return {'journal': str(self.path), 'reused': self.reused, 'hashed': self.hashed, 'max_age_s': self.max_age_s}
 
@@ -362,7 +369,10 @@ def walk_error(error):
     raise VaultError(f'unreadable directory during traversal: {error}')
 
 
-def inventory(source, exclude=()):
+HARNESS_SKILL_LINK = re.compile(r'\.(claude|agents|codex)/skills/[^/]+')
+
+
+def inventory(source, exclude=(), hasher=None):
     source = Path(source).expanduser()
     if source.is_symlink():
         raise VaultError('source symlinks are not accepted')
@@ -390,6 +400,11 @@ def inventory(source, exclude=()):
                     continue
                 if p.is_symlink():
                     target = os.readlink(p)
+                    if HARNESS_SKILL_LINK.fullmatch(rel) and Path(target).is_absolute():
+                        # a pointer to the installed skill, not production material (it may already dangle)
+                        skipped.append({'path': rel, 'reason': 'installed skill link', 'type': 'symlink', 'target': target})
+                        (dirs if name in dirs else files).remove(name)
+                        continue
                     try:
                         resolved_target = p.resolve(strict=True)
                     except (OSError, RuntimeError) as e:
@@ -425,7 +440,7 @@ def inventory(source, exclude=()):
     entries = []
     for path in sorted(paths):
         before = path.stat()
-        checksum = sha256(path)
+        checksum = (hasher or sha256)(path)
         after = path.stat()
         if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns):
             raise VaultError(f'source changed while hashing: {path}')
@@ -723,6 +738,22 @@ class Vault:
             finally:
                 self._active_identity = None
 
+    @contextlib.contextmanager
+    def identity_held(self):
+        """One full identity check (diskutil or findmnt) before and one after a read-only pass over many files; in
+        between, `connected()` checks the mount and the device, not the disk utility again. Asking it per file cost
+        about 70 ms each: 21 minutes for an 18,000-file archive."""
+        if self._active_identity:
+            yield
+            return
+        root, checked = self.connected(force=True)
+        self._active_identity = (checked, root.stat().st_dev)
+        try:
+            yield
+            self.connected(force=True)
+        finally:
+            self._active_identity = None
+
     def status(self):
         root, config = self.connected()
         usage = shutil.disk_usage(root)
@@ -765,6 +796,10 @@ class Vault:
             return False
 
     def verify_files(self, folder, doc, check_identity=True, hasher=None):
+        with self.identity_held() if check_identity else contextlib.nullcontext():
+            return self._verify_files(folder, doc, check_identity, hasher)
+
+    def _verify_files(self, folder, doc, check_identity, hasher):
         data = safe_under(folder, 'data')
         expected = {e['path'] for e in doc['entries']}
         links = {e['path']: e['target'] for e in doc.get('symlinks', [])}
@@ -863,7 +898,8 @@ class Vault:
             given = Path(source).expanduser().resolve(strict=True)
             if given.is_relative_to(root) or root.is_relative_to(given):
                 raise VaultError('source and vault must not overlap')
-            original, base, entries, dirs, links, skipped = inventory(source, exclude)
+            digests = HashJournal.for_archive(relative)      # later closeout steps reuse what is read here
+            original, base, entries, dirs, links, skipped = inventory(source, exclude, hasher=digests)
             folder = self.archive_path(root, relative)
             self.refuse_nested(root, folder)
             manifest = safe_under(folder, 'manifest.json')
@@ -884,7 +920,7 @@ class Vault:
                 write_json(manifest, doc, exclusive=True)
             data = safe_under(folder, 'data')
             self.copy_entries(base, data, entries, dirs, links)
-            self.verify_files(folder, doc)
+            self.verify_files(folder, doc, hasher=digests)
             self.connected()
             doc['status'], doc['verified_at'] = 'verified', now()
             write_json(manifest, doc)
@@ -971,7 +1007,10 @@ class Vault:
 
 
 def _journal_hasher(args):
-    return HashJournal(args.hash_journal, max_age_s=args.journal_max_age * 3600) if args.hash_journal else None
+    if args.hash_journal:
+        return HashJournal(args.hash_journal, max_age_s=args.journal_max_age * 3600)
+    archive = getattr(args, 'archive', None)             # reclaim-plan names it; reclaim-apply re-reads every file
+    return HashJournal.for_archive(archive, max_age_s=args.journal_max_age * 3600) if archive else None
 
 
 def dependencies(source):

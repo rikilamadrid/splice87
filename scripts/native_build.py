@@ -504,10 +504,10 @@ def director_intent_preflight(a, vids=None, auds=None, *, hashes=None):
         return
     import intent
     root = Path(a.project).resolve()
-    items = intent.load_items(root)
+    written = json.loads(Path(a.plan).read_text())
+    items = intent.load_items(root, film=written.get("film"))        # a plan may name its film in a shared project
     if not items:
         return
-    written = json.loads(Path(a.plan).read_text())
     written = {"video": [v for v in written.get("video", []) if v.get("kind") != "mov"],   # placeholders: resolved below
                "audio": written.get("audio", [])}
     try:          # both what the plan names and what load_plan resolved (package layers and photo substitutions)

@@ -851,6 +851,11 @@ def verify_vault_copy(prod, doc, vroot, archive=None, hasher=None, vault=None, o
                 problems.append(f"{name}: {why[0]}")
 
     # 2. full local <-> vault comparison: zero local files without an identical vault copy
+    # links the archive preserves, plus the pointer to the installed skill; any other excluded link may lead to
+    # material that was never archived, so it still needs a decision
+    recorded_links = {x["path"]: x["target"] for x in manifest.get("symlinks", [])}
+    recorded_links.update({x["path"]: x["target"] for x in manifest.get("exclusions", [])
+                           if x.get("type") == "symlink" and V.HARNESS_SKILL_LINK.fullmatch(x["path"])})
     for fp in walk(prod):
         rel = str(fp.relative_to(prod))
         if rel == STATE_FILE or fp.name in IGNORED_NAMES:
@@ -864,6 +869,8 @@ def verify_vault_copy(prod, doc, vroot, archive=None, hasher=None, vault=None, o
         if fp.is_symlink():
             if rel in relocated and on_vault(relocated[rel], rel) is None:
                 rep["local_relocated"] += 1           # moved to the vault, link left behind, target verified
+            elif rel not in relocated and recorded_links.get(rel) == os.readlink(fp):
+                rep["local_matched"] += 1             # same link in the archive; its target is checked as a file
             else:
                 rep["unique_local"].append(f"{rel} (link without a verified vault target)")
             continue
@@ -1297,6 +1304,8 @@ def transition(prod, to, by, pol, note=None, approved_by=None, deliverables=(), 
         # not resolve are carried as open findings under his creative approval and archival authorization
         if d.get("director_acceptance"):
             entry["evidence"]["delivery"]["director_acceptance"] = d["director_acceptance"]
+        if d.get("accepted_exceptions"):              # closed by the director's bound approval: accepted, not passed
+            entry["evidence"]["delivery"]["accepted_exceptions"] = d["accepted_exceptions"]
         if d.get("open_findings"):
             entry["evidence"]["delivery"]["open_findings"] = d["open_findings"]
         if d.get("facets"):
@@ -1551,9 +1560,10 @@ def main(argv=None):
                    help="vault-relative envelope (vault.py archive) of camera originals the deliverables reference "
                         "from outside the production; recorded, and matched by size and SHA-256 (repeatable)")
     s.add_argument("--vault-config")
-    s.add_argument("--hash-journal", help="resumable verification: record each digest in this journal and, after an "
-                   "interruption, reuse only digests of files unchanged since (device, inode, size, mtime, ctime) "
-                   "hashed within --journal-max-age hours")
+    s.add_argument("--hash-journal", help="where digests are recorded (default: the archive's own journal, which "
+                   "vault.py archive fills); only digests of files unchanged since (device, inode, size, mtime, ctime) "
+                   "and hashed within --journal-max-age hours are reused, and the evidence says how many")
+    s.add_argument("--full-rehash", action="store_true", help="read every byte again, whatever was verified today")
     s.add_argument("--journal-max-age", type=float, default=24.0, help="hours a journalled digest stays usable (24)")
     s = sub.add_parser("verify", help="run the vault guard read-only")
     s.add_argument("--project", required=True)
@@ -1664,8 +1674,11 @@ def main(argv=None):
             print(f"exception recorded: keep {', '.join(doc['cleanup_exception']['keep'])}")
             return 0
         if a.cmd == "set":
-            hasher = (V.HashJournal(a.hash_journal, max_age_s=a.journal_max_age * 3600)
-                      if a.hash_journal else None)
+            envelope = a.archive or (load_any(prod, a.vault_config).get("archive") if a.state == "archived" else None)
+            hasher = None if a.full_rehash else (
+                V.HashJournal(a.hash_journal, max_age_s=a.journal_max_age * 3600) if a.hash_journal
+                else V.HashJournal.for_archive(envelope, max_age_s=a.journal_max_age * 3600)
+                if envelope and a.state in ("local-cleanup", "archived") else None)
             doc, removed = transition(prod, a.state, a.by, pol, a.note, a.approved_by, a.deliverable, a.archive,
                                       a.vault_config, hasher=hasher, products_archive=a.products_archive,
                                       products_folder=str(Path(a.products_folder).expanduser().resolve())

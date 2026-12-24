@@ -494,7 +494,7 @@ def looked_at(values, duration=None):
     return times
 
 
-def review_init(export, reviewer, author, plan=None, project=None):
+def review_init(export, reviewer, author, plan=None, project=None, film=None):
     export = Path(export)
     rec = dict(export=export.name, export_sha256=sha256_file(export), export_bytes=export.stat().st_size,
                reviewed_on=datetime.date.today().isoformat(), reviewer=reviewer, author=author,
@@ -508,7 +508,7 @@ def review_init(export, reviewer, author, plan=None, project=None):
             item["id"]: {"instruction_sha256": intent.instruction_digest(item), "text": item["text"],
                          "kind": item["kind"], "scope": item.get("scope"), "status": None, "basis": None,
                          "notes": "", "at": []}
-            for item in intent.load_items(Path(project).resolve()) if item["strength"] == "hard"
+            for item in intent.load_items(Path(project).resolve(), film=film) if item["strength"] == "hard"
         }
     return rec
 
@@ -619,6 +619,7 @@ def main(argv=None):
     i.add_argument("--author", required=True)
     i.add_argument("--plan")
     i.add_argument("--project", help="include the active hard director requirements from this production")
+    i.add_argument("--film", help="the film reviewed, when several share the project: only its requirements")
     i.add_argument("--out", required=True)
     c = sub.add_parser("review-check")
     c.add_argument("review")
@@ -678,7 +679,7 @@ def main(argv=None):
                 print(f"story qa: {'BLOCKED' if fails else 'clean'} ({len(fails)} failures, {len(found) - len(fails)} warnings)")
             return 2 if fails else 0
         if a.cmd == "review-init":
-            rec = review_init(a.export, a.reviewer, a.author, a.plan, a.project)
+            rec = review_init(a.export, a.reviewer, a.author, a.plan, a.project, a.film)
             Path(a.out).write_text(json.dumps(rec, indent=1) + "\n")
             print(f"review record {a.out} bound to sha256 {rec['export_sha256'][:12]}")
             return 0

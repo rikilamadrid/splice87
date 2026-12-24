@@ -71,6 +71,26 @@ class Intent(unittest.TestCase):
         self.assertEqual(r["locations"][0]["timeline"], [4.0, 8.0])
         self.assertEqual(rep["hard_violations"], [rid])
 
+    def test_a_new_direction_for_one_film_leaves_the_others_and_the_exclusions_alone(self):
+        old = self.add("--kind", "treatment", "--hard", "--text", "the long journey structure")
+        kept = self.add("--kind", "other", "--hard", "--text", "text never covers a face")
+        ban = self.add("--kind", "exclusion", "--hard", "--text", "the rejected title")
+        cap = self.add("--kind", "format", "--hard", "--text", "cap", "--max-duration", "600")
+        elsewhere = self.add("--kind", "treatment", "--hard", "--text", "the ferry", "--film", "Part Two")
+        args = ("redirect", "--project", str(self.root), "--film", "Part One", "--basis", "start over", "--keep", kept)
+        ids = lambda film=None: {i["id"] for i in intent.load_items(self.root, film=film)}  # noqa: E731
+        everything = ids()
+        code, out = run(*args)
+        self.assertEqual((code, ids("part  one")), (0, everything - {elsewhere}), out)          # dry run: nothing changed
+        run(*args, "--apply")
+        self.assertEqual(ids("Part One"), {kept, ban, cap})
+        self.assertEqual(ids("Part Two"), everything)
+        self.assertEqual(ids(), everything)
+        newer = self.add("--kind", "treatment", "--hard", "--text", "the journey, shorter", "--supersedes", old)
+        self.assertNotIn(newer, ids("Part One"))                         # rewording it does not bring it back
+        self.assertNotEqual(run("redirect", "--project", str(self.root), "--film", "Part One", "--basis", "x",
+                                "--keep", "R99")[0], 0)
+
     def test_a_range_exclusion_only_blocks_that_range(self):
         self.add("--kind", "exclusion", "--hard", "--text", "not the fall", "--media", str(self.media / "beach.mov"),
                  "--range", "10-20")
