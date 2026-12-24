@@ -247,6 +247,7 @@ VERBS = {
     "edit": ("build or change the cut in Premiere", "Make the first cut / tighten the opening",
              [py("session.py", "startup", "--project ROOT", '--expect-project "<Film>.prproj"') + " (always first)",
               py("native_build.py") + " (resumable plan builds)",
+              py("music_composition.py", "render") + " (beat-driven independent camera and graphic studies)",
               "SKILL.md stages 6 to 10 and references/workflow.md"]),
     "review": ("review the latest export", "Review the latest version",
                [py("verify_export.py") + " (technical checks)", py("story_review.py") + " (plan and story QA)",

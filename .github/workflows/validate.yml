@@ -32,6 +32,8 @@ jobs:
           python3 splice87/tests/test_creative_wave2b.py
           python3 splice87/tests/test_style_looks.py
           python3 splice87/tests/test_comic_backdrops.py
+          python3 splice87/tests/test_music_composition.py
+          python3 splice87/tests/test_studio_reclaim.py
   skill:
     runs-on: ubuntu-latest
     steps:

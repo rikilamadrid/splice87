@@ -6,7 +6,9 @@ All notable changes to SPLICE87 (formerly Film Editor), by Lamadrid Labs. The fo
 - **MINOR**: new backward-compatible capabilities and integrations.
 - **MAJOR**: breaking changes, with migration instructions.
 
-## Unreleased
+## 1.39.0 — 2026-12-24
+
+Release notes: [docs/releases/1.39.0.md](docs/releases/1.39.0.md).
 
 ### Added (Film School and Motion Lab, experimental)
 
@@ -15,6 +17,15 @@ All notable changes to SPLICE87 (formerly Film Editor), by Lamadrid Labs. The fo
 - Six [native exercise specifications](references/creative-lab/film-school/motion-lab.md) including new editable After Effects diagram, locator and title generators. Native proof and founder review remain pending.
 - Six [illustrated genre studies](references/creative-lab/film-school/storyboards.md#six-films-on-paper) with title, palette, composition and sound decisions. An [identity rehearsal](references/creative-lab/film-school/field-guide.md#choose-an-identity) tests the need for a treatment before native work.
 - Two [paper storyboards](references/creative-lab/film-school/storyboards.md), narration and listening exercises, optional checks on the order of evidence and locally readable HTML from the same sources.
+
+### Added (music-led studies and maintenance, first proposed as 1.35.0 in #143)
+
+- **Music-led multicamera studies** (`scripts/music_composition.py sync|render`, `references/music-composition.md`): measured
+  audio alignment between recordings, beat-indexed cuts, panel collages, musical colour changes and waveforms inside title mattes,
+  rendered to a new file outside Premiere.
+- `scripts/studio_reclaim.py` previews, and with `--apply` removes, bounded sets of expired renderer binaries and orphaned
+  disposable scratch jobs that SPLICE87 itself created. Quarantine of anything else stays with `housekeeping.py`.
+- `tools/worktrees.py complete --adopt` registers a clean, idle worktree made by hand, so it can be retired by the usual gates.
 
 ## 1.38.0 — 2026-12-24
 
