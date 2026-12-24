@@ -211,10 +211,38 @@ class SafeAutomaticRelease(Base):
         self.A.run_tick()
         self.assertTrue(self.S.PREMIERE_LEASE.exists())
 
-    def test_precompact_checkpoints_and_releases_when_safe(self):
-        annecy = self.holder(thread="a")
+    def test_precompact_keeps_the_lease_while_nobody_waits(self):
+        """2026-12-24: a compaction between two saves of a running build released Premiere and the next step died."""
+        annecy, ns = self.holder(thread="a"), self.holder(thread="b")
         self.hold_premiere(annecy, self.annecy)
         self.mutate(annecy, self.annecy, ago_s=20)
+        self.save_project(self.annecy, ago_s=10)
+        with mock.patch("sys.stdin", io.StringIO("")):
+            rc, out = self.run_as(annecy, "precompact")
+        self.assertEqual(rc, 0)
+        self.assertIn("nobody else waits", out)
+        self.assertEqual(self.S.load(self.S.PREMIERE_LEASE)["generation"], 7)
+        self.mutate(annecy, self.annecy)                    # the build goes on after the compaction, and saves
+        self.save_project(self.annecy)
+        self.request(ns, self.ns)
+        self.assertTrue(self.S.PREMIERE_LEASE.exists())
+        self.assertEqual(self.queue()["occupancy"]["7"]["state"], "active")
+
+    def test_a_lease_kept_at_compaction_goes_to_the_next_waiter_when_nothing_moves(self):
+        annecy, ns = self.holder(thread="a"), self.holder(thread="b")
+        self.hold_premiere(annecy, self.annecy)
+        self.mutate(annecy, self.annecy, ago_s=20)
+        self.save_project(self.annecy, ago_s=10)
+        with mock.patch("sys.stdin", io.StringIO("")):
+            self.run_as(annecy, "precompact")
+        self.request(ns, self.ns)
+        self.assertFalse(self.S.PREMIERE_LEASE.exists())
+
+    def test_precompact_checkpoints_and_releases_when_safe(self):
+        annecy, ns = self.holder(thread="a"), self.holder(thread="b")
+        self.hold_premiere(annecy, self.annecy)
+        self.mutate(annecy, self.annecy, ago_s=20)
+        self.request(ns, self.ns)                           # not yet saved: the waiter waits
         self.save_project(self.annecy, ago_s=10)
         with mock.patch("sys.stdin", io.StringIO('{"trigger": "auto"}')):
             rc, out = self.run_as(annecy, "precompact")

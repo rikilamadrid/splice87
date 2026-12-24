@@ -30,6 +30,17 @@ CHATTERBOX_PARAMS = ("exaggeration", "cfg_weight", "temperature", "repetition_pe
                      "max_new_tokens", "speed")
 
 
+def hopeless(done):
+    """Why the rest of the batch would fail too, or None: nothing has worked yet, and the engine either says that a part
+    of the model is not loaded or has failed twice with the same words."""
+    if not done or any(r["ok"] for r in done):
+        return None
+    last = done[-1]["error"]
+    if "not loaded" in last or (len(done) > 1 and done[-2]["error"] == last):
+        return last
+    return None
+
+
 def main(job_path, result_path):
     job = json.loads(Path(job_path).read_text())
     import mlx.core as mx                      # noqa: E402 - engine environment only
@@ -81,6 +92,11 @@ def main(job_path, result_path):
         result["items"].append(rec)
         mx.clear_cache()
         Path(result_path).write_text(json.dumps(result, indent=1))
+        if stop := hopeless(result["items"]):
+            result["stopped"] = stop
+            result["items"] += [{"id": i["id"], "out": i["out"], "ok": False, "error": f"not attempted: {stop}"}
+                                for i in job["items"][len(result["items"]):]]
+            break
     result["peak_memory_gb"] = round(mx.get_peak_memory() / 1e9, 2)
     result["total_s"] = round(time.time() - t0, 2)
     Path(result_path).write_text(json.dumps(result, indent=1))

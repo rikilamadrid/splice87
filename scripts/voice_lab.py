@@ -619,7 +619,25 @@ def hf_hub_dir():
 
 def model_cached(spec):
     snap = hf_hub_dir() / ("models--" + spec["model"].replace("/", "--")) / "snapshots" / spec["revision"]
-    return snap.is_dir() and any(snap.glob("*.safetensors"))
+    return snap.is_dir() and any(p for p in snap.glob("*.safetensors") if not p.name.startswith("._"))
+
+
+def model_problem(spec):
+    """Why a cached model cannot load, or None. NS001 (2026-12-23) lost two whole batches to this: the engine reports
+    only "Speech tokenizer not loaded", once per take, after a load of up to half an hour."""
+    snap = hf_hub_dir() / ("models--" + spec["model"].replace("/", "--")) / "snapshots" / spec["revision"]
+    ghosts = sorted(str(p.relative_to(snap)) for p in snap.rglob("._*.safetensors"))
+    if ghosts:
+        return (f"{len(ghosts)} macOS companion file(s) would be read as model weights ({ghosts[0]}): this copy was made "
+                "on a drive without extended attributes. Remove the ._* files from the model folder, or use a clean copy")
+    if spec["family"] == "qwen3":
+        weights = [p for p in (snap / "speech_tokenizer").glob("*.safetensors")]
+        if not weights:
+            return "speech_tokenizer/ has no weights: the download is incomplete; run voice_lab.py setup again"
+        empty = [p.name for p in weights if not p.exists() or p.stat().st_size == 0]
+        if empty:
+            return f"speech_tokenizer/{empty[0]} is empty or its link is broken; run voice_lab.py setup again"
+    return None
 
 
 def cmd_doctor(a):
@@ -1565,6 +1583,8 @@ def generate(cfg, eng, items, workdir, wait_s=600):
     if not model_cached(spec):
         raise Refused(f"{spec['model']}@{spec['revision'][:10]} is not downloaded; run voice_lab.py setup "
                       f"--engines {eng} --yes")
+    if problem := model_problem(spec):
+        raise Refused(f"{eng} cannot load: {problem}. Nothing was generated")
     deadline = time.time() + wait_s
     lock = engine_lock(cfg)
     while lock is None:

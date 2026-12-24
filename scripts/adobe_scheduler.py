@@ -28,7 +28,8 @@ The scheduler decides who should hold them next, and when a holder must give the
     exclusive lease when it is safely releasable. Safely releasable means no unconfirmed native operation, no live
     After Effects or Photoshop operation of the same holder, the newest .prproj saved after the last Premiere
     mutation, and no mutation for `idle_release_s`. `precompact` (a Claude Code PreCompact hook, or run by hand
-    before a Codex compaction) writes a persistent checkpoint first. `offline` declares offline work. `tick`, which
+    before a Codex compaction) writes a persistent checkpoint first, and keeps the lease while nobody else
+    waits. `offline` declares offline work. `tick`, which
     every waiter runs, releases an idle, safely releasable lease on the holder's behalf when someone waits. It
     re-checks the lease generation under the lease lock and never signals a process.
   * Handover: when the lease is free, the best waiter is granted it for `grant_ttl_s`. Its `wait` returns 0 and it
@@ -411,6 +412,10 @@ def tick(q, pol=None, now_s=None, allow_release=True):
             idle = idle_s() or 0
             safe, why = releasable(lease)
             thread, quiet = S.codex_thread_state(lease.get("holder"))
+            act = S.load(activity_path("premiere"), {}) or {}
+            if o.get("state") == "compacting" and act.get("generation") == lease.get("generation") and \
+                    (act.get("epoch") or 0) > (o.get("state_epoch") or float("inf")):
+                o["state"] = "active"           # Premiere changed after the compaction: the holder's build goes on
             if thread == "idle" and (quiet or 0) >= pol["idle_release_s"]:
                 o["state"] = "offline"          # the Codex turn ended: nobody is driving Premiere
             if allow_release and safe and (o.get("state") in ("compacting", "offline") or idle >= pol["idle_release_s"]):
@@ -874,8 +879,12 @@ def release_if_safe(env, kind, note, project=None, tokens=None):
     with S.locked(queue_path()):
         q = load_queue()
         o = occupancy(q, lease)
+        wanted = [r for r in waiting(q) if not same(r["holder"], lease.get("holder"))]
+        if safe and kind == "compacting" and not wanted:
+            safe, why = False, "nobody else waits for it"      # a build between two saves must not lose its lease
         if not safe:
             o["state"] = kind            # the reaper releases it once it becomes safe and someone waits
+            o["state_epoch"] = time.time()
             S.save(queue_path(), q)
             return False, why
         ok = yield_lease(q, env, lease, kind)

@@ -2801,7 +2801,9 @@ def cmd_startup(a):
     try:
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import storage as st
-        r = st.preflight(project, st.load_policy())
+        # Duplicates are informational and hash every same-size large file of every production (10 min on
+        # 2026-12-24): `storage.py preflight` and housekeeping report them, startup never waits for them.
+        r = st.preflight(project, st.load_policy(), scan_duplicates=False)
         i, v = r["internal"], r["vault"]
         print(f"internal    : {i['free_gb']:.1f} GB free — {i['tier'].upper()}")
         print(f"vault       : {v['state']}" + (f" — {v['why']}" if v.get("why") else ""))

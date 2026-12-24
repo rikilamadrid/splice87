@@ -222,6 +222,44 @@ class MeasuredIsNotHeard(Base):
         self.assertEqual(m["verify_export"]["verdict"], "ERROR")
         self.assertIn("error", m["audio_qa"])
 
+    def test_declared_frame_rate_and_blacks_reach_the_technical_check(self):
+        seen = []
+        with mock.patch.object(G, "run_tool", lambda args, timeout: (seen.append([str(a) for a in args]), (1, ""))[1]):
+            G.measure(self.proof, self.root / "m", "youtube", fps=25, black_ok=["1-2", "4-5.5"])
+            G.measure(self.proof, self.root / "m", "youtube")
+        verify = [a for a in seen if a[0].endswith("verify_export.py")]
+        self.assertEqual(verify[0][-6:], ["--fps", "25", "--black-ok", "1-2", "--black-ok", "4-5.5"])
+        self.assertNotIn("--fps", verify[1])
+
+    def test_a_declared_black_still_needs_an_eye_on_this_export(self):
+        self.pass_proof()
+        self.attest_all(self.cut, "cut")
+        rec = self.gate(self.cut, "cut", fps=25, black_ok=["2-3"])
+        self.assertEqual([m[:12] for m in rec["missing"]], ["look at 0:02"])
+        run("attest", "--project", self.root, "--export", self.cut, "--flag", "2.5", "--evidence",
+            "at 0:02 listened twice on headphones, nothing wrong there")
+        self.assertEqual(self.gate(self.cut, "cut", black_ok=["2-3"])["verdict"], "REFUSED", "listening is not looking")
+        run("attest", "--project", self.root, "--export", self.cut, "--look", "2.5", "--evidence",
+            "at 0:02 the picture fades to black before the title, as designed")
+        rec = self.gate(self.cut, "cut", fps=25, black_ok=["2-3"])
+        self.assertEqual(rec["verdict"], "PASS", rec["missing"])
+        self.assertEqual(rec["declared"], {"fps": 25, "black_ok": ["2-3"]})
+        with self.assertRaises(SystemExit):
+            self.gate(self.cut, "cut", black_ok=["3-2"])
+
+    @unittest.skipUnless(FFMPEG, "ffmpeg needed")
+    def test_a_25_fps_film_passes_only_with_its_blacks_declared(self):
+        film = self.root / "film25.mp4"
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
+                        "testsrc2=size=1920x1080:rate=25:duration=6,drawbox=c=black:t=fill:enable='between(t,1,1.6)+between(t,3,3.6)'",
+                        "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", str(film)], check=True)
+        def fails(**kw):
+            return [f for f in G.measure(film, self.root / "m25", "youtube", **kw)["verify_export"]["fails"]
+                    if f.startswith(("frame rate", "black"))]
+        self.assertEqual(len(fails()), 3)
+        self.assertEqual(len(fails(fps=25, black_ok=["1-1.7"])), 1, "the undeclared black still fails")
+        self.assertEqual(fails(fps=25, black_ok=["1-1.7", "3-3.7"]), [])
+
     def test_technical_fail_blocks(self):
         self.attest_all(self.proof, "proof")
         bad = dict(CLEAN, verify_export={"verdict": "FAIL", "fails": ["true peak: -0.3 dBTP"]})

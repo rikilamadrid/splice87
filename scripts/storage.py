@@ -1341,7 +1341,7 @@ def production_root_findings(root, probe=None):
 
 
 def preflight(root, pol, extra_productions=(), minutes=None, res="1920x1080", vault_config=None, inspector=None,
-              dup_min_mb=100, home=None, locator=None, roots_probe=None):
+              dup_min_mb=100, home=None, locator=None, roots_probe=None, scan_duplicates=True):
     internal = disk(internal_volume())
     t = pol["tiers_gb"]
     tier = tier_of(internal["free_gb"], t)
@@ -1350,7 +1350,7 @@ def preflight(root, pol, extra_productions=(), minutes=None, res="1920x1080", va
     est = production_estimate(root, pol, minutes, res)
     vroot = Path(v["root"]) if v["state"] == "connected" else None
     roots = productions([root, *extra_productions], pol.get("production_roots") or [])
-    dups = find_duplicates(roots, dup_min_mb * 1024 * 1024, vroot)
+    dups = find_duplicates(roots, dup_min_mb * 1024 * 1024, vroot) if scan_duplicates else []
     paths = paths_check(root, pol, home)
     offline = missing_references(root)
     blockers, notes = [], []

@@ -6,6 +6,23 @@ All notable changes to SPLICE87 (formerly Film Editor), by Lamadrid Labs. The fo
 - **MINOR**: new backward-compatible capabilities and integrations.
 - **MAJOR**: breaking changes, with migration instructions.
 
+## Unreleased
+
+From the NS001 closeout (a 25 fps essay film; evidence in the production's retrospective).
+
+### Fixed
+
+- **The review gate can pass a film that is not 30 fps or has intended blacks.** `review_gate.py check` takes `--fps` and
+  `--black-ok START-END`, hands them to `verify_export.py` and records them. The defaults are unchanged, an undeclared
+  black still fails, and a declared one needs an `attest --look` on that exact export.
+- **Compaction no longer takes Premiere away from a running build.** `adobe_scheduler.py precompact` keeps the lease while
+  no other production waits, and a Premiere change after the compaction makes the holder active again.
+- **`session.py startup` no longer hashes every production's large files** before it says READY (over 10 minutes on a full
+  drive). `storage.py preflight` and housekeeping still report duplicates.
+- **A Voice Lab batch that cannot work stops at once.** Before loading, `voice_lab.py` names macOS `._*` companion files and
+  a missing or empty speech tokenizer. The worker stops when a model part is not loaded, or when nothing has worked and
+  the same error comes twice, instead of repeating it for every take.
+
 ## 1.38.0 — 2026-12-24
 
 Release notes: [docs/releases/1.38.0.md](docs/releases/1.38.0.md).

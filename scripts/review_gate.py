@@ -20,6 +20,7 @@ re-implements none of them. It adds three things they could not enforce on their
      it a studio-wide place (`lessons promote` refuses before that): success must not become a template.
 
     review_gate.py check --project ROOT --export FILE --kind proof|cut|final [--platform youtube|reel|none]
+                         [--fps 25] [--black-ok START-END ...]   (declared, recorded; every black still needs a look)
                          [--proof-max 90] [--skip-measure REASON] [--json]
     review_gate.py attest --project ROOT --export FILE (--lesson ID | --flag SECONDS) --evidence "..." [--by NAME]
     review_gate.py approve-proof --project ROOT --export FILE --by NAME --basis "their words"
@@ -255,7 +256,7 @@ def run_tool(args, timeout):
     return p.returncode, (p.stdout + p.stderr)[-2000:]
 
 
-def measure(export, out, platform, timeout=3600):
+def measure(export, out, platform, timeout=3600, fps=None, black_ok=()):
     """verify_export.py (technical FAILs), audio_qa.py (high-severity candidates for a human ear) and picture_qa.py
     (high-severity candidates for an eye)."""
     out.mkdir(parents=True, exist_ok=True)
@@ -265,7 +266,8 @@ def measure(export, out, platform, timeout=3600):
     aq = out / "audio" / f"{Path(export).stem}.audio-qa.json"
     for stale in (qa, aq):          # an earlier run (other platform) must not stand in for a tool that failed now
         stale.unlink(missing_ok=True)
-    rc, log = run_tool([HERE / "verify_export.py", export, out / "verify", "--platform", vplat], timeout)
+    declared = (["--fps", f"{fps:g}"] if fps else []) + [x for r in black_ok for x in ("--black-ok", r)]
+    rc, log = run_tool([HERE / "verify_export.py", export, out / "verify", "--platform", vplat, *declared], timeout)
     try:
         doc = json.loads(qa.read_text())
         fails = [f"{r['check']}: {r['detail']}" for r in doc.get("results", []) if r.get("level") == "FAIL"]
@@ -299,7 +301,20 @@ def measure(export, out, platform, timeout=3600):
 
 # ---------------------------------------------------------------- the gate
 
-def evaluate(root, export, kind, platform="none", proof_max=90.0, skip_measure=None, measured=None):
+def black_range(text):
+    """START-END in seconds, as verify_export.py reads it."""
+    s, _, e = str(text).partition("-")
+    try:
+        s, e = float(s), float(e)
+    except ValueError:
+        raise SystemExit(f"--black-ok takes a range START-END in seconds (for example 0-2.6), not {text!r}") from None
+    if not 0 <= s < e:
+        raise SystemExit(f"--black-ok {text}: the end must come after the start")
+    return s, e
+
+
+def evaluate(root, export, kind, platform="none", proof_max=90.0, skip_measure=None, measured=None, fps=None,
+             black_ok=()):
     """Everything the gate decides, as data. `measured` lets a caller (or a test) supply the measurement result."""
     root, export = Path(root), Path(export)
     if not export.is_file():
@@ -337,7 +352,8 @@ def evaluate(root, export, kind, platform="none", proof_max=90.0, skip_measure=N
         missing.append(f"not measured ({skip_measure}): the gate cannot pass on an unmeasured export")
         m = {"verify_export": None, "audio_qa": None, "flags": []}
     else:
-        m = measured if measured is not None else measure(export, gate_dir(root) / "measure" / digest[:12], platform)
+        m = measured if measured is not None else measure(export, gate_dir(root) / "measure" / digest[:12], platform,
+                                                             fps=fps, black_ok=black_ok)
         ve = m.get("verify_export") or {}
         for f in ve.get("fails", []):
             missing.append(f"technical: {f}")
@@ -363,6 +379,18 @@ def evaluate(root, export, kind, platform="none", proof_max=90.0, skip_measure=N
             verb, sensed = ("look", "saw") if look else ("listen", "heard")
             missing.append(f"{verb} at {fmt_t(fl['t'])}: {fl['kind']} — {fl['detail']} "
                            f"(attest --{'look' if look else 'flag'} {fl['t']} --evidence 'what you {sensed}')")
+
+    # a declared black is only a claim until somebody looked at it in this very export
+    if fps:
+        notes.append(f"frame rate declared for this film: {fps:g} fps")
+    for r in black_ok:
+        s, e = black_range(r)
+        seen = [a for a in heard if a.get("sense") == "look" and s - LOOK_TOLERANCE_S <= float(a["flag"]) <= e + LOOK_TOLERANCE_S]
+        if seen:
+            notes.append(f"intended black {r} s, looked at by {seen[-1].get('by')}: {seen[-1]['evidence']}")
+        else:
+            missing.append(f"look at {fmt_t(s)}: declared as an intended black ({r} s) "
+                           f"(attest --look {s:g} --evidence 'what you saw')")
 
     # 3. lessons
     reg = load_register()
@@ -392,7 +420,7 @@ def evaluate(root, export, kind, platform="none", proof_max=90.0, skip_measure=N
     verdict = "PASS" if not missing else "REFUSED"
     return {"schema": SCHEMA, "kind": "splice87/review-gate", "gate": kind, "verdict": verdict, "at": now(),
             "production": production, "export": str(export), "sha256": digest, "duration_s": length,
-            "platform": platform, "missing": missing, "open": open_items, "notes": notes, "lessons": lessons,
+            "platform": platform, "declared": {"fps": fps, "black_ok": list(black_ok)}, "missing": missing, "open": open_items, "notes": notes, "lessons": lessons,
             "measurement": {k: v for k, v in m.items() if k != "flags"}, "audio_flags": m.get("flags", []),
             "attestations": len(att)}
 
@@ -415,7 +443,8 @@ def render_md(rec):
 
 
 def cmd_check(a):
-    rec = evaluate(a.project, a.export, a.kind, a.platform, a.proof_max, a.skip_measure)
+    rec = evaluate(a.project, a.export, a.kind, a.platform, a.proof_max, a.skip_measure,
+                   fps=a.fps, black_ok=a.black_ok)
     path = gate_record_path(a.project, rec["sha256"], a.kind)
     write_atomic(path, json.dumps(rec, indent=1, ensure_ascii=False) + "\n")
     write_atomic(path.with_suffix(".md"), render_md(rec))
@@ -677,6 +706,9 @@ def main(argv=None):
     c.add_argument("--project", required=True); c.add_argument("--export", required=True)
     c.add_argument("--kind", choices=KINDS, required=True)
     c.add_argument("--platform", choices=("youtube", "reel", "square", "none"), default="none")
+    c.add_argument("--fps", type=float, help="the film's own frame rate when it is not the platform default (30)")
+    c.add_argument("--black-ok", action="append", default=[], metavar="START-END",
+                   help="an intended black, seconds (repeatable); it still needs `attest --look` on this export")
     c.add_argument("--proof-max", type=float, default=90.0, help="longest a proof may be, seconds (default 90)")
     c.add_argument("--skip-measure", metavar="REASON", help="record why it was not measured; the gate then refuses")
     c.add_argument("--json", action="store_true")
