@@ -62,6 +62,7 @@ GATE_DIR = ".film-editor/review-gate"
 TIMESTAMP = re.compile(r"\b\d{1,2}:\d{2}(?::\d{2})?(?:\.\d+)?\b|\b\d+(?:\.\d+)?\s?s\b")
 MIN_EVIDENCE = 25
 FLAG_TOLERANCE_S = 2.0
+LOOK_TOLERANCE_S = 0.5
 SEED = SKILL / "assets" / "templates" / "lessons.example.json"
 
 
@@ -290,7 +291,7 @@ def measure(export, out, platform, timeout=3600):
         res["flags"] += [{"t": f["t"], "t_end": f["t_end"], "kind": f["kind"], "detail": f["detail"], "sense": "look"}
                          for f in doc["findings"] if f["level"] == "high"]
         res["picture_qa"] = {"notes": sum(f["level"] == "note" for f in doc["findings"]), "report": str(pq),
-                             "not_judged": doc["not_judged"]}
+                             "vision": doc["vision_samples"] > 0, "not_judged": doc["not_judged"]}
     except (OSError, ValueError, KeyError, TypeError):
         res["picture_qa"] = {"error": f"picture_qa.py exit {rc}: {log[-400:]}"}
     return res
@@ -323,8 +324,8 @@ def evaluate(root, export, kind, platform="none", proof_max=90.0, skip_measure=N
         if waiver:
             notes.append(f"PROOF WAIVED by {waiver['by']} ({waiver['at'][:10]}): {waiver['reason']} "
                          f"— proof on file: {Path(waiver['proof']).name}")
-        elif lacking := [c for c in COVERS if c not in covered and not (c == "story" and p["approvals"] and all(
-                a.get("asked", 1) < SINCE_STORY for a in p["approvals"]))]:
+        elif lacking := [c for c in COVERS if c not in covered and not (c == "story" and {"hook", "music", "identity"} <= {
+                x for a in p["approvals"] if a.get("asked", 1) < SINCE_STORY for x in a.get("covers", [])})]:
             lacking = ", ".join(lacking)
             missing.append(f"no approved proof covers: {lacking}. Gate a short proof (--kind proof), show it, and "
                            f"record the director's word with approve-proof (or waive-proof, which still names a proof)")
@@ -348,16 +349,20 @@ def evaluate(root, export, kind, platform="none", proof_max=90.0, skip_measure=N
             missing.append(f"picture not examined: {pq['error']}")
         elif pq.get("notes"):
             notes.append(f"{pq['notes']} smaller picture notes (text size and time, cut faces, repeats): {pq['report']}")
+        if pq.get("vision") is False:
+            notes.append("NOT CHECKED here: text over faces, reading time, text size and cut faces (no Apple Vision)")
         for w in aq.get("whole_file_high", []):
             open_items.append(f"audio (whole file): {w}")
 
     att = attestations(root, digest)
     heard = [a for a in att if a.get("flag") is not None]
     for fl in m.get("flags", []):
-        if not any(abs(float(a["flag"]) - fl["t"]) <= FLAG_TOLERANCE_S for a in heard):
-            verb, sensed = ("look", "saw") if fl.get("sense") == "look" else ("listen", "heard")
+        look = fl.get("sense") == "look"          # having listened there says nothing about the picture, nor the reverse
+        near = LOOK_TOLERANCE_S if look else FLAG_TOLERANCE_S
+        if not any(abs(float(a["flag"]) - fl["t"]) <= near and (a.get("sense") == "look") == look for a in heard):
+            verb, sensed = ("look", "saw") if look else ("listen", "heard")
             missing.append(f"{verb} at {fmt_t(fl['t'])}: {fl['kind']} — {fl['detail']} "
-                           f"(attest --flag {fl['t']} --evidence 'what you {sensed}')")
+                           f"(attest --{'look' if look else 'flag'} {fl['t']} --evidence 'what you {sensed}')")
 
     # 3. lessons
     reg = load_register()
@@ -441,10 +446,12 @@ def cmd_attest(a):
         reg = load_register()
         find_lesson(reg, a.lesson)
         rec["lesson"] = a.lesson
+    elif a.look is not None:
+        rec.update(flag=float(a.look), sense="look")
     else:
         rec["flag"] = float(a.flag)
     append_jsonl(gate_dir(a.project) / "attestations.jsonl", rec)
-    print(f"attested {a.lesson or 'flag at ' + fmt_t(a.flag)} for {export.name} ({rec['sha256'][:12]})")
+    print(f"attested {a.lesson or 'flag at ' + fmt_t(rec['flag'])} for {export.name} ({rec['sha256'][:12]})")
     return 0
 
 
@@ -677,7 +684,8 @@ def main(argv=None):
     t = sub.add_parser("attest", help="record what was heard or seen, bound to the export's SHA-256")
     t.add_argument("--project", required=True); t.add_argument("--export", required=True)
     g = t.add_mutually_exclusive_group(required=True)
-    g.add_argument("--lesson"); g.add_argument("--flag", type=float, help="time (s) of a flag you listened to or looked at")
+    g.add_argument("--lesson"); g.add_argument("--flag", type=float, help="time (s) of an audio flag you listened to")
+    g.add_argument("--look", type=float, help="time (s) of a picture flag you looked at")
     t.add_argument("--evidence", required=True, help="what you heard/saw, with times (e.g. 'at 0:41 the wind...')")
     t.add_argument("--by", default="agent")
 

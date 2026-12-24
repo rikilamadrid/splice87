@@ -982,6 +982,7 @@ class Levels(unittest.TestCase):
         off, _ = nf.correction({"I": -17.2, "TP": 0.0}, -16.5, -2, 0.5)
         self.assertAlmostEqual(off, -2.0 - nf.PEAK_MARGIN)             # lands under the ceiling at the first correction
         self.assertEqual(nf.correction({"I": -19.3, "TP": -2.1}, -16.5, -2, 0.5)[0], 0.0)
+        self.assertEqual(nf.correction({"I": -17.2, "TP": -2.45}, -16.5, -2, 0.5)[0], 0.25)       # this one reaches the target
         self.assertLess(nf.correction({"I": -19.2, "TP": -1.9}, -16.5, -2, 0.5)[0], 0)      # over the ceiling: still fixed
 
 
@@ -1056,6 +1057,23 @@ class Finish(unittest.TestCase):
         self.out = self.out.with_name("Film_v08.mp4")
         self.finish("--correct", "export")
         self.assertEqual(self.exports_asked(), 2)
+
+    def test_a_copy_never_replaces_a_file_or_changes_the_channels(self):
+        src, out = self.tmp / "a.mov", self.tmp / "b.mov"
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=160x90:duration=1", "-f", "lavfi", "-i",
+                        "anoisesrc=duration=1", "-ac", "6", "-c:a", "pcm_s16le", str(src)], check=True)
+        self.assertEqual(nf.gain_copy(src, out, -1)[0], None)
+        self.assertFalse(out.exists())
+        out.write_text("someone else's")
+        with self.assertRaises(nf.BuildError):
+            nf.gain_copy(src, out, -1)
+        self.assertEqual(out.read_text(), "someone else's")
+
+    def test_an_uncounted_export_is_still_delivered(self):
+        (self.tmp / "home" / "review-gate-events.jsonl").mkdir()
+        rc, out, err = self.finish()
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("not counted", err)
 
     def test_the_review_gate_runs_on_the_delivered_file_and_only_reports(self):
         self.out = self.out.with_suffix(".mp4")

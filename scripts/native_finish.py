@@ -107,7 +107,8 @@ def correction(measured, target, tp_max, tol):
     if measured["TP"] + off > tp_max:
         limited = tp_max - measured["TP"]
         note = f"true peak limits the offset to {limited:+.2f} dB of the {off:+.2f} dB needed"
-        if measured["TP"] <= tp_max and limited <= tol:
+        reached = measured["I"] + limited - PEAK_MARGIN
+        if measured["TP"] <= tp_max and (limited <= PEAK_MARGIN or (limited <= tol and reached < target - tol)):
             return 0.0, note                     # inside the ceiling already: what is left is not worth a new export
         off = limited - PEAK_MARGIN
     return (0.0 if abs(off) < 0.05 else round(off, 2)), note
@@ -117,7 +118,12 @@ def gain_copy(src, out, off):
     """OUT = SRC with OFF dB on the sound and the same picture, or None (and why) when Premiere has to export again."""
     if src.suffix.lower() not in (".mp4", ".mov", ".m4v"):
         return None, "not an MP4/MOV export"
+    if out.exists() or out.is_symlink():
+        raise BuildError(f"{out} appeared during the run: exports are never overwritten", 1)
     try:
+        sound = audio_master.probe(src)["audio"] or {}
+        if sound.get("codec") != "aac" or (sound.get("channels") or 0) > 2:
+            return None, f"its sound is {sound.get('codec')}, {sound.get('channels')} channels: not a stereo AAC delivery"
         audio_master.encode(src, out, f"volume={off:.2f}dB", "320k")
         picture = audio_master.video_md5(src)
         if picture and picture == audio_master.video_md5(out):
@@ -428,11 +434,14 @@ def main(argv=None):
                   probe=probe(out), sha256=file_sha256(out), native_sequence=native, finished_at=time.strftime("%Y-%m-%dT%H:%M:%S"),
                   note="Measured only. Nobody has listened: the heard verdict is the director's.", **guided_qa)
         Path(f"{out}.qa.json").write_text(json.dumps(qa, indent=1) + "\n")
-        import review_gate
-        review_gate.append_jsonl(review_gate.data_home() / "review-gate-events.jsonl",
-                                 {"at": review_gate.now(), "event": "export", "sha256": qa["sha256"], "gate": a.gate,
-                                  "production": review_gate.production_name(a.gate_project or a.project),
-                                  "full_exports": exports, "seconds": round(time.monotonic() - started)})
+        try:                                    # the count is for the studio; the film is delivered either way
+            import review_gate
+            review_gate.append_jsonl(review_gate.data_home() / "review-gate-events.jsonl",
+                                     {"at": review_gate.now(), "event": "export", "sha256": qa["sha256"], "gate": a.gate,
+                                      "production": review_gate.production_name(a.gate_project or a.project),
+                                      "full_exports": exports, "seconds": round(time.monotonic() - started)})
+        except Exception as e:  # noqa: BLE001
+            print(f"native_finish: the export was not counted ({e})", file=sys.stderr)
         print(json.dumps({k: qa[k] for k in ("final", "gain_applied_db", "full_exports", "loudness_ok", "true_peak_ok", "notes")}))
         if a.gate != "none":
             review(a, out)

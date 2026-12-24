@@ -115,6 +115,7 @@ class ProofBeforeProduction(Base):
         doc = G.proofs(self.root)
         for a in doc["approvals"]:
             del a["asked"]                                # as recorded before the story was asked for
+        doc["approvals"].append({**doc["approvals"][0], "covers": ["music"], "asked": G.SINCE_STORY})
         G.save_proofs(self.root, doc)
         self.assertEqual(self.gate(self.cut, "cut")["verdict"], "PASS")
 
@@ -127,7 +128,12 @@ class ProofBeforeProduction(Base):
         self.assertEqual(len(rec["missing"]), 1)
         self.assertTrue(rec["missing"][0].startswith("look at 0:02"), rec["missing"])
         run("attest", "--project", self.root, "--export", self.cut, "--flag", "2.0", "--evidence",
+            "at 0:02 listened twice on headphones, nothing wrong there")
+        self.assertEqual(self.gate(self.cut, "cut", measured=found)["verdict"], "REFUSED", "listening is not looking")
+        run("attest", "--project", self.root, "--export", self.cut, "--look", "2.0", "--evidence",
             "at 0:02 the panel is a deliberate wipe, seen frame by frame")
+        blind = {**CLEAN, "picture_qa": {"vision": False}}
+        self.assertTrue(any("NOT CHECKED" in n for n in self.gate(self.cut, "cut", measured=blind)["notes"]))
         self.assertEqual(self.gate(self.cut, "cut", measured=found)["verdict"], "PASS")
         failed = {**CLEAN, "picture_qa": {"error": "no decoder"}}
         self.assertTrue(any("picture not examined" in m for m in self.gate(self.cut, "cut", measured=failed)["missing"]))

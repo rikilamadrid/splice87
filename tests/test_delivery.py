@@ -4,6 +4,8 @@ Synthetic media made with ffmpeg; no personal material.
 
     python3 tests/test_delivery.py
 """
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -12,6 +14,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SKILL = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SKILL / "scripts"))
@@ -603,7 +606,80 @@ class FinalApproval(Package):
         rec_path.write_text(json.dumps(rec))
         self.assertIn("never told to the director", self.problems()[0])
 
-    def test_technical_failures_runtime_caps_and_rejected_media_are_not_the_approvals_to_settle(self):
+    def change_review(self, change):
+        path = self.root / self.pkg()["creative_review"]["record"]
+        rec = json.loads(path.read_text())
+        change(rec)
+        path.write_text(json.dumps(rec))
+
+    def test_another_fault_under_the_same_id_is_a_new_finding(self):
+        self.assertTrue(self.approve()["ok"])
+        self.change_review(lambda r: r["observations"]["framing"].update(notes="a head is cut at 0:00.5"))
+        self.assertIn("a head is cut", self.problems()[0])
+        self.assertTrue(self.approve()["ok"])
+        self.change_review(lambda r: r["director_requirements"]["R2"].update(
+            status="fail", basis="creative-review", at=[0.2], notes="the opening is loud"))
+        self.assertIn("R2 violated", self.problems()[0])
+
+    def test_an_instruction_given_after_the_approval_is_not_accepted_in_advance(self):
+        self.assertTrue(self.approve()["ok"])
+        self.intent.main(["add", "--project", str(self.root), "--kind", "pacing", "--hard", "--text", "add the harbour"])
+        self.assertIn("R3 cannot be verified", self.problems()[0])
+
+    def test_damaged_entries_and_rejected_media_nobody_could_look_for_stay_open(self):
+        import splice
+        clip = self.root / "rejected.mov"
+        clip.write_bytes(b"rejected" * 100)
+        self.intent.main(["add", "--project", str(self.root), "--kind", "exclusion", "--hard", "--text", "not that clip",
+                          "--media", str(clip)])
+        plan = self.root / "editing/final-plan.json"
+        plan.write_text(json.dumps({"video": [{"id": "x", "path": str(self.root / "gone.mov"), "t0": 0, "t1": 1}]}))
+        r = self.approve()
+        self.assertTrue(any("R3 cannot be verified" in x for x in r["problems"]), r["problems"])
+        plan.write_text(json.dumps({"video": []}))
+        self.assertTrue(self.approve()["ok"])
+        for target in ("oops", {"media": "oops"}, {"media": {"sha256": "short"}}):
+            with self.subTest(target):
+                splice.update_brief(self.root, lambda d: self.intent.ledger(d)["items"][2].update(target=target))
+                self.assertFalse(self.approve()["ok"])
+
+    def test_facts_that_failed_refuse_the_approval_or_stay_open_never_accepted(self):
+        import fact_check
+
+        def contradicted(*a, **k):
+            return {"findings": [{"class": "contradiction", "code": "date", "severity": "fail", "message": "the date is wrong"}],
+                    "exceptions": []}
+        p = self.pkg()
+        (self.root / "editing/facts-inventory.json").write_text("{}")
+        p["factual_integrity"] = {"plan": "editing/final-plan.json", "inventory": "editing/facts-inventory.json"}
+        self.write(p)
+        with mock.patch.object(fact_check, "check", contradicted):
+            r = self.approve()
+            self.assertTrue(any("the date is wrong" in x for x in r["problems"]), r["problems"])
+            self.assertNotIn("director_acceptance", self.pkg())
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                D.main(["approve", "--project", str(self.root), "--by", "Director", "--statement", "approved",
+                        "--disclosed", "message of 23 December", "--archive", "archive it"])
+            r = self.problems()[1]
+        self.assertIn("STILL OPEN (factual verification)", out.getvalue())
+        self.assertIn("the date is wrong", [x["finding"] for x in r["open_findings"]])
+        self.assertNotIn("the date is wrong", str(r["accepted_exceptions"]))
+
+    def test_without_a_final_approval_a_failed_section_still_blocks_as_before(self):
+        text, r = self.problems()
+        self.assertIn("framing: the reviewer failed it", text)
+        self.assertIn("R1 cannot be verified", text)
+        self.assertEqual(r["accepted_exceptions"], [])
+
+    def test_a_hand_written_approval_needs_the_disclosure_too(self):
+        self.approve()
+        p = self.pkg()
+        p["director_acceptance"]["creative_approval"]["disclosed"] = " "
+        self.write(p)
+        self.assertFalse(self.problems()[1]["ok"])
+
+    def test_technical_failures_and_runtime_caps_are_not_the_approvals_to_settle(self):
         qa = self.root / "exports/qa/instagram.qa.json"
         before, package = qa.read_text(), self.pkg_path.read_text()
         qa.write_text(json.dumps({"results": [{"level": "FAIL", "check": "true peak"}]}))
@@ -638,6 +714,10 @@ class FinalApproval(Package):
                                  json.dumps({"verdict": "REFUSED", "missing": ["x", "y"]}))
         self.assertIn("refused with 2 open point(s)", self.problems()[0])
         self.assertTrue(self.approve()["ok"], "the director saw it and approved it: accepted, and named")
+        review_gate.write_atomic(review_gate.gate_record_path(self.root, digest, "final"),
+                                 json.dumps({"verdict": "REFUSED", "missing": ["x", "technical: frozen picture at 0:01"]}))
+        self.assertIn("frozen picture", self.problems()[0])
+        self.assertFalse(self.approve()["ok"])
 
     def test_requirements_of_another_film_are_named_and_not_applied(self):
         film = self.pkg()["production"]

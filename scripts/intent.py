@@ -244,11 +244,19 @@ def cmd_add(a, supersedes=None):
                     raise SystemExit(f"{old_id} is a runtime cap. Supply the new --max-duration.")
                 if a.scope is None:
                     it["scope"] = old.get("scope") or "film"
-            old["status"] = "superseded"
-            old["superseded_by"] = it["id"]
-            old["history"].append({"at": now(), "event": "superseded", "by": it["id"], "said_by": a.said_by})
-            it["supersedes"] = old_id
-            for k in ("target", "films", "obsolete_for"):         # a newer wording keeps what it applies to
+            named = {film_key(f) for f in it.get("films", [])}
+            if named and not {film_key(f) for f in old.get("films") or [None]} <= named:
+                for f in it["films"]:             # new words for one film: the others keep the old ones
+                    old.setdefault("obsolete_for", []).append({"film": f, "at": now(), "basis": it["text"], "said_by": a.said_by})
+                old["history"].append({"at": now(), "event": "obsolete", "film": ", ".join(it["films"]), "by": it["id"],
+                                       "said_by": a.said_by})
+                it["replaces_here"] = old_id
+            else:
+                old["status"] = "superseded"
+                old["superseded_by"] = it["id"]
+                old["history"].append({"at": now(), "event": "superseded", "by": it["id"], "said_by": a.said_by})
+                it["supersedes"] = old_id
+            for k in ("target",) if named else ("target", "films", "obsolete_for"):   # a newer wording keeps its scope
                 if k not in it and k in old:
                     it[k] = old[k]
         items.append(it)
@@ -257,6 +265,7 @@ def cmd_add(a, supersedes=None):
     sp.update_brief(root, change)
     print(f"{out['id']} ({out['strength']} {out['kind']}): {out['text']}"
           + (f"  [supersedes {out['supersedes']}]" if out.get("supersedes") else "")
+          + (f"  [replaces {out['replaces_here']} for {', '.join(out['films'])} only]" if out.get("replaces_here") else "")
           + (f"\n  note: {out['note']}" if out.get("note") else ""))
     return 0
 
@@ -704,14 +713,14 @@ def check(root, uses, items, hashes, participants, level="planned"):
             or ("range" in tgt and not valid_source_range(tgt["range"]))
         )
         if it.get("malformed") or malformed_target:
-            r["status"] = "unverified"
+            r["status"], r["damaged"] = "unverified", True
             r["uncertain"].append("this ledger entry was hand-edited into a shape intent.py cannot check: "
                                   "re-record it with intent.py add or supersede")
         elif duration_cap(it):
             r["status"] = "unverified"
             r["uncertain"].append("measure the exact applicable media files with delivery.py check")
         elif it["kind"] in MEDIA_KINDS and "media" in tgt and not valid_digest(tgt["media"].get("sha256")):
-            r["status"] = "unverified" if it["kind"] == "exclusion" else "violated"
+            r["status"], r["damaged"] = "unverified" if it["kind"] == "exclusion" else "violated", True
             r["uncertain"].append("the requirement's media has no recorded identity (size + SHA-256): re-record it "
                                   "with intent.py supersede --media FILE")
         elif it["kind"] in MEDIA_KINDS and "media" in tgt:

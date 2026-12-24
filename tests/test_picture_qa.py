@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
@@ -81,18 +82,43 @@ class Text(unittest.TestCase):
         self.assertEqual(self.find(self.rows(2, [line("FRESH BREAD AND CAKES", [0.1, 0.3, 0.3, 0.05], c=0.5)])), {})
 
     def test_subtitles_follow_speech_in_one_language(self):
-        two = [line("We made it here, my friend!", [0.35, 0.82, 0.3, 0.05]), line("On est bien arrivés !", [0.36, 0.9, 0.28, 0.05])]
+        two = [line("The ferry leaves at seven!", [0.35, 0.82, 0.3, 0.05]), line("Le bac part à sept !", [0.36, 0.9, 0.28, 0.05])]
         self.assertNotIn("text-too-brief", self.find(self.rows(4, two)))
-        long = [line("because if your knee hurts I do not want to carry you all the way down", [0.1, 0.82, 0.8, 0.05])]
+        long = [line("unless the tide turns first nobody will reach the lighthouse before dark", [0.1, 0.82, 0.8, 0.05])]
         self.assertIn("characters a second", self.find(self.rows(3, long))["text-too-brief"]["detail"])
 
     def test_small_text_is_judged_on_the_delivered_size(self):
-        self.assertIn("text-too-small", self.find(self.rows(20, [line("REFUGE DU LAC", [0.1, 0.1, 0.1, 0.016])])))
-        self.assertNotIn("text-too-small", self.find(self.rows(20, [line("REFUGE DU LAC", [0.1, 0.1, 0.1, 0.03])])))
+        self.assertIn("text-too-small", self.find(self.rows(20, [line("HARBOUR GATE", [0.1, 0.1, 0.1, 0.016])])))
+        self.assertNotIn("text-too-small", self.find(self.rows(20, [line("HARBOUR GATE", [0.1, 0.1, 0.1, 0.03])])))
 
     def test_cut_faces(self):
         rows = [{"t": 0, "faces": [[0.4, 0.0, 0.1, 0.2, 0.9]]}, {"t": 9, "faces": [[0.4, 0.2, 0.1, 0.2, 0.9]]}]
         self.assertEqual([(f["t"], f["kind"]) for f in Q.face_findings(rows)], [(0, "face-cut")])
+
+
+class Vision(unittest.TestCase):
+    """The helper is replaced by a script: what matters is what is believed when it fails."""
+
+    def run_with(self, body):
+        with tempfile.TemporaryDirectory() as d:
+            exe = Path(d) / "vision"
+            exe.write_text(f"#!{sys.executable}\nimport json, sys\nc, p, a, b, fps, _ = open(sys.argv[1]).read().split('\\t')\n"
+                           "t, out = float(a), open(sys.argv[2], 'w')\nwhile t <= float(b):\n"
+                           f"    row = {{'t': t, 'faces': [], 'text': []}}\n    {body}\n"
+                           "    out.write(json.dumps(row) + '\\n')\n    t += 1 / float(fps)\n")
+            exe.chmod(0o755)
+            with mock.patch("swift_tools.compiled", lambda *a, **k: str(exe)):
+                return Q.vision(Path(d) / "film.mp4", 65.3)
+
+    def test_every_sample_once_across_the_parallel_parts(self):
+        times = [r["t"] for r in self.run_with("pass")]
+        self.assertEqual(times, [i / 2 for i in range(len(times))])
+        self.assertGreater(times[-1], 64.5)
+
+    def test_frames_vision_could_not_read_are_not_frames_without_faces(self):
+        for body in ("row['failed'] = True", "sys.exit(3)", "sys.exit(0)"):
+            with self.subTest(body), self.assertRaises(Q.QAError):
+                self.run_with(body)
 
 
 class Pictures(unittest.TestCase):
@@ -132,6 +158,17 @@ class Command(unittest.TestCase):
             self.assertEqual(rep["since"]["changed"], [])
             self.assertTrue(any("Vision did not run" in x for x in rep["not_judged"]))
             self.assertIn("Not judged by this tool", (Path(d) / "film.picture-qa.md").read_text())
+            half = Path(d) / "half.mkv"
+            subprocess.run(["ffmpeg", "-v", "error", "-i", str(film), "-c", "copy", str(half)], check=True)
+            half.write_bytes(half.read_bytes()[:half.stat().st_size // 2])
+            p = subprocess.run([sys.executable, str(SCRIPTS / "picture_qa.py"), str(half), "--out", d, "--no-vision"],
+                               capture_output=True, text=True)
+            self.assertEqual(p.returncode, 1, "half a film is not a clean film")
+            variable = Path(d) / "vfr.mp4"
+            subprocess.run(["ffmpeg", "-v", "error", "-i", str(film), "-vf", "select='gt(t,1.9)+not(mod(n,5))'", "-fps_mode", "vfr",
+                            str(variable)], check=True)
+            rep = Q.inspect(variable, use_vision=False)
+            self.assertAlmostEqual(next(f["t"] for f in rep["findings"] if f["level"] == "high"), 2.0, delta=0.15)
             broken = Path(d) / "no.mp4"
             broken.write_bytes(b"x")
             self.assertEqual(subprocess.run([sys.executable, str(SCRIPTS / "picture_qa.py"), str(broken), "--out", d],

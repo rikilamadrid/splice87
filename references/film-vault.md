@@ -112,7 +112,7 @@ gate refuses it; see `storage.md`).
   file referenced now is skipped), re-verifies each file and moves it to the source volume's Trash (`--trash-dir` to
   choose one); use `--permanent` only on explicit request.
 - One closeout reads the archive once. `archive`, `reclaim-plan` and `lifecycle.py set local-cleanup|archived` share the
-  archive's journal of digests: a file is read again only if its size, dates or inode changed since it was hashed
+  archive's journal of digests: a file is read again only if its size, dates or inode changed since it was hashed, and always on exFAT, FAT and network volumes, which cannot show that
   (`lifecycle.py ... --full-rehash` reads everything). `reclaim-apply` still re-reads every file it moves.
 - Links to installed skills (`.claude/skills/...`) inside a project are not part of the film: they are recorded and not
   followed.

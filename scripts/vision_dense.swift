@@ -37,7 +37,8 @@ for line in try String(contentsOfFile: a[1], encoding: .utf8).split(separator: "
                 let hr = VNDetectHumanRectanglesRequest(); hr.upperBodyOnly = false
                 let fr = VNDetectFaceRectanglesRequest(); let fq = VNDetectFaceCaptureQualityRequest()
                 let h = VNImageRequestHandler(cgImage: img, options: [:])
-                try? h.perform([hr, fr])
+                var failed = false                   // a frame Vision could not read is not a frame without faces
+                do { try h.perform([hr, fr]) } catch { failed = true }
                 if let f = fr.results, !f.isEmpty { fq.inputFaceObservations = f; try? h.perform([fq]) }
                 let humans = (hr.results ?? []).map { b -> [Double] in
                     let r = b.boundingBox; return [r4(r.minX), r4(1 - r.maxY), r4(r.width), r4(r.height)] }
@@ -48,13 +49,14 @@ for line in try String(contentsOfFile: a[1], encoding: .utf8).split(separator: "
                                           "humans": humans, "faces": faces]
                 if wantText {
                     let tr = VNRecognizeTextRequest(); tr.recognitionLevel = .accurate; tr.usesLanguageCorrection = false
-                    try? h.perform([tr])
+                    do { try h.perform([tr]) } catch { failed = true }
                     rec["text"] = (tr.results ?? []).compactMap { o -> [String: Any]? in
                         guard let top = o.topCandidates(1).first, top.confidence >= 0.4 else { return nil }
                         let r = o.boundingBox
                         return ["s": top.string, "c": Double(top.confidence),
                                 "box": [r4(r.minX), r4(1 - r.maxY), r4(r.width), r4(r.height)]] }
                 }
+                if failed { rec["failed"] = true }
                 if let d = try? JSONSerialization.data(withJSONObject: rec) { out.write(d); out.write("\n".data(using: .utf8)!) }
             }
         }

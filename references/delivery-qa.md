@@ -167,8 +167,8 @@ approvals (`story_review.py approve-artifact`) or definitive delivery; run those
    director's call and still names a short proof; every later report shows the waiver.
 2. **Measured is not heard.** Each high-severity `audio_qa.py` flag needs `attest --flag SECONDS --evidence "what you
    heard"`, and each hard lesson needs `attest --lesson ID` with evidence that cites times. Attestations bind to the
-   export's SHA-256: a new export starts with none. Each high-severity `picture_qa.py` finding is answered the same way
-   after looking at that second.
+   export's SHA-256: a new export starts with none. Each high-severity `picture_qa.py` finding needs `attest --look SECONDS`:
+   having listened there does not answer it.
 3. **Lessons compound.** The register (`FILM_EDITOR_HOME/lessons.json`, seeded by `lessons init` from
    `assets/templates/lessons.example.json`) holds studio quality floors, not techniques. A director correction is
    `lessons recur ID` when a lesson covers it (a recurrence after a lesson was written is the clearest sign a rule is

@@ -73,18 +73,18 @@ def probe(path):
         raise QAError(f"{path}: not a readable video ({p.stderr.strip()[-200:] or e})") from None
 
 
-def cells(path):
-    """Every decoded frame as GRID luma bytes."""
+def cells(path, fps):
+    """The picture as GRID luma bytes at a constant FPS, so frame n is at n/fps also in a variable-rate file."""
     w, h = GRID
     p = subprocess.Popen(["ffmpeg", "-nostdin", "-v", "error", "-i", str(path), "-map", "0:v:0", "-vf",
-                          f"scale={w}:{h}:flags=area,format=gray", "-fps_mode", "passthrough", "-f", "rawvideo", "-"],
+                          f"fps={fps:.6f},scale={w}:{h}:flags=area,format=gray", "-fps_mode", "passthrough", "-f", "rawvideo", "-"],
                          stdout=subprocess.PIPE)
     try:
         while len(frame := p.stdout.read(w * h)) == w * h:
             yield frame
     finally:
         p.stdout.close()
-        if p.wait() and p.returncode > 0:
+        if p.wait():
             raise QAError(f"{path}: ffmpeg could not decode the picture")
 
 
@@ -106,6 +106,13 @@ def black_bands(frame):
         return n
     return {k: n for k, n in (("left", run(cols)), ("right", run(cols[::-1])),
                               ("top", run(rows)), ("bottom", run(rows[::-1]))) if n}
+
+
+def read_frames(path, fps, duration):
+    frames = list(cells(path, fps))
+    if len(frames) < 0.95 * duration * fps - 2:
+        raise QAError(f"{path}: only {len(frames)} of about {duration * fps:.0f} frames could be read: the file is damaged")
+    return frames
 
 
 def panel_findings(frames, fps):
@@ -213,7 +220,7 @@ def vision(path, duration, fps=VISION_FPS, jobs=VISION_JOBS):
             _, err = p.communicate()
             if p.returncode:
                 raise QAError(f"vision_dense failed: {err.decode(errors='replace')[-300:]}")
-            rows += [json.loads(x) for x in out.read_text().splitlines()]
+            rows += [r for x in out.read_text().splitlines() if not (r := json.loads(x)).get("failed")]
     if len(rows) < 0.8 * duration * fps:
         raise QAError(f"Vision read {len(rows)} of about {duration * fps:.0f} frames: not enough to judge the picture")
     return sorted(rows, key=lambda r: r["t"])
@@ -345,7 +352,7 @@ def clock(t):
 
 def inspect(path, use_vision=True, rows=None, against=None):
     w, h, fps, duration = probe(path)
-    frames = list(cells(path))
+    frames = read_frames(path, fps, duration)
     found = panel_findings(frames, fps) + repeated(frames, fps)
     skipped = []
     if rows is None and use_vision:
@@ -360,10 +367,10 @@ def inspect(path, use_vision=True, rows=None, against=None):
     found.sort(key=lambda f: (f["level"] != "high", f["t"]))
     since = None
     if against:
-        _, _, old_fps, _ = probe(against)
+        _, _, old_fps, old_duration = probe(against)
         if abs(old_fps - fps) > 0.01:
             raise QAError(f"--against runs at {old_fps:.2f} fps and the export at {fps:.2f}: not comparable frame by frame")
-        ranges = changes(list(cells(against)), frames, fps)
+        ranges = changes(read_frames(against, fps, old_duration), frames, fps)
         since = {"file": str(against), "changed": ranges, "changed_s": round(sum(b - a for a, b in ranges), 2)}
         for f in found:
             f["changed"] = any(f["t"] <= b and f["t_end"] >= a for a, b in ranges)

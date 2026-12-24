@@ -496,7 +496,7 @@ def _editable_problem(root, ep, master):
     return None
 
 
-def check(root, package=None):
+def check(root, package=None, *, _approving=False):
     """Everything the package lacks or gets wrong. Returns a report with ok, problems and what was verified."""
     root = Path(root)
     pkg_path = Path(package) if package else root / "exports" / "delivery.json"
@@ -698,9 +698,10 @@ def check(root, package=None):
     archival_ok = bool(acceptance.get("creative_approval") and acceptance.get("archival_authorization"))
     bound, known = approval_binding(root, pkg, acceptance.get("creative_approval"), problems)
 
-    def settle(facet, key, finding, disclose=True):
-        """Under a bound final approval a creative finding is closed as accepted; an undisclosed fault is not."""
-        if disclose and key not in known:
+    def settle(facet, key, finding):
+        """Under a bound final approval a creative finding is closed as accepted, if it is the very finding (facet, ID and
+        text) that existed when the director approved. Another fault under the same ID is a new one."""
+        if not _approving and finding_digest(facet, key, finding) not in known:
             problems.append(f"{finding} (found after the approval or never told to the director: tell them, then run "
                             "delivery.py approve again)")
         else:
@@ -744,7 +745,7 @@ def check(root, package=None):
                 plan_file = path(plan_rel, "creative review plan") if plan_rel else None
                 found = story_review.review_check(rec, master, plan_file)
                 creative = [x for x in found if ": the reviewer failed it: " in x]
-                if len(creative) == len(found):     # the record is sound: a failed section does not void its other verdicts
+                if not found or (bound and len(creative) == len(found)):     # the record is sound: a failed section does not void its other verdicts
                     verified_review = rec
                 if bound and creative:
                     for x in creative:
@@ -798,15 +799,15 @@ def check(root, package=None):
     problems += problems_di
     for r in unmet:
         if bound:
-            settle("director requirement", r["id"], r["finding"], disclose=not r["unjudged"])
+            settle("director requirement", r["id"], r["finding"])
         else:
             problems.append(r["finding"])
     verified += verified_di
-    for finding_ in review_gate_findings(root, pkg):
+    for file_, finding_, measured_ in review_gate_findings(root, pkg):
         if stage != "definitive" or not pkg.get("review_gate"):      # a package written before the gate was required
             verified.append(f"note: {finding_}")
-        elif bound:
-            settle("review gate", "review-gate", finding_, disclose=False)
+        elif bound and not measured_:                # a technical refusal is not the director's to settle
+            settle("review gate", f"review-gate:{file_}", finding_)
         else:
             problems.append(finding_)
     if accepted:
@@ -851,7 +852,7 @@ def director_acceptance(block):
         out[k] = {f: v[f].strip() for f in ("approved_by", "at", "statement")}
         if k == "creative_approval" and v.get("exports") is not None:
             if not (isinstance(v["exports"], dict) and isinstance(v.get("known_findings"), list)
-                    and isinstance(v.get("disclosed"), str)):
+                    and isinstance(v.get("disclosed"), str) and v["disclosed"].strip()):
                 problems.append("director_acceptance.creative_approval: write the binding with delivery.py approve")
                 continue
             out[k].update({f: v[f] for f in ("exports", "known_findings", "disclosed")})
@@ -861,8 +862,16 @@ def director_acceptance(block):
     return out, problems
 
 
+GATE_TECHNICAL = ("technical:", "not measured", "audio not measured", "picture not examined")
+
+
+def finding_digest(facet, key, finding):
+    return hashlib.sha256(f"{facet}|{key}|{finding}".encode()).hexdigest()[:16]
+
+
 def review_gate_findings(root, pkg):
-    """Exports that review_gate.py never passed. The gate existed for a whole production and nobody ran it."""
+    """(file, finding, technical?) for exports that review_gate.py never passed. The gate existed for a whole production
+    and nobody ran it."""
     import review_gate
     out = []
     for f in dict.fromkeys(e.get("file") for e in pkg.get("exports") or [] if isinstance(e, dict)):
@@ -875,9 +884,12 @@ def review_gate_findings(root, pkg):
             except (OSError, ValueError):
                 pass
         if not seen:
-            out.append(f"review gate: never ran on {f} (review_gate.py check --kind final)")
+            out.append((f, f"review gate: never ran on {f} (review_gate.py check --kind final)", False))
         elif all(r.get("verdict") != "PASS" for r in seen):
-            out.append(f"review gate: {f} was refused with {len(seen[0].get('missing', []))} open point(s)")
+            points = [str(x) for x in seen[0].get("missing", [])]
+            technical = [x for x in points if x.startswith(GATE_TECHNICAL)]
+            out.append((f, f"review gate: {f} was refused with {len(points)} open point(s): "
+                        + " | ".join(technical or points)[:600], bool(technical)))
     return out
 
 
@@ -887,7 +899,7 @@ def delivered_files(pkg):
 
 
 def approval_binding(root, pkg, approval, problems):
-    """(bound, known finding ids): whether the final approval covers exactly the files of this package."""
+    """(bound, digests of the known findings): whether the final approval covers exactly the files of this package."""
     if not approval or "exports" not in approval:
         return False, set()
     files = delivered_files(pkg)
@@ -915,27 +927,21 @@ def approve(root, by, statement, disclosed, archive=None, at=None):
         block["archival_authorization"] = {"approved_by": by.strip(), "at": day, "statement": archive.strip()}
     elif (pkg.get("director_acceptance") or {}).get("archival_authorization"):
         block["archival_authorization"] = pkg["director_acceptance"]["archival_authorization"]
-    trial = {**pkg, "director_acceptance": block}
+    new = {**pkg, "director_acceptance": block}
     fd, tmp = tempfile.mkstemp(dir=pkg_path.parent, prefix=".delivery-", suffix=".json")
     os.close(fd)
     try:
-        Path(tmp).write_text(json.dumps({**trial, "director_acceptance": {**block, "creative_approval": {
-            **block["creative_approval"], "known_findings": every_finding_id(root, pkg)}}}, indent=1, ensure_ascii=False) + "\n")
-        report = check(root, tmp)
-        if report["ok"]:                             # keep only what was actually found, so later faults still show
-            block["creative_approval"]["known_findings"] = sorted({x["id"] for x in report["accepted_exceptions"]})
-            Path(tmp).write_text(json.dumps(trial, indent=1, ensure_ascii=False) + "\n")
+        Path(tmp).write_text(json.dumps(new, indent=1, ensure_ascii=False) + "\n")
+        report = check(root, tmp, _approving=True)
+        if report["ok"]:
+            block["creative_approval"]["known_findings"] = sorted(
+                {finding_digest(x["facet"], x["id"], x["finding"]) for x in report["accepted_exceptions"]})
+            Path(tmp).write_text(json.dumps(new, indent=1, ensure_ascii=False) + "\n")
             os.replace(tmp, pkg_path)
         return report
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)
-
-
-def every_finding_id(root, pkg):
-    import intent
-    import story_review
-    return [*story_review.CATEGORIES, *(i["id"] for i in intent.load_items(Path(root), film=pkg.get("production")))]
 
 
 def duration_cap_evidence(items, artifact_durations):
@@ -1019,7 +1025,6 @@ def director_intent_gate(root, di, stage, path, verified_review=None, export_dur
         return cap_problems + [f"director intent: the delivered cut cannot be checked ({e})"], cap_verified, []
     problems = cap_problems + problems
     verified, unmet = cap_verified, []
-    broken = {i["id"] for i in items if i.get("malformed") or ("target" in i and not isinstance(i["target"], dict))}
     for r in results:
         if r["strength"] == "hard" and r["status"] == "violated":
             review = r.get("creative_review")
@@ -1028,7 +1033,7 @@ def director_intent_gate(root, di, stage, path, verified_review=None, export_dur
                 where = f"export review at {times}: {review['notes']}"
             else:
                 where = "; ".join(f"{x['item']} at {x['timeline'][0]}-{x['timeline'][1]} s" for x in r["locations"][:3])
-            unmet.append({"id": r["id"], "unjudged": False, "finding":
+            unmet.append({"id": r["id"], "finding":
                           f"director requirement {r['id']} violated ({r['kind']}): {r['text']}" + (f" [{where}]" if where else "")})
         elif r["strength"] == "hard" and r["status"] == "unverified":
             why = "; ".join(dict.fromkeys(r["uncertain"]))
@@ -1037,10 +1042,10 @@ def director_intent_gate(root, di, stage, path, verified_review=None, export_dur
                     " (make the sources readable, record lineage with intent.py lineage, or ask the director)"
                 )
                 finding = f"director requirement {r['id']} cannot be verified ({r['kind']}): {why}{fallback}"
-                if r["id"] in broken:                 # a damaged ledger entry: nobody knows what was accepted
-                    problems.append(finding)
-                else:
-                    unmet.append({"id": r["id"], "unjudged": bool(r.get("requires_creative_review")), "finding": finding})
+                if r.get("damaged") or (r["kind"] == "exclusion" and not r.get("requires_creative_review")):
+                    problems.append(finding)          # a damaged entry, or rejected media nobody could look for: what
+                else:                                 # the director would be accepting is not known
+                    unmet.append({"id": r["id"], "finding": finding})
             else:
                 verified.append(f"WARNING: director requirement {r['id']} UNVERIFIED: {why}")
     if receipt_note:
@@ -1115,6 +1120,8 @@ def main(argv=None):
             r = approve(a.project, a.by, a.statement, a.disclosed, a.archive)
             for x in r.get("accepted_exceptions", []):
                 print(f"accepted {x['id']}: {x['finding'][:160]}")
+            for x in r.get("open_findings", []):
+                print(f"STILL OPEN ({x['facet']}), carried into the archive record: {x['finding'][:160]}")
             for p in r["problems"]:
                 print(f"MISSING {p}")
             print("approval    : " + ("recorded and bound to the exports" if r["ok"] else

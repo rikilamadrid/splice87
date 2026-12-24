@@ -91,6 +91,16 @@ class Intent(unittest.TestCase):
         self.assertNotEqual(run("redirect", "--project", str(self.root), "--film", "Part One", "--basis", "x",
                                 "--keep", "R99")[0], 0)
 
+    def test_new_words_for_one_film_leave_the_old_ones_to_the_others(self):
+        old = self.add("--kind", "treatment", "--hard", "--text", "open on the harbour")
+        ids = lambda film: {i["id"] for i in intent.load_items(self.root, film=film)}  # noqa: E731
+        new = self.add("--kind", "treatment", "--hard", "--text", "open on the lake", "--film", "Part One", "--supersedes", old)
+        self.assertEqual((ids("Part One"), ids("Part Two")), ({new}, {old}))
+        run("redirect", "--project", str(self.root), "--film", "Part One", "--basis", "again", "--apply")
+        self.assertEqual(ids("Part One"), set())
+        last = self.add("--kind", "treatment", "--hard", "--text", "open on the summit", "--film", "Part One", "--supersedes", new)
+        self.assertEqual((ids("Part One"), ids("Part Two")), ({last}, {old}))
+
     def test_a_rebuild_names_the_sources_it_leaves_out(self):
         old = self.plan([self.clip(self.media / "beach.mov", 0, 4), self.clip(self.media / "market.mov", 4, 8)])
         new = old.with_name("new.json")

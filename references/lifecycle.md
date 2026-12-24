@@ -43,7 +43,9 @@ It binds the approval to the SHA-256 of the master and every export. From then o
 (requirements unmet or not judged, sections the reviewer failed, a review gate that never ran) are
 `accepted_exceptions`: closed, named, never counted as passes. It refuses, and writes nothing, while something the
 director cannot settle is missing: technical validation, runtime caps, rejected media that cannot be identified in the
-plan, unverified facts, a stale review. A fault found later, or one changed byte of an export, opens it again.
+plan, damaged ledger entries, a stale review. Facts that failed are never accepted this way: without the archival
+authorisation they refuse the approval, with it they stay `open_findings` and are printed. A fault found later, another
+fault under the same requirement, an instruction added afterwards or one changed byte of an export opens it again.
 
 **Requirements belong to a film and to a direction.** Several films may share one ledger: `intent.py add --film NAME`
 limits an instruction to the films it names. When one film changes direction,

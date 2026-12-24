@@ -17,8 +17,8 @@ Release notes: [docs/releases/1.38.0.md](docs/releases/1.38.0.md).
   ffmpeg and on-device Vision. Every report names what it did not judge. `--against` shows which seconds a correction
   changed. `review_gate.py check` runs it, and each serious finding must be looked at.
 - **One final approval** (`delivery.py approve`): the director's words bound to the SHA-256 of the exact exports close the
-  creative findings as `accepted_exceptions`, never as passes. Technical, factual, runtime and integrity checks still block,
-  and so does a fault found after the approval.
+  creative findings as `accepted_exceptions`, never as passes. Technical, runtime and integrity checks still block, failed
+  facts stay open findings, and a fault found after the approval opens it again.
 - **Requirements per film** (`intent.py add --film`, `intent.py redirect`): a film's change of direction retires its older
   instructions without touching other films in the same project. `intent.py carried` names the sources a rebuild leaves out.
 - `review_gate.py lessons stats` counts full exports and export minutes per production.
@@ -43,6 +43,8 @@ Release notes: [docs/releases/1.38.0.md](docs/releases/1.38.0.md).
 - Verifying an archive checks the vault's identity once before and once after the pass, not once per file, and
   the steps of one closeout share their digests. Verifying a real archive of 18,291 files went from about 20 minutes to 5
   seconds when nothing had changed; changed files are always read again.
+- Digests are no longer reused on exFAT, FAT or network volumes: there a file changed under the same size and date looks
+  unchanged. Those files are read in full every time.
 - Links to installed skills inside a project, and links the archive recorded, no longer block a closeout.
 
 ## 1.37.0 — 2026-12-22

@@ -81,12 +81,38 @@ def sha256(path):
     return h.hexdigest()
 
 
+# Filesystems whose status-change time moves by itself on every write. exFAT and FAT have none (macOS shows the
+# modification time instead, which any copy tool can set back), and a network share answers for a server.
+CHANGE_TIME_FILESYSTEMS = {'apfs', 'hfs', 'ext2', 'ext3', 'ext4', 'xfs', 'btrfs', 'zfs', 'f2fs', 'tmpfs', 'overlay'}
+_filesystems = {}
+
+
+def filesystem_type(path):
+    """Filesystem type of the mount that holds PATH ('apfs', 'exfat'...), or None when it cannot be told."""
+    mount = Path(path).resolve()
+    device = mount.stat().st_dev
+    if device not in _filesystems:
+        while not os.path.ismount(mount):
+            mount = mount.parent
+        try:
+            listing = subprocess.run(['mount'], capture_output=True, text=True, timeout=30).stdout
+        except (OSError, subprocess.SubprocessError):
+            listing = ''
+        kinds = [m[1] for line in listing.splitlines()
+                 if (m := re.search(rf' on {re.escape(str(mount))} (?:type (?=\S+ \()|\()(\w+)', line))]
+        if not kinds:
+            return None                          # not remembered: the next file asks again
+        _filesystems[device] = kinds[-1].lower()
+    return _filesystems[device]
+
+
 class HashJournal:
     """A resumable record of digests computed by one long verification (JSON lines, appended and fsynced).
 
     A digest is reused only for the same file (device and inode) whose size, modification and status-change times
     are unchanged and which was hashed within `max_age_s`; anything else is hashed again. The status-change time
     (st_ctime_ns) moves on every write, truncation, rename or attribute change, so a changed file is never trusted.
+    Where the filesystem keeps no such time (exFAT: CHANGE_TIME_FILESYSTEMS), nothing is reused: every file is read.
     `reused` and `hashed` count what happened, for the evidence record."""
 
     def __init__(self, path, max_age_s=24 * 3600, now=None):
@@ -114,7 +140,8 @@ class HashJournal:
         st = os.stat(p)
         e = self.entries.get(p)
         if (e and e.get('fp') == self.fingerprint(st) and isinstance(e.get('sha256'), str)
-                and 0 <= self._now() - e.get('at', 0) <= self.max_age_s):
+                and 0 <= self._now() - e.get('at', 0) <= self.max_age_s
+                and filesystem_type(p) in CHANGE_TIME_FILESYSTEMS):
             self.reused += 1
             return e['sha256']
         digest = sha256(p)

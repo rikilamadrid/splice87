@@ -62,6 +62,9 @@ class Base(unittest.TestCase):
         assert Path(os.environ["FILM_EDITOR_HOME"]) == HOME
         self.tmp = Path(tempfile.mkdtemp(prefix="fe-lifecycle-")).resolve()
         self.addCleanup(shutil.rmtree, self.tmp, True)
+        kind = mock.patch.object(V, "filesystem_type", return_value="apfs")      # the vault here is a plain folder
+        kind.start()
+        self.addCleanup(kind.stop)
         p = mock.patch.object(V.os.path, "ismount", return_value=True)
         p.start()
         self.addCleanup(p.stop)
@@ -157,6 +160,37 @@ class Schema(unittest.TestCase):
             r = run(bad)
             self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
             self.assertIn("INVALID", r.stdout)
+
+
+class JournalTrust(unittest.TestCase):
+    """A digest is reused only where a changed file cannot look unchanged."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.file = Path(tmp.name).resolve() / "clip.mov"
+        self.file.write_bytes(b"a" * 4096)
+        self.journal = V.HashJournal(Path(tmp.name) / "journal.jsonl")
+
+    def disguise(self):
+        st = self.file.stat()
+        with self.file.open("r+b") as f:
+            f.write(b"b" * 4096)
+        os.utime(self.file, ns=(st.st_atime_ns, st.st_mtime_ns))
+
+    def test_same_size_and_date_but_other_bytes_is_read_again(self):
+        first = self.journal(self.file)
+        self.assertEqual((self.journal(self.file), self.journal.reused), (first, 1), V.filesystem_type(self.file))
+        self.disguise()
+        self.assertNotEqual(self.journal(self.file), first)
+
+    def test_without_a_real_change_time_nothing_is_reused(self):
+        for kind in ("exfat", "msdos", "smbfs", None):
+            with self.subTest(kind), mock.patch.object(V, "filesystem_type", lambda p, k=kind: k):
+                hashed = self.journal.hashed
+                self.journal(self.file)
+                self.journal(self.file)
+                self.assertEqual(self.journal.hashed, hashed + 2)
 
 
 class CloseoutCost(Base):
