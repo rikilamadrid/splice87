@@ -1025,7 +1025,7 @@ def director_intent_gate(root, di, stage, path, verified_review=None, export_dur
     verified, unmet = cap_verified, []
     for r in results:
         if r["strength"] == "hard" and r.get("damaged"):          # nobody knows what the director would be accepting
-            finding = f"director requirement {r['id']} cannot be checked ({r['kind']}): " + "; ".join(dict.fromkeys(r["uncertain"]))
+            finding = f"director requirement {r['id']} cannot be verified ({r['kind']}): " + "; ".join(dict.fromkeys(r["uncertain"]))
             (problems if stage == "definitive" or r["status"] == "violated" else verified).append(finding)
         elif r["strength"] == "hard" and r["status"] == "violated":
             review = r.get("creative_review")
