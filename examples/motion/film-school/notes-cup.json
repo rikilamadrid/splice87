@@ -1,0 +1,79 @@
+{
+  "plan_sha256": "707ed2db89e79c11b3b9d2e125ad1acc7b8130a37349c216c11abcade4de812c",
+  "items": {
+    "ring": {
+      "origin": "camera",
+      "audio_edge": "continuous"
+    },
+    "leak": {
+      "origin": "camera",
+      "audio_edge": "continuous",
+      "turn_end": 4.25
+    },
+    "box": {
+      "origin": "camera",
+      "audio_edge": "continuous"
+    },
+    "pause": {
+      "origin": "camera",
+      "audio_edge": "continuous",
+      "turn_end": 10.25
+    },
+    "holder": {
+      "origin": "camera",
+      "audio_edge": "intentional",
+      "sound_reason": "Hear the loose pencil twelve frames before its source comes into view."
+    },
+    "circle": {
+      "origin": "camera",
+      "audio_edge": "continuous",
+      "reprise": "The stain that signalled a failure is now a line the hand chooses to keep."
+    }
+  },
+  "supervision": {
+    "question": "When is an object used up?",
+    "first_read": "A leak ends this cup’s useful life.",
+    "revision": "It can hold pencils even after it stops holding water.",
+    "challenge": "holder",
+    "answer": "circle",
+    "lines": [
+      {
+        "t0": 5.75,
+        "t1": 7.25,
+        "basis": "interpretation",
+        "evidence": "leak",
+        "known_at": 4.25,
+        "qualifier_at": 5.25
+      }
+    ],
+    "music": [
+      {
+        "t0": 2,
+        "t1": 5
+      }
+    ],
+    "protect": [
+      {
+        "shot": "pause",
+        "listen_for": "The grip relaxes and a pencil rolls in the room.",
+        "t0": 10,
+        "t1": 11,
+        "yield": [
+          "speech",
+          "music"
+        ]
+      },
+      {
+        "shot": "circle",
+        "listen_for": "Graphite stops and the room remains.",
+        "t0": 18,
+        "t1": 20,
+        "yield": [
+          "speech",
+          "music",
+          "title"
+        ]
+      }
+    ]
+  }
+}

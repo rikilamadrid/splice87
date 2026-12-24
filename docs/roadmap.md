@@ -10,7 +10,7 @@ SPLICE87 Studio, the local visual catalogue (`scripts/studio.py`), is released i
 
 ## Next: Adobe applications
 
-Premiere stays the main production environment. Planned, not implemented:
+Premiere stays the main production environment. The [Illustrator plate builder](../references/creative-lab/film-school/motion-lab.md#illustrator-plates) is experimental. The following ambitions still need end-to-end production evidence.
 
 - **After Effects, Illustrator and Photoshop**: native creative assets (map and title templates, cover and thumbnail
   layouts, photo treatments) produced from the same per-film art direction the motion kit uses, through the simplest supported adapter and a per-application single-operator lease.

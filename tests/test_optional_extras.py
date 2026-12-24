@@ -121,14 +121,20 @@ class Report(unittest.TestCase):
     def test_doctor_lists_the_extras_as_optional(self):
         with tempfile.TemporaryDirectory() as home:
             env = {**os.environ, "HOME": home, "SPLICE87_HOME": os.path.join(home, ".splice87"),
-                   "FILM_EDITOR_HOME": os.path.join(home, ".splice87")}
+                   "FILM_EDITOR_HOME": os.path.join(home, ".splice87"),
+                   "SPLICE87_APPLICATIONS": os.path.join(home, "Applications")}
             r = subprocess.run([sys.executable, os.path.join(SCRIPTS, "splice.py"), "doctor", "--json"], cwd=home,
                                env=env, capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
-        ox = json.loads(r.stdout)["optional_extras"]
+        report = json.loads(r.stdout)
+        missing = {item["what"]: item["meaning"] for item in report["missing"]}
+        self.assertFalse(report["adobe"]["illustrator"]["installed"])
+        self.assertIn("vector recipes", missing["illustrator"])
+        self.assertTrue(set(report["adobe"]) <= set(missing))
+        ox = report["optional_extras"]
         self.assertTrue(ox["optional"])
         self.assertEqual(set(ox["packages"]), {"skia-python", "numpy"})
-        self.assertNotIn("optional_extras", [m["what"] for m in json.loads(r.stdout)["missing"]])
+        self.assertNotIn("optional_extras", missing)
 
     def test_an_installed_extra_that_cannot_load_says_so(self):
         from unittest import mock

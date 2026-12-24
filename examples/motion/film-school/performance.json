@@ -1,0 +1,8 @@
+{
+  "job": "performance",
+  "intent": "emotion",
+  "before": "The speaker is certain the cup is useless.",
+  "after": "The speaker is admitting a mistake to the person who kept it.",
+  "has": "script",
+  "tone": "calm"
+}

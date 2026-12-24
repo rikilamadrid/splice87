@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="984" height="180" viewBox="0 0 984 180" role="img">
+  <title>In reply. A bell becomes a record sleeve for the space between phrases.</title>
+  <svg x="0" y="0" width="320" height="180" viewBox="0 0 320 180" overflow="hidden" role="img">
+    <title>Three valves and a brass bell carry the last note into open space.</title>
+    <rect width="320" height="180" fill="#191936"/>
+    <path d="M223 0H253L300 180H270Z" fill="#343067"/>
+    <g transform="translate(-12 14) rotate(-5 140 90)"><path d="M-45 82H87Q149 80 192 14L190 160Q153 101 85 98H-45Z" fill="#ec9136"/>
+    <path d="M-50 86H94Q144 82 182 47Q151 91 86 91H-50Z" fill="#ffda79"/>
+    <ellipse cx="192" cy="87" rx="33" ry="75" fill="#ffc352"/>
+    <ellipse cx="195" cy="87" rx="26" ry="69" fill="#6d334b"/>
+    <ellipse cx="201" cy="87" rx="19" ry="59" fill="#201e43"/>
+    <path fill="none" stroke="#e69848" stroke-width="8" d="M-25 104H93C117 104 118 139 93 139H-21"/>
+    <path d="M11 70V135M39 70V135M67 70V135" stroke="#f6ad3d" stroke-width="15"/>
+    <path d="M11 56V78M39 45V78M67 56V78" stroke="#f8d78e" stroke-width="4"/>
+    <path d="M2 57H20M30 46H48M58 57H76" stroke="#f8d78e" stroke-linecap="round" stroke-width="6"/></g>
+  </svg>
+  <svg x="332" y="0" width="320" height="180" viewBox="0 0 320 180" overflow="hidden" role="img">
+    <title>A square sleeve crops the bell into two arcs and sets a bold two-line title.</title>
+    <rect width="320" height="180" fill="#191936"/>
+    <svg x="70" y="0" width="180" height="180" viewBox="0 0 180 180" overflow="hidden">
+    <rect width="180" height="180" fill="#c6a9ec"/>
+    <ellipse cx="168" cy="136" rx="92" ry="143" fill="#f69730"/>
+    <ellipse cx="188" cy="141" rx="81" ry="132" fill="#191936"/>
+    <ellipse cx="225" cy="159" rx="91" ry="136" fill="#9d62b3"/>
+    <path d="M0 113H180V143H0Z" fill="#ffcf63"/>
+    <g fill="#191936" font-family="Helvetica, Arial, sans-serif" font-weight="900">
+     <text class="film-name" x="12" y="99" font-size="90" letter-spacing="-6">IN</text>
+     <text class="film-name" x="13" y="138" font-size="33" letter-spacing="-1">REPLY</text>
+    </g>
+    <text x="14" y="19" fill="#191936" font-family="monospace" font-size="8.5" letter-spacing="2">SIDE B</text>
+    <path d="M14 156H50M14 160H40M14 164H31" stroke="#191936" stroke-width="1.5"/>
+    </svg>
+  </svg>
+  <svg x="664" y="0" width="320" height="180" viewBox="0 0 320 180" overflow="hidden" role="img">
+    <title>The wide stage reveals a second bell across the gap, free of typography.</title>
+    <rect width="320" height="180" fill="#191936"/>
+    <path d="M237 0H290L320 180H107Z" fill="#47396d"/>
+    <ellipse cx="238" cy="162" rx="93" ry="8" fill="#76548c"/>
+    <g transform="translate(0 63) scale(.47)"><path d="M-45 82H87Q149 80 192 14L190 160Q153 101 85 98H-45Z" fill="#ec9136"/>
+    <path d="M-50 86H94Q144 82 182 47Q151 91 86 91H-50Z" fill="#ffda79"/>
+    <ellipse cx="192" cy="87" rx="33" ry="75" fill="#bc7255"/>
+    <ellipse cx="195" cy="87" rx="26" ry="69" fill="#6d334b"/>
+    <ellipse cx="201" cy="87" rx="19" ry="59" fill="#201e43"/>
+    <path fill="none" stroke="#e69848" stroke-width="8" d="M-25 104H93C117 104 118 139 93 139H-21"/>
+    <path d="M11 70V135M39 70V135M67 70V135" stroke="#946452" stroke-width="15"/>
+    <path d="M11 56V78M39 45V78M67 56V78" stroke="#bd8568" stroke-width="4"/>
+    <path d="M2 57H20M30 46H48M58 57H76" stroke="#bd8568" stroke-linecap="round" stroke-width="6"/></g>
+    <g transform="translate(320 34) scale(-.58 .58)"><path d="M-45 82H87Q149 80 192 14L190 160Q153 101 85 98H-45Z" fill="#ec9136"/>
+    <path d="M-50 86H94Q144 82 182 47Q151 91 86 91H-50Z" fill="#ffda79"/>
+    <ellipse cx="192" cy="87" rx="33" ry="75" fill="#ffc352"/>
+    <ellipse cx="195" cy="87" rx="26" ry="69" fill="#6d334b"/>
+    <ellipse cx="201" cy="87" rx="19" ry="59" fill="#201e43"/>
+    <path fill="none" stroke="#e69848" stroke-width="8" d="M-25 104H93C117 104 118 139 93 139H-21"/>
+    <path d="M11 70V135M39 70V135M67 70V135" stroke="#f6ad3d" stroke-width="15"/>
+    <path d="M11 56V78M39 45V78M67 56V78" stroke="#f8d78e" stroke-width="4"/>
+    <path d="M2 57H20M30 46H48M58 57H76" stroke="#f8d78e" stroke-linecap="round" stroke-width="6"/></g>
+    <path d="M180 169V86L202 77" stroke="#121329" stroke-width="4" fill="none"/>
+    <path d="M194 80L211 73" stroke="#d3b9eb" stroke-width="6" stroke-linecap="round"/>
+  </svg>
+</svg>

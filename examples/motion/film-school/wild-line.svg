@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="984" height="180" viewBox="0 0 984 180" role="img">
+  <title>Wild line. Two collection sites leave a gap between them.</title>
+  <svg x="0" y="0" width="320" height="180" viewBox="0 0 320 180" overflow="hidden" role="img">
+    <title>In a botanical detail, a green stem bends from the lower left to the upper right.</title>
+    <rect width="320" height="180" fill="#f3eacc"/>
+    <path d="M56 100Q53 28 102 3Q111 46 56 100ZM118 71Q102 27 171 6Q166 56 118 71ZM143 74Q166 22 242 47Q207 84 143 74ZM64 105Q131 85 138 160Q95 153 64 105ZM150 81Q202 71 226 119Q172 127 150 81ZM238 81Q276 27 333 52Q295 96 238 81Z" fill="#46654d"/>
+    <g fill="none" stroke="#f9edc9" stroke-width="1.25">
+    <path d="M56 100L97 12M119 69L162 14M144 74L227 48M64 105L131 152M150 81L218 114M238 82L316 53M82 44L81 29M73 63L93 56M139 45L156 43M145 36L144 26M173 64L186 45M198 58L214 62M92 124L110 124M104 136L104 148M178 94L188 110M267 72L288 74"/>
+    </g>
+    <path d="M-25 145C30 135 68 80 152 77S263 102 340 48" fill="none" stroke="#294e38" stroke-width="3.5"/>
+    <circle cx="151" cy="78" r="4.5" fill="#d26934"/>
+  </svg>
+  <svg x="332" y="0" width="320" height="180" viewBox="0 0 320 180" overflow="hidden" role="img">
+    <title>A field guide uses a narrow index column while the specimen keeps its silhouette.</title>
+    <rect width="320" height="180" fill="#f3eacc"/>
+    <path d="M15 16H305M15 163H305M85 17V163" stroke="#a49e80" fill="none" stroke-width=".8"/>
+    <path d="M14 16H60M14 163H60" stroke="#294e38" stroke-width="2.4"/>
+    <g transform="translate(104 28) scale(.61)"><path d="M56 100Q53 28 102 3Q111 46 56 100ZM118 71Q102 27 171 6Q166 56 118 71ZM143 74Q166 22 242 47Q207 84 143 74ZM64 105Q131 85 138 160Q95 153 64 105ZM150 81Q202 71 226 119Q172 127 150 81ZM238 81Q276 27 333 52Q295 96 238 81Z" fill="#46654d"/>
+    <g fill="none" stroke="#f9edc9" stroke-width="1.25">
+    <path d="M56 100L97 12M119 69L162 14M144 74L227 48M64 105L131 152M150 81L218 114M238 82L316 53M82 44L81 29M73 63L93 56M139 45L156 43M145 36L144 26M173 64L186 45M198 58L214 62M92 124L110 124M104 136L104 148M178 94L188 110M267 72L288 74"/>
+    </g>
+    <path d="M-25 145C30 135 68 80 152 77S263 102 340 48" fill="none" stroke="#294e38" stroke-width="3.5"/></g>
+    <text x="16" y="34" fill="#85421d" font-family="monospace" font-size="8.5" letter-spacing="1.2">PL. 04</text>
+    <g fill="#203c30" font-family="Georgia, serif">
+     <text class="film-name" x="14" y="88" font-size="30" letter-spacing="-2">Wild</text>
+     <text class="film-name" x="14" y="115" font-style="italic" font-size="32" letter-spacing="-1">line</text>
+    </g>
+    <path d="M102 142H152M102 148H184M201 148H242" stroke="#96967b" stroke-width="1.3"/>
+    <circle cx="196" cy="76" r="4.5" fill="#c15f2d"/>
+  </svg>
+  <svg x="664" y="0" width="320" height="180" viewBox="0 0 320 180" overflow="hidden" role="img">
+    <title>Two specimen locations are plotted independently on opposite sides of a river.</title>
+    <rect width="320" height="180" fill="#f3eacc"/>
+    <g fill="none" stroke="#bebc92" stroke-width="1">
+     <path d="M0 37Q64 9 101 55T184 82T320 33M0 46Q64 18 98 62T183 90T320 42M0 57Q59 26 92 70T183 98T320 49M0 139Q41 163 75 140T167 135T327 108M0 149Q41 173 75 150T167 145T327 116M0 159Q41 183 75 160T167 155T327 126"/>
+    </g>
+    <path d="M166 -20C207 26 145 32 170 76S155 147 133 193" stroke="#859f99" fill="none" stroke-width="10"/>
+    <path d="M15 16H137M202 163H305" stroke="#294e38" stroke-width="1.6"/>
+    <g fill="#b55020" stroke="#f3eacc" stroke-width="2">
+     <circle cx="80" cy="111" r="6.5"/><circle cx="241" cy="56" r="6.5"/>
+    </g>
+    <g font-family="monospace" font-size="11" fill="#203c30" font-weight="700">
+     <text x="57" y="105">04</text><text x="251" y="52">07</text>
+    </g>
+    <text x="15" y="31" font-family="monospace" font-size="8.5" fill="#203c30" letter-spacing="1.1">COLLECTION SITES</text>
+  </svg>
+</svg>

@@ -31,4 +31,6 @@ Experimental rows are built and unit-tested but not yet run in the application: 
 
 Never promise a capability from a prepared JSX file. Check [the capability matrix](../docs/adobe-capabilities.md), application evidence and render evidence. Native AEP is not MOGRT. Alpha-capable codec is not proof of correct alpha compositing. A saved PSD is not proof of production readability. Keep the existing delivery, independent creative review and audio gates.
 
-Illustrator is not installed. Existing SVG/geodata and AE shapes cover these initial tasks; another integration has no demonstrated benefit yet.
+### Illustrator · experimental
+
+Choose an [editable Illustrator study](creative-lab/film-school/motion-lab.md#illustrator-plates) when the story needs reusable parts, exact vector marks, global color edits, an expression sheet or a diagram with independently moving pieces. Preserve existing source art and Grease Pencil performances. Use the Studio command for offline preparation. Running, displaying, transferring or approving an asset are separate decisions. Never open an occupied workspace. The [admission and proof sequence](creative-lab/film-school/motion-lab.md#illustrator-admission-and-proof) is restricted to the authorised operator.

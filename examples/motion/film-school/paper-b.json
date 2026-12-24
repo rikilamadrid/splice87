@@ -1,0 +1,45 @@
+{
+  "fps": 24,
+  "size": [
+    1280,
+    720
+  ],
+  "video": [
+    {
+      "id": "gate",
+      "kind": "clip",
+      "t0": 0,
+      "t1": 2.5
+    },
+    {
+      "id": "stamp",
+      "kind": "img",
+      "t0": 2.5,
+      "t1": 5.25
+    },
+    {
+      "id": "clock",
+      "kind": "clip",
+      "t0": 5.25,
+      "t1": 10
+    },
+    {
+      "id": "title",
+      "kind": "mov",
+      "role": "title",
+      "text": "LAST CROSSING",
+      "words": 2,
+      "box": [
+        96,
+        172,
+        740,
+        146
+      ],
+      "font_px": 78,
+      "t0": 6.25,
+      "t1": 9.75,
+      "in": 0.5,
+      "out": 0.375
+    }
+  ]
+}

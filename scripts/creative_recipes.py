@@ -9,6 +9,7 @@ Standard library only. The index is references/creative-lab/recipes.json; each r
                            [--format vertical] [--used ID,ID,...] [--limit 5] [--json]
   creative_recipes.py show ID [--json]                               one full record
   creative_recipes.py check                                          every reference resolves; fields and statuses valid
+  creative_recipes.py study BRIEF.json                               experimental comparison or retain control
 
 FIND. A recipe is offered only when its needs are met by --has (absent media is absent, never assumed), it fits the
 intent, and it supports the format. Tone fit and status rank it; a recipe already in --used (this film's choices so
@@ -191,10 +192,17 @@ def main(argv=None):
     s = sub.add_parser("show")
     s.add_argument("id")
     s.add_argument("--json", action="store_true")
+    study = sub.add_parser("study", help="Film School experiment, compare one idea to a simpler control")
+    study.add_argument("brief", help="one before/after question with intent and available evidence")
     sub.add_parser("check")
     ns = ap.parse_args(argv)
     try:
         recipes = load(ns.index)
+        if ns.cmd == "study":
+            import film_school
+            proposal = film_school.study(json.loads(Path(ns.brief).read_text(encoding="utf-8")), recipes)
+            print(json.dumps(proposal, indent=2, ensure_ascii=False))
+            return 0 if proposal["decision"] == "compare-only" else 1
         if ns.cmd == "list":
             for r in recipes:
                 if (ns.category and r["category"] != ns.category) or (ns.status and r["status"] != ns.status):
@@ -232,7 +240,7 @@ def main(argv=None):
             print(f"- {p}")
         print(f"creative recipes: {'OK' if not problems else f'{len(problems)} problem(s)'} ({len(recipes)} recipes)")
         return 2 if problems else 0
-    except (RecipeError, OSError, json.JSONDecodeError, KeyError) as e:
+    except (RecipeError, OSError, ValueError, KeyError) as e:
         print(f"creative_recipes: {e}", file=sys.stderr)
         return 2
 

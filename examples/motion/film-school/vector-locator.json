@@ -1,0 +1,234 @@
+{
+  "boards": ["Locator", "Legend"],
+  "width": 960,
+  "height": 540,
+  "palette": {"Night": "142E36", "Land": "427F78", "Milk": "F6ECD6", "Signal": "FFB568", "Water": "82CDC3"},
+  "symbols": {
+    "Beacon": [
+      {"name": "Diamond", "kind": "path", "nodes": [[0, 14], [14, 0], [28, 14], [14, 28]], "closed": true, "fill": "Signal"},
+      {
+        "name": "Centre",
+        "kind": "path",
+        "nodes": [
+          [20.0, 14.0, 20.0, 10.6863, 20.0, 17.3137],
+          [14.0, 20.0, 17.3137, 20.0, 10.6863, 20.0],
+          [8.0, 14.0, 8.0, 17.3137, 8.0, 10.6863],
+          [14.0, 8.0, 10.6863, 8.0, 17.3137, 8.0]
+        ],
+        "closed": true,
+        "fill": "Night"
+      }
+    ]
+  },
+  "layers": [
+    {
+      "name": "01 Sea",
+      "items": [{"name": "Field", "kind": "path", "nodes": [[0, 0], [960, 0], [960, 540], [0, 540]], "closed": true, "fill": "Night"}],
+      "board": "Locator"
+    },
+    {
+      "name": "02 Coastlines",
+      "items": [
+        {
+          "name": "Northland",
+          "kind": "path",
+          "nodes": [
+            [619.63, 126.6],
+            [626.02, 92.49],
+            [584.44, 70.31],
+            [541.48, 47.6],
+            [483.49, 46.83],
+            [452.46, 79.48],
+            [428.59, 101.34],
+            [368.61, 126.6],
+            [414.96, 156.01],
+            [446.0, 178.81],
+            [478.41, 220.31],
+            [539.63, 200.52],
+            [602.3, 196.9],
+            [622.33, 159.63]
+          ],
+          "closed": true,
+          "fill": "Land"
+        },
+        {
+          "name": "Eastmark",
+          "kind": "path",
+          "nodes": [
+            [888.82, 219.0],
+            [883.28, 170.34],
+            [851.55, 129.22],
+            [803.66, 99.8],
+            [747.53, 109.74],
+            [693.01, 124.21],
+            [700.17, 185.81],
+            [668.45, 219.0],
+            [655.74, 272.05],
+            [702.17, 303.08],
+            [745.6, 336.12],
+            [793.73, 297.69],
+            [840.54, 296.08],
+            [859.25, 256.96]
+          ],
+          "closed": true,
+          "fill": "Land"
+        },
+        {
+          "name": "Southreach",
+          "kind": "path",
+          "nodes": [
+            [710.26, 403.8],
+            [691.16, 369.38],
+            [644.96, 349.51],
+            [610.7, 306.09],
+            [550.95, 341.58],
+            [487.65, 337.5],
+            [424.44, 359.76],
+            [464.63, 403.8],
+            [445.92, 441.53],
+            [482.72, 473.87],
+            [550.41, 467.4],
+            [603.15, 481.42],
+            [669.37, 476.8],
+            [696.09, 439.68]
+          ],
+          "closed": true,
+          "fill": "Land"
+        },
+        {
+          "name": "Isle of Wren",
+          "kind": "path",
+          "nodes": [
+            [390.48, 311.4],
+            [381.31, 289.22],
+            [352.44, 288.61],
+            [333.81, 288.22],
+            [306.86, 290.23],
+            [300.16, 311.4],
+            [309.4, 331.03],
+            [332.42, 337.89],
+            [355.75, 342.28],
+            [376.0, 330.5]
+          ],
+          "closed": true,
+          "fill": "Land"
+        }
+      ],
+      "board": "Locator"
+    },
+    {
+      "name": "03 Station A",
+      "items": [{"name": "Lookout", "kind": "instance", "symbol": "Beacon", "x": 520.3, "y": 111.2}],
+      "board": "Locator"
+    },
+    {
+      "name": "04 Station B",
+      "items": [{"name": "Receiver", "kind": "instance", "symbol": "Beacon", "x": 774.4, "y": 226.7}],
+      "board": "Locator"
+    },
+    {
+      "name": "05 Place names",
+      "items": [
+        {
+          "name": "North",
+          "kind": "type",
+          "text": "NORTHLAND",
+          "font": "HelveticaNeue-Bold",
+          "x": 452,
+          "y": 150,
+          "size": 18,
+          "fill": "Milk"
+        },
+        {
+          "name": "East",
+          "kind": "type",
+          "text": "EASTMARK",
+          "font": "HelveticaNeue-Bold",
+          "x": 734,
+          "y": 253,
+          "size": 18,
+          "fill": "Milk"
+        }
+      ],
+      "board": "Locator"
+    },
+    {
+      "name": "06 Heading",
+      "items": [
+        {
+          "name": "Atlas",
+          "kind": "type",
+          "text": "FICTIONAL  /  07",
+          "font": "HelveticaNeue-Bold",
+          "x": 49,
+          "y": 62,
+          "size": 15,
+          "fill": "Water"
+        },
+        {
+          "name": "Line one",
+          "kind": "type",
+          "text": "Two sites.",
+          "font": "HelveticaNeue-Bold",
+          "x": 47,
+          "y": 140,
+          "size": 51,
+          "fill": "Milk"
+        },
+        {
+          "name": "Line two",
+          "kind": "type",
+          "text": "One call.",
+          "font": "HelveticaNeue-Bold",
+          "x": 47,
+          "y": 202,
+          "size": 51,
+          "fill": "Signal"
+        },
+        {
+          "name": "Evidence",
+          "kind": "type",
+          "text": "No route recorded.",
+          "font": "HelveticaNeue-Bold",
+          "x": 49,
+          "y": 436,
+          "size": 15,
+          "fill": "Milk"
+        }
+      ],
+      "board": "Locator"
+    },
+    {
+      "name": "07 Key field",
+      "items": [{"name": "Field", "kind": "path", "nodes": [[0, 0], [960, 0], [960, 540], [0, 540]], "closed": true, "fill": "Night"}],
+      "board": "Legend"
+    },
+    {
+      "name": "08 Shared mark",
+      "items": [
+        {"name": "Key", "kind": "instance", "symbol": "Beacon", "x": 95, "y": 258},
+        {
+          "name": "Meaning",
+          "kind": "type",
+          "text": "Listening station",
+          "font": "HelveticaNeue-Bold",
+          "x": 141,
+          "y": 243,
+          "size": 40,
+          "fill": "Milk"
+        },
+        {
+          "name": "Scope",
+          "kind": "type",
+          "text": "Location only. No path observed.",
+          "font": "HelveticaNeue-Bold",
+          "x": 141,
+          "y": 310,
+          "size": 25,
+          "fill": "Water"
+        }
+      ],
+      "board": "Legend"
+    }
+  ]
+}

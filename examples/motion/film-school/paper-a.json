@@ -1,0 +1,57 @@
+{
+  "fps": 24,
+  "size": [
+    1280,
+    720
+  ],
+  "video": [
+    {
+      "id": "clock",
+      "kind": "img",
+      "t0": 0,
+      "t1": 2
+    },
+    {
+      "id": "gate",
+      "kind": "img",
+      "t0": 2,
+      "t1": 4
+    },
+    {
+      "id": "stamp",
+      "kind": "img",
+      "t0": 4,
+      "t1": 6
+    },
+    {
+      "id": "clock-again",
+      "kind": "img",
+      "t0": 6,
+      "t1": 8
+    },
+    {
+      "id": "gate-again",
+      "kind": "img",
+      "t0": 8,
+      "t1": 10
+    },
+    {
+      "id": "title",
+      "kind": "mov",
+      "role": "title",
+      "text": "LAST CROSSING",
+      "words": 2,
+      "box": [
+        96,
+        172,
+        740,
+        146
+      ],
+      "font_px": 78,
+      "t0": 0,
+      "t1": 2,
+      "in": 0.2,
+      "out": 0.2
+    }
+  ]
+}

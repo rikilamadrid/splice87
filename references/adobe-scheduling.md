@@ -47,7 +47,7 @@ order the release by hand. See `~/.splice87/retrospectives/2026-12-20-studio-ret
 Every `request`, `wait`, `status` and claim runs a scheduling pass. A live holder's Premiere lease is released on
 its behalf only when someone waits and all of these hold:
 
-- no native operation is journaled and unconfirmed, and no live After Effects or Photoshop operation belongs to it;
+- no native operation is journaled and unconfirmed, and no live After Effects, Photoshop or Illustrator operation belongs to it;
 - the newest `.prproj` of the production was saved after the last Premiere mutation (`premiere_client.py` records
   every mutation);
 - the holder declared compaction or offline work, its Codex turn has ended, or it made no Premiere change for
@@ -71,6 +71,10 @@ the director to arbitrate.
   the app is granted to someone else, or once another production has waited longer than `max_hold_while_waiting_s`.
   A waiting AE/PS request is granted as soon as no operation runs. An `uncertain` operation lease still blocks
   until `session.py recover --app` resolves it, because the application may still be executing.
+- **Illustrator rehearsal.** The same operation gate checks an idle handover under the existing queue lock.
+  It never calls `tick`, clears a holder or sends a preemption notice. A conflicting lease, another request,
+  unreadable state or unavailable broker defers the study. An operation needs a fresh coordinator handover,
+  its own non-waiting reservation and an empty workspace. See [the rehearsal](creative-lab/film-school/motion-lab.md#illustrator-admission-and-proof).
 - **Session ownership.** Every Codex thread shares the app-server pid. A Codex thread whose last turn ended more
   than 2 h ago (`SPLICE87_CODEX_THREAD_GONE_S`) no longer owns its leases, though the pid lives on. `session.py`
   treats them as stale, so the existing claim takeover and `recover` work per session. A thread with an open turn
@@ -86,7 +90,7 @@ the director to arbitrate.
 
 ## Limits
 
-- After Effects and Photoshop leases are per operation. The scheduler gates new operations and never releases one.
+- After Effects, Photoshop and Illustrator leases are per operation. The scheduler gates new operations and never releases one.
 - Releasing the lease does not close the holder's project in Premiere. The next holder opens its own project
   through `session.py startup` (`references/app-lifecycle.md`).
 - A process that talks to Premiere without `premiere_client.py` or the hooked connector tools is not stopped. The

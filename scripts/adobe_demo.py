@@ -18,6 +18,12 @@ import adobe_ps_collage
 import subprocess
 
 
+# Keep the general demonstration stable. Film School exercises are explicit,
+# one at a time, and compositing recipes have their own media runbook.
+DEMO_RECIPES = adobe_ae.LEGACY_RECIPES + tuple(
+    name for name in adobe_ae.craft.CRAFT if name not in adobe_ae.craft.lab.COUNTS)
+
+
 def landscape(path):
     w,h=960,720
     rows=[]
@@ -43,11 +49,11 @@ def prepare(out):
     landscape(out/'synthetic-landscape.png')
     adobe_ps.build({},out/'cover_v01',out)
     adobe_ps_collage.build(out/'synthetic-landscape.png',out/'collage_v01',out)
-    for recipe in adobe_ae.LEGACY_RECIPES + tuple(adobe_ae.craft.CRAFT):  # compositing recipes need media
+    for recipe in DEMO_RECIPES:
         adobe_ae.build(recipe,out/(recipe+'_v01'),project=out)
     report={'kind':'splice87/adobe-synthetic-demo','scope':'prepared only; no native documents or renders yet',
             'source':'procedural geometric landscape; no photos or personal media',
-            'packages':['cover_v01','collage_v01']+[r+'_v01' for r in adobe_ae.LEGACY_RECIPES + tuple(adobe_ae.craft.CRAFT)]}
+            'packages':['cover_v01','collage_v01']+[r+'_v01' for r in DEMO_RECIPES]}
     (out/'demo.json').write_text(json.dumps(report,indent=2)+'\n')
     return report
 

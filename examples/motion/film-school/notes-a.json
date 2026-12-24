@@ -1,0 +1,41 @@
+{
+  "plan_sha256": "3fa577c2bba45683bc6116fe945c62b75a6c8f1558e5e1a5b7fe1d6b825ff91e",
+  "items": {
+    "clock": {
+      "origin": "archive",
+      "source_id": "clock-01",
+      "audio_edge": "continuous"
+    },
+    "gate": {
+      "origin": "archive",
+      "source_id": "gate-01",
+      "transition": "whip",
+      "audio_edge": "untreated",
+      "step_lu": 4.7
+    },
+    "stamp": {
+      "origin": "archive",
+      "source_id": "coupon-01",
+      "curve": "linear",
+      "audio_edge": "continuous",
+      "turn_end": 6.4
+    },
+    "clock-again": {
+      "origin": "archive",
+      "source_id": "clock-01",
+      "audio_edge": "continuous"
+    },
+    "gate-again": {
+      "origin": "archive",
+      "source_id": "gate-01",
+      "audio_edge": "continuous"
+    },
+    "title": {
+      "origin": "template",
+      "effects": [
+        "glow",
+        "particles"
+      ]
+    }
+  }
+}

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Designed After Effects recipes (generator 4): mask reveal lower third, 2.5D depth parallax, staggered type.
+"""Designed After Effects recipes (generator 4), including opt-in studies from adobe_ae_lab.
 
 Typed data in, fixed ExtendScript out: only JSON literals from a validated config enter the program.
 Layout numbers live here once; the JSX and the frame-content QA both read them. Motion values follow
@@ -11,11 +11,14 @@ import json
 import re
 from pathlib import Path
 
+import adobe_ae_lab as lab
+
 CRAFT = {
-    # recipe: (layers, title position keys, title opacity keys, default font, default text font)
+    # recipe: (layers, title position keys, title opacity keys)
     'lower_third_reveal': (4, 4, 4),
     'type_stagger': (4, 2, 2),
     'parallax_depth': (9, 0, 2),
+    **lab.COUNTS,
 }
 DISPLAY_FONT = 'AvenirNextCondensed-DemiBold'
 TEXT_FONT = 'AvenirNext-Medium'
@@ -24,6 +27,7 @@ PAPER = '#F1ECE1'
 SAFELIGHT_LIT = '#E0654A'
 DEFAULT_SIZE = {'width': 1280, 'height': 720, 'duration': 4, 'fps': 24}
 DEFAULT_TEXT = {
+    **lab.DEFAULTS,
     'lower_third_reveal': ('MARIA ROSSI', 'Gondolier, Cannaregio', 'CHAPTER 01'),
     'type_stagger': ('CUT FROM A DIFFERENT FRAME', 'SPLICE87 / MOTION STUDY', ''),
     'parallax_depth': ('THE SAME CANAL', 'Venice, then and now', ''),
@@ -32,6 +36,8 @@ DEFAULT_TEXT = {
 
 def check_text(config):
     recipe = config['recipe']
+    if recipe in lab.COUNTS:
+        return lab.check(config)
     if recipe == 'type_stagger':
         words = config['title'].split()
         if not 2 <= len(words) <= 6 or len(config['title']) > 40:
@@ -47,6 +53,8 @@ def check_text(config):
 def layout(config):
     """Pixel layout derived from the config; shared by the JSX and by frame QA."""
     W, H, D = config['width'], config['height'], config['duration']
+    if config['recipe'] in lab.COUNTS:
+        return lab.layout(config)
     m = round(W * .075, 2)
     if config['recipe'] == 'lower_third_reveal':
         title, ctx, label = round(W * .044, 2), round(W * .0245, 2), round(W * .0145, 2)
@@ -169,7 +177,7 @@ comp.saveFrameToPng(L.poster_time!==undefined?L.poster_time:D*.5,poster);
 })();
 '''
 
-BODY = {}
+BODY = dict(lab.BODY)
 
 BODY['lower_third_reveal'] = r'''
 var T=L.t,m=L.margin;
@@ -287,7 +295,9 @@ def verify_craft(evidence, config):
     if not isinstance(craft, dict):
         raise ValueError('native readback lacks designed-recipe facts')
     recipe = config['recipe']
-    if recipe == 'lower_third_reveal':
+    if recipe in lab.COUNTS:
+        lab.verify(craft, config)
+    elif recipe == 'lower_third_reveal':
         if bool(config.get('plate')) != (craft.get('plate') is True):
             raise ValueError('legibility plate readback does not match the request')
         if craft.get('title_mask_keys') != 4 or craft.get('context_mask_keys') != 4 or craft.get('masked_layers') != 2:

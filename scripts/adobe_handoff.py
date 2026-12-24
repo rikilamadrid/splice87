@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Premiere hand-off check for a rendered After Effects alpha movie. Offline: never drives Premiere or AE.
 
+With --plan-illustrator, compare a prepared or verified drawing with an intended full frame. This writes nothing
+and always reports plan-only. It does not import, approve or dispatch work.
+
 Premiere 26 and After Effects 27 cannot Dynamic Link, so the interchange is a rendered file: QuickTime
 Animation (qtrle) or ProRes 4444 with alpha, placed at 100 % on a video track above the picture it overlays.
 This reads the bound render evidence (adobe_render.py) and checks what decides whether that placement is
@@ -117,6 +120,60 @@ def check(package, sequence_fps, sequence_size):
     return result
 
 
+def illustrator_plan(package, project, sequence_fps, sequence_size, frames):
+    """Plan a full-frame handoff from one typed drawing without starting an application or probing media."""
+    import adobe_ai as ai
+    if type(frames) is not int or frames < 1:
+        raise ValueError('supply the intended duration in whole frames')
+    width, height = sequence_size
+    if any(type(n) is not int or not 16 <= n <= 8192 for n in (width, height)):
+        raise ValueError('invalid delivery raster')
+    fps = rate(sequence_fps)
+    folder = ai.location(package, project)
+    meta = ai.check(folder, project)
+    spec = meta['content']
+    state, digest = 'recipe-only', None
+    if ai.package_files(folder) != set(ai.INPUTS):
+        # A partial, moved or unsealed source is an error. Never quietly revert to the plan.
+        source = folder / ai.OUTPUTS[0]
+        digest = hashlib.sha256(ai.read(source, 24 * 1024**2)).hexdigest()
+        state = ai.verify(folder, project)['evidence']
+        if (state != 'native-verified' or ai.check(folder, project) != meta
+                or hashlib.sha256(ai.read(source, 24 * 1024**2)).hexdigest() != digest):
+            raise AdobeError('source changed during the Illustrator handoff')
+
+    x, y = Fraction(width, spec['width']), Fraction(height, spec['height'])
+    one = len(spec['boards']) == 1
+    boards = []
+    for board in spec['boards']:
+        layers = [row for row in spec['layers'] if row['board'] == board]
+        items = [obj for row in layers for obj in row['items']]
+        boards.append(dict(name=board, top_to_bottom=[row['name'] for row in reversed(layers)],
+                           fonts=sorted({obj['font'] for obj in items if obj['kind'] == 'type'}),
+                           instances=sum(obj['kind'] == 'instance' for obj in items)))
+    holds = []
+    if not one:
+        holds.append('Prepare and verify a single-board derivative. Keep the master and its key together.')
+    if x != y:
+        holds.append('Recompose to the delivery aspect ratio before import. Do not stretch or silently crop.')
+    if state == 'recipe-only':
+        holds.append('No native source proof. Complete Illustrator save, reopen and verification first.')
+    ae = ['Import as Composition – Retain Layer Sizes. Compare layer names and registration at frame zero.',
+          'Preserve the source. Set pivots on the copy, then test continuous rasterization and effects order.']
+    ps = ['Place Linked as a Smart Object. Keep texture and masks independent of the source.',
+          'Update a spare linked copy, reopen the PSD and check mask alignment at delivery size.']
+    pr = ['Inspect a final-size still over light and dark. Premiere rasterizes the illustration.',
+          'For motion use the verified AE interchange with matching frame rate, duration and alpha.']
+    if (x, y) != (1, 1):
+        pr.insert(0, 'Hold direct still import. Prepare a final-size artboard before rasterization.')
+    return dict(status='plan-only', source_evidence=state, source_sha256=digest, script_sha256=meta['script_sha256'],
+                asset_version=meta['version'], boards=boards, source_points=[spec['width'], spec['height']],
+                sequence_px=[width, height], fps=str(fps), frames=frames, duration_seconds=str(frames / fps),
+                nominal_scale=str(x) if x == y else None, holds=holds,
+                receiving_checks={'after-effects': ae, 'photoshop': ps, 'premiere': pr},
+                scope='No destination has been tested. Each import requires its own admission and review.')
+
+
 def size_arg(value):
     try:
         w, h = (int(v) for v in value.lower().split('x'))
@@ -132,10 +189,18 @@ def main(argv=None):
     p.add_argument('--package', required=True)
     p.add_argument('--sequence-fps', required=True, help='e.g. 25, 29.97 or 30000/1001')
     p.add_argument('--sequence-size', required=True, type=size_arg, help='e.g. 1920x1080')
+    p.add_argument('--plan-illustrator', type=Path, metavar='PROJECT', help='only plan a vector handoff from this project')
+    p.add_argument('--frames', type=int, help='whole-frame duration for the Illustrator comparison')
     a = p.parse_args(argv)
     try:
+        if a.plan_illustrator is not None:
+            plan = illustrator_plan(a.package, a.plan_illustrator, a.sequence_fps, a.sequence_size, a.frames)
+            print(json.dumps(plan, indent=2))
+            return 0
+        if a.frames is not None:
+            p.error('--frames requires --plan-illustrator')
         result = check(a.package, a.sequence_fps, a.sequence_size)
-    except (AdobeError, OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+    except (AdobeError, OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as exc:
         p.exit(2, str(exc) + '\n')
     print(json.dumps(result, indent=2))
     raise SystemExit(0 if result['status'] == 'ready' else 1)

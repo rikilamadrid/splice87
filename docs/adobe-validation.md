@@ -16,7 +16,13 @@ This candidate is an initial implementation, not completion of the full Adobe ro
 
 Reproduce offline checks with `python3 -m unittest discover -s tests -p 'test_adobe*.py'`. They never launch Adobe. Native commands are in the app references and require the sole root operator, registered environment and application leases. A prepared package is not evidence that an Adobe application created an asset.
 
-Known gaps: advanced type animators, tracking/roto, geographic AE maps, MOGRT, native PSD import into AE/Premiere, verified alpha compositing in Premiere, automated AME batch submission and progress callbacks. Photo/footage compositing in AE and subject isolation and smart-object layouts in Photoshop are implemented but **experimental** until the runbook below passes. Illustrator is absent and deferred. Motion-kit integration currently translates palette/display font only.
+Known gaps: advanced type animators, tracking/roto, geographic AE maps, MOGRT, native PSD import into AE/Premiere, verified alpha compositing in Premiere, automated AME batch submission and progress callbacks. Photo/footage compositing in AE and subject isolation and smart-object layouts in Photoshop are implemented but **experimental** until the runbook below passes. See the later Illustrator inventory and separate rehearsal below. Motion-kit integration currently translates palette/display font only.
+
+## Illustrator follow-up · 21 December 2026
+
+**Experimental.** Bundle and scripting dictionary inspection identified Illustrator 31.0.1. An independent native session reported a text-anchor setter failure. The [plate rehearsal](../references/creative-lab/film-school/motion-lab.md#illustrator-plates) measures the ink bounds of a disposable duplicate instead. This does not certify the new transport or any creative asset.
+
+The offline suite checks deterministic generation, path handles, global references, strict component types, missing coordinator clearance, file collisions, priority, broker refusal, an occupied workspace and the swap threshold. No native verdict can be produced by those tests. Require sealed, reopened layer and artboard readback for the exact build, a small first-board export, manual edit checks and release of the operation lease. Record any recovery drill on synthetic state. Never create an outage on the production machine. Each receiving application and creative sign-off has its own pending result.
 
 ## Offline recovery and interchange
 

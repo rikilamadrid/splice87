@@ -83,8 +83,8 @@ class TheRegistry(unittest.TestCase):
 
     def test_verified_external_licences_do_not_make_vendor_software_or_osm_bundleable(self):
         by_id = {e["id"]: e for e in registry()["entries"]}
-        for eid in ("adobe-after-effects", "adobe-media-encoder", "adobe-photoshop", "apple-system-frameworks",
-                    "openstreetmap-data"):
+        for eid in ("adobe-after-effects", "adobe-illustrator", "adobe-media-encoder", "adobe-photoshop",
+                    "apple-system-frameworks", "openstreetmap-data"):
             with self.subTest(entry=eid):
                 entry = by_id[eid]
                 self.assertEqual(entry["licence_status"], "verified")

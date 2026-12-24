@@ -103,8 +103,12 @@ class StudioSite(unittest.TestCase):
         s = site()
         planned = [e for e in s["registry"] if e["status"] == "planned"]
         apps = {e.get("app") for e in planned}
-        for app in ("after-effects", "photoshop", "media-encoder", "illustrator"):
+        for app in ("after-effects", "photoshop", "media-encoder"):
             self.assertIn(app, apps)
+        vectors = [e for e in s["registry"] if e.get("app") == "illustrator"]
+        self.assertEqual([(e["id"], e["status"]) for e in vectors], [("illustrator-assessment", "experimental")])
+        self.assertIn("adobe_ai.py build", vectors[0]["command"])
+        self.assertNotIn("--coordinator-clear", vectors[0]["command"])
         for e in s["registry"]:
             if e.get("app") in ("after-effects", "photoshop", "media-encoder", "illustrator"):
                 if e["status"] != "planned":   # working or verified only with native evidence on record

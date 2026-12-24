@@ -1,0 +1,45 @@
+{
+  "fps": 24,
+  "size": [
+    1280,
+    720
+  ],
+  "video": [
+    {
+      "id": "ring",
+      "kind": "clip",
+      "t0": 0,
+      "t1": 2
+    },
+    {
+      "id": "leak",
+      "kind": "clip",
+      "t0": 2,
+      "t1": 5
+    },
+    {
+      "id": "box",
+      "kind": "clip",
+      "t0": 5,
+      "t1": 8
+    },
+    {
+      "id": "pause",
+      "kind": "clip",
+      "t0": 8,
+      "t1": 11
+    },
+    {
+      "id": "holder",
+      "kind": "clip",
+      "t0": 11,
+      "t1": 16
+    },
+    {
+      "id": "circle",
+      "kind": "clip",
+      "t0": 16,
+      "t1": 20
+    }
+  ]
+}

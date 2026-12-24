@@ -42,7 +42,7 @@ from splice_home import data_home, refuse_real_state
 import exclusive_publish  # noqa: E402
 
 APPS = {'after-effects': 'com.adobe.AfterEffects.application',
-        'photoshop': 'com.adobe.Photoshop', 'media-encoder': 'com.adobe.ame.application.27'}
+        'illustrator': 'com.adobe.illustrator', 'photoshop': 'com.adobe.Photoshop', 'media-encoder': 'com.adobe.ame.application.27'}
 FLOOR = 60 * 1024**3          # the free-space floor of any job that declares no workload
 READINESS_SCRIPT_TIMEOUT = 90    # was 30 s: with the display asleep a probe that answers in 0-5 s took 61 s
 READINESS_EVIDENCE_GRACE = 60    # after that timeout, how long to look for the marker before giving up
@@ -274,11 +274,11 @@ def idle_probe(app):
     idle is False when that query times out (-1712), and None (cannot tell) on any other answer. A cold application
     is never launched.
 
-    Photoshop is asked `count documents`, an event only Photoshop's own handler answers. After Effects exposes no
+    Photoshop and Illustrator are asked for the document count. After Effects exposes no
     read-only property in its AppleScript dictionary, so it is asked for the standard `frontmost` property, which
     is also sent to the application (not System Events) and answered by its event loop. Neither query has been
     observed against a busy application yet (unverified)."""
-    if app not in ('after-effects', 'photoshop'):
+    if app not in ('after-effects', 'photoshop', 'illustrator'):
         raise AdobeError('No idle probe for this application')
     try:
         running = subprocess.run(['osascript', '-e', 'get running of application id "' + APPS[app] + '"'],
@@ -289,13 +289,15 @@ def idle_probe(app):
         return {'running': None, 'idle': None, 'detail': 'the running-state check failed: ' + running.stderr.strip()[:200]}
     if running.stdout.strip().lower() != 'true':
         return {'running': False, 'idle': True, 'detail': 'the application is not running'}
-    query = 'count documents' if app == 'photoshop' else 'get frontmost'
+    query = 'count documents' if app != 'after-effects' else 'get frontmost'
     source = ('with timeout of 5 seconds\ntell application id "' + APPS[app] + '" to ' + query + '\nend timeout')
     try:
         answer = subprocess.run(['osascript', '-e', source], capture_output=True, text=True, timeout=15)
     except subprocess.TimeoutExpired:
         return {'running': True, 'idle': False, 'detail': 'the application did not answer within 15 s'}
     if answer.returncode == 0:
+        if app == 'illustrator' and answer.stdout.strip() != '0':
+            return {'running': True, 'idle': False, 'detail': 'Cannot establish an empty Illustrator workspace'}
         return {'running': True, 'idle': True, 'detail': 'the application answered a read-only query at once'}
     if '-1712' in answer.stderr:
         return {'running': True, 'idle': False, 'detail': 'the application is busy (AppleEvent timed out, -1712)'}
@@ -336,15 +338,19 @@ def application_operation(app, output_dir, reserve=512 * 1024**2, estimate=None,
     with contextlib.ExitStack() as hold:
         try:      # before the lock and the lease: a deferred operation leaves nothing behind
             grant = hold.enter_context(resource_broker.reservation(
-                'adobe-' + app, 'interactive', res['cores'], res['mem_gb'], wait_max=INTERACTIVE_WAIT_S,
+                'adobe-' + app, 'interactive', res['cores'], res['mem_gb'], wait_max=0 if app == 'illustrator' else INTERACTIVE_WAIT_S,
                 command='%s operation in %s' % (app, Path(output_dir).resolve())))
         except resource_broker.REFUSALS as e:
             raise AdobeError('Adobe operation not started, nothing was sent (host resources): %s' % e) from e
         except Exception as e:     # the broker itself is unavailable (unreadable ledger, home, ps): never block Adobe
+            if app == 'illustrator':
+                raise AdobeError('Illustrator requires a host reservation') from e
             import sys
             print('adobe_common: resource broker unavailable; the operation proceeds without a host reservation '
                   '(run `resource-broker status`): %s' % e, file=sys.stderr, flush=True)
             grant = None
+        if app == 'illustrator' and (not getattr(grant, 'id', None) or getattr(grant, 'nested', False)):
+            raise AdobeError('Illustrator requires its own live host reservation')
         power = hold.enter_context(power_assertion.held())
         with _leased(app, output_dir, env, session, grant, power) as record:
             yield record
@@ -475,9 +481,9 @@ def readiness_probe(app, output_dir, lease=None):
 
     Never launch a cold application or interpret osascript exit zero as JS success.
     For AE, a uniquely named marker must be written by the scripting engine itself.
-    Photoshop currently checks running state only.
+    Photoshop checks running state only. Illustrator also reports version and document count.
     """
-    if app not in ('after-effects', 'photoshop'):
+    if app not in ('after-effects', 'photoshop', 'illustrator'):
         raise AdobeError('No readiness probe for this application')
     out = Path(output_dir).resolve()
     marker = out / ('readiness-' + uuid.uuid4().hex + '.json')
@@ -496,6 +502,15 @@ def readiness_probe(app, output_dir, lease=None):
     display = power_assertion.wait_awake(DISPLAY_WAKE_S)
     if lease is not None:
         lease['display'] = display
+    if app == 'illustrator':
+        # No script, document metadata, foregrounding or launch. Rechecked in the typed JSX.
+        source = ('with timeout of 5 seconds\ntell application id "' + APPS[app]
+                  + '"\nreturn (version as text) & "|" & ((count documents) as text)\nend tell\nend timeout')
+        answer = osascript(lease, 'empty workspace', ['osascript', '-e', source], 10)
+        match = re.fullmatch(r'([0-9]+(?:\.[0-9]+){1,3})\|([0-9]+)', answer.stdout.strip())
+        if answer.returncode or not match:
+            raise AdobeError('Cannot prove the Illustrator version and empty workspace')
+        return {'app': app, 'version': match[1], 'documents': int(match[2]), 'display': display}
     if app == 'photoshop':
         return {'app': app, 'running': True, 'scope': 'running-state only', 'display': display}
     # Path enters only as a JSON string literal. No project/document or settings mutations.
@@ -549,8 +564,10 @@ def run_script(app, script_path, output_dir, verify=None, pre_dispatch=None, est
     out = Path(output_dir).resolve()
     if script.parent != out or script.suffix != '.jsx' or not script.is_file():
         raise AdobeError('Script must be a generated JSX directly in its package')
-    if app not in ('after-effects', 'photoshop'):
+    if app not in ('after-effects', 'photoshop', 'illustrator'):
         raise AdobeError('No script transport for this application')
+    if app == 'illustrator' and (verify is None or pre_dispatch is None or separate_receipt):
+        raise AdobeError('Illustrator requires a typed package, window check and native verifier')
     # Recipe runners verify their complete manifest before invoking this internal API.
     command = ('DoScriptFile (POSIX file scriptPath)' if app == 'after-effects'
                else 'do javascript scriptText')
@@ -562,7 +579,12 @@ def run_script(app, script_path, output_dir, verify=None, pre_dispatch=None, est
     _attestation_key()      # a key problem must surface before Adobe is touched, not after it has run
     with application_operation(app, out, estimate=estimate) as lease:
         readiness = readiness_probe(app, out, lease)
-        if pre_dispatch is not None:
+        if app == 'illustrator':
+            if readiness['documents']:
+                return None  # clean deferral, no JSX dispatched, no uncertain lease
+            if pre_dispatch(readiness) is not True:
+                return None  # window closed after a successful read-only check
+        elif pre_dispatch is not None:
             pre_dispatch()
         try:
             p = osascript(lease, 'script', ['osascript', '-e', source, str(script)], 120)

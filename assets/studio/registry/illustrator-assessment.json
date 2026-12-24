@@ -1,19 +1,19 @@
 {
   "id": "illustrator-assessment",
-  "section": "planned",
-  "title": "Adobe Illustrator assessment",
+  "section": "editorial",
+  "title": "Illustrator · editable vector plates",
   "app": "illustrator",
-  "status": "planned",
-  "summary": "Decide whether native vector maps and type add anything the motion kit's Natural Earth maps and title components do not.",
+  "status": "experimental",
+  "summary": "Build a fictional locator and key offline. Prepare separate layers, editable text, global process colors and shared symbols for an isolated rehearsal.",
   "requires": [
-    "Illustrator"
+    "macOS for native execution",
+    "Confirmed Illustrator version and Automation permission",
+    "Coordinator handover, empty application and external scratch"
   ],
-  "command": "",
-  "evidence": "docs/roadmap.md: planned, not implemented; an assessment first.",
+  "command": "python3 scripts/adobe_ai.py build --project ROOT --out ROOT/locator-v01 --version v01 --host-version 31.0.1 --spec examples/motion/film-school/vector-locator.json",
+  "evidence": "Offline recipe checks only. Native save, reopen, preview, cross-application transfer and creative acceptance each require evidence.",
   "preview": {
-    "kind": "none",
-    "generate": "",
-    "path": ""
+    "kind": "none"
   },
   "editable_source": ".ai"
 }

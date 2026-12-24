@@ -1,0 +1,26 @@
+{
+  "job": "analogy",
+  "intent": "time-jump",
+  "before": "A hole cancels this ticket.",
+  "after": "The same circle now measures the time we lost.",
+  "has": "photo,video",
+  "link": "The punch and clock both mark the moment a ticket stopped being useful.",
+  "join": {
+    "out": {
+      "kind": "photo",
+      "shape": "circle",
+      "subject": {
+        "x": 0.62,
+        "y": 0.44
+      }
+    },
+    "in": {
+      "kind": "video",
+      "shape": "circle",
+      "subject": {
+        "x": 0.61,
+        "y": 0.45
+      }
+    }
+  }
+}

@@ -77,6 +77,21 @@
    "provenance": "user-installed application"
   },
   {
+   "id": "adobe-illustrator",
+   "name": "Adobe Illustrator",
+   "kind": "application",
+   "distribution": "not-bundled",
+   "use": "optional editable vector artwork (adobe_ai.py and assets/adobe/illustrator-build.jsx)",
+   "licence": "Proprietary Adobe software under Adobe's applicable terms",
+   "licence_status": "verified",
+   "note": "The user supplies Illustrator. The installed version and the user's agreement determine the applicable terms.",
+   "evidence": [
+    "https://www.adobe.com/legal/licenses-terms.html lists Illustrator CC under the General Terms of Use. Section 3.1 of https://www.adobe.com/legal/terms.html covers licensed software use (read 2026-12-21)."
+   ],
+   "source": "https://www.adobe.com/legal/licenses-terms.html",
+   "provenance": "user-installed application"
+  },
+  {
    "id": "adobe-media-encoder",
    "name": "Adobe Media Encoder",
    "kind": "application",
@@ -579,6 +594,7 @@
     "LICENSE",
     "docs/branding/README.md: the artwork is part of the repository and MIT licensed with it",
     "docs/adobe-validation.md: the previews are synthetic layout studies",
+    "references/creative-lab/film-school/storyboards.md documents the six original editorial illustrations",
     "LICENSES/THIRD-PARTY.md: map-explainer, double-exposure and vintage-collage are original writing"
    ],
    "source": null,
@@ -588,7 +604,13 @@
     "docs/branding/**",
     "tools/independence/fixtures/**",
     "tests/fixtures/**",
-    "references/creative-lab/styles/**"
+    "references/creative-lab/styles/**",
+    "examples/motion/film-school/low-water.svg",
+    "examples/motion/film-school/carbon-copy.svg",
+    "examples/motion/film-school/in-reply.svg",
+    "examples/motion/film-school/plus-one.svg",
+    "examples/motion/film-school/the-exchange.svg",
+    "examples/motion/film-school/wild-line.svg"
    ],
    "exclude": [
     "docs/branding/fonts/**",

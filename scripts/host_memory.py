@@ -32,7 +32,7 @@ import time
 
 GB = 1024.0
 PRESSURE_NAMES = {1: "normal", 2: "warning", 4: "critical"}
-DEFAULT_APPS = ("Adobe Premiere Pro", "Adobe Photoshop", "Adobe After Effects")
+DEFAULT_APPS = ("Adobe Premiere Pro", "Adobe Photoshop", "Adobe Illustrator", "Adobe After Effects")
 SAMPLER_ENV = "FILM_EDITOR_MEMORY_SAMPLES"      # tests: a JSON-lines file of samples, one consumed per observation
 
 EXIT_PAUSED = 8

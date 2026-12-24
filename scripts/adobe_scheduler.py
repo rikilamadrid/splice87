@@ -26,7 +26,7 @@ The scheduler decides who should hold them next, and when a holder must give the
     Premiere lease, re-queues the holder at its priority and hands over to the next waiter (exit 10, YIELDED).
   * Safe automatic release: a holder that is compacting, doing unrelated analysis or working offline does not keep an
     exclusive lease when it is safely releasable. Safely releasable means no unconfirmed native operation, no live
-    After Effects or Photoshop operation of the same holder, the newest .prproj saved after the last Premiere
+    Adobe application operation of the same holder, the newest .prproj saved after the last Premiere
     mutation, and no mutation for `idle_release_s`. `precompact` (a Claude Code PreCompact hook, or run by hand
     before a Codex compaction) writes a persistent checkpoint first. `offline` declares offline work. `tick`, which
     every waiter runs, releases an idle, safely releasable lease on the holder's behalf when someone waits. It
@@ -457,11 +457,11 @@ def lease_over_budget(o, pol, holder):
     return out
 
 
-OP_APPS = ("after-effects", "photoshop")
+OP_APPS = S.OPERATION_APPS
 
 
 def op_busy(app):
-    """True while an After Effects / Photoshop operation lease exists and its holder is alive (or it is uncertain)."""
+    """True while an Adobe operation lease exists and its holder is alive (or it is uncertain)."""
     lease = S.load(S.application_lease_path(app), None)
     if not lease:
         return False
@@ -469,7 +469,7 @@ def op_busy(app):
 
 
 def grant_ops(q, did):
-    """AE and Photoshop have per-operation leases. A waiting request for one of them is granted when no operation
+    """AE, Photoshop and Illustrator have per-operation leases. A waiting request for one of them is granted when no operation
     runs; from then on op_gate keeps other sessions from starting new operations until it has had its turn."""
     for app in OP_APPS:
         rows = waiting(q, app)
@@ -484,11 +484,57 @@ def grant_ops(q, did):
         did.append(f"granted {app} to {top['production']}")
 
 
+def illustrator_window(env, project, *, claim=False):
+    """Admit one coordinated, idle rehearsal without ticking, yielding or preempting any production.
+
+    Even a lower-priority production or an uncertain lease wins. Never repair an unreadable queue.
+    A direct handover may arrive between jobs with no queued request.
+    """
+    try:
+        with S.locked(queue_path(), nowait=True):
+            for app in ("premiere", "after-effects", "photoshop", "media-encoder"):
+                try:
+                    S.application_lease_path(app).lstat()
+                except FileNotFoundError:
+                    continue
+                return f"defer Illustrator while a {app} lease exists"
+            path = queue_path()
+            if path.is_symlink():
+                return "cannot establish scheduler ownership"
+            try:
+                queue = json.loads(path.read_text())
+            except FileNotFoundError:
+                return None
+            if not isinstance(queue, dict) or type(queue.get("requests")) is not list:
+                return "invalid scheduler queue"
+            grant = None
+            for row in queue["requests"]:
+                if row["state"] in ("claimed", "abandoned", "cancelled"):
+                    continue
+                if row["state"] not in ("waiting", "granted"):
+                    return "unknown scheduler request state"
+                if (grant or row["state"] != "granted" or row["apps"] != ["illustrator"]
+                        or not same(row["holder"], ident(env)) or not same_path(row["project"], project)):
+                    return "defer Illustrator while another request is active"
+                age = age_s(row.get("granted_at"))
+                if age is None or age > policy()["grant_ttl_s"]:
+                    return "Illustrator grant is missing or expired"
+                grant = row
+            if claim and grant:
+                grant.update(state="claimed", claimed_at=S.now())
+                S.save(path, queue)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, S.LockBusy, SystemExit):
+        return "cannot verify an idle scheduler window"
+    return None
+
+
 def op_gate(app, env, project=None):
     """For adobe_common.application_operation: a reason to refuse starting a NEW After Effects / Photoshop
     operation, or None. A running operation always finishes; what stops starvation is that nobody may start the
     next one while a better-priority request waits, while a grant belongs to someone else, or once another
     production has waited longer than max_hold_while_waiting_s. With an empty queue it is always None."""
+    if app == "illustrator":
+        return illustrator_window(env, project, claim=True)
     try:
         with S.locked(queue_path(), wait=5.0):
             q = load_queue()

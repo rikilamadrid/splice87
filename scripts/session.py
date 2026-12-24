@@ -14,7 +14,7 @@ account. It never switches accounts or credentials and never kills a process.
                        A phase adds --criteria FILE ... . Record worker runs with dispatch and complete-worker.
   session.py link      --project ROOT [--check]
   session.py recover   --project ROOT [--premiere] [--claim [--acknowledge-inflight]] [--idle-hours H] [--json]
-  session.py recover   --app after-effects|photoshop|blender [--project ROOT] [--claim [--acknowledge-inflight]]
+  session.py recover   --app after-effects|photoshop|illustrator|blender [--project ROOT] [--claim [--acknowledge-inflight]]
                        why a lease cannot be claimed and whether it is safely recoverable: process state (zombie,
                        reused pid, absent), start time, heartbeat age and unconfirmed native operations. Never stops
                        or signals any process, and never needs a parent daemon terminated. A live holder whose last
@@ -22,7 +22,7 @@ account. It never switches accounts or credentials and never kills a process.
                        IDLE HOLDER with the command to run once the director confirms that session has stopped; an
                        idle holder is never taken over. --app clears an application lease only when its holder is
                        provably gone; an operation it left running or uncertain needs --acknowledge-inflight.
-  session.py recover   --app after-effects|photoshop --release-own --generation TOKEN [--note TEXT] [--json]
+  session.py recover   --app after-effects|photoshop|illustrator --release-own --generation TOKEN [--note TEXT] [--json]
                        release this session's own uncertain Adobe operation lease. Allowed only on an exact holder
                        and generation match, a free operation lock, a recorded cause showing osascript returned
                        (never after a timeout or an unknown return), and an application that is not running or
@@ -95,8 +95,8 @@ HARNESS_NAMES = {"claude": "claude-code", "codex": "codex"}
 STABLE_ENV = {**os.environ, "LC_ALL": "C", "TZ": "UTC"}  # ps prints start times by locale and time zone
 SERVER = "premiere-connector"
 IDLE_LEASE_HOURS = 4.0                     # a live holder silent this long is reported idle (never taken over)
-OPERATION_APPS = ("after-effects", "photoshop")    # per-operation leases written by adobe_common.application_operation
-RECOVERABLE_APPS = ("after-effects", "photoshop", "blender")   # media-encoder: persistent by design, never reclaimed here
+OPERATION_APPS = ("after-effects", "photoshop", "illustrator")    # per-operation leases written by adobe_common.application_operation
+RECOVERABLE_APPS = OPERATION_APPS + ("blender",)   # media-encoder: persistent by design, never reclaimed here
 
 
 def sh(*cmd):
@@ -463,7 +463,7 @@ def application_lease_path(app):
     """Application lease path (Adobe apps and Blender). Premiere retains its established machine-wide path."""
     if app == "premiere":
         return PREMIERE_LEASE
-    if app not in {"after-effects", "photoshop", "media-encoder", "blender"}:
+    if app not in RECOVERABLE_APPS + ("media-encoder",):
         raise ValueError("unsupported application")
     return DATA / "leases" / (app + ".json")
 
@@ -1981,7 +1981,7 @@ def cmd_recover(a):
     env = environment(a.harness)
     if getattr(a, "release_own", False):
         if not getattr(a, "app", None) or a.claim:
-            sys.exit("--release-own needs --app after-effects|photoshop and --generation TOKEN, without --claim")
+            sys.exit("--release-own needs --app after-effects|photoshop|illustrator and --generation TOKEN, without --claim")
         return release_own_app_lease(a.app, env, getattr(a, "generation", None), note=a.note, as_json=a.json)
     if getattr(a, "app", None):
         return recover_app_lease(a.app, env, project_dir(a.project) if a.project else None, a.claim,

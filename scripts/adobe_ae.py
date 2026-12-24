@@ -40,6 +40,10 @@ def validate(recipe, content=None, style=None):
         return composite.validate(recipe, content, style)
     content, style = dict(content or {}), dict(style or {})
     allowed = {'title', 'subtitle', 'label', 'width', 'height', 'duration', 'fps', 'points', 'route_kind', 'version', 'alpha_template'}
+    if recipe in craft.lab.COUNTS:
+        allowed -= {'points', 'route_kind'}
+        if recipe == 'interval_diagram':
+            allowed.add('minutes')
     if set(content) - allowed:
         raise ValueError('unknown content fields: ' + ', '.join(sorted(set(content) - allowed)))
     result = {'title': 'CUT FROM A DIFFERENT FRAME', 'subtitle': 'SPLICE87 / MOTION STUDY', 'width': 640,
@@ -48,6 +52,8 @@ def validate(recipe, content=None, style=None):
     if recipe in craft.CRAFT:
         title, subtitle, label = craft.DEFAULT_TEXT[recipe]
         result.update(craft.DEFAULT_SIZE, title=title, subtitle=subtitle, label=label or 'SPLICE87')
+        if recipe in craft.lab.COUNTS:
+            result['duration'] = 6
     result.update(content)
     for key in ('title', 'subtitle', 'alpha_template'):
         string(result[key], key)
@@ -82,6 +88,9 @@ def validate(recipe, content=None, style=None):
         raise ValueError('title must use single spaces and no leading or trailing space')
     result['font'] = string(style.get('font', craft.DISPLAY_FONT if recipe in craft.CRAFT else 'ArialMT'), 'font', 100)
     if recipe in craft.CRAFT:
+        if recipe in craft.lab.COUNTS:
+            result.pop('points')
+            result.pop('route_kind')
         result['font_text'] = string(style.get('font_text', craft.TEXT_FONT), 'font_text', 100)
         result['font_label'] = string(style.get('font_label', craft.LABEL_FONT), 'font_label', 100)
         if recipe == 'lower_third_reveal':
