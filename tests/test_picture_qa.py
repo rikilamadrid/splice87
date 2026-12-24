@@ -158,6 +158,11 @@ class Command(unittest.TestCase):
             self.assertEqual(rep["since"]["changed"], [])
             self.assertTrue(any("Vision did not run" in x for x in rep["not_judged"]))
             self.assertIn("Not judged by this tool", (Path(d) / "film.picture-qa.md").read_text())
+            for name in ("sound-runs-on.mp4", "sound-runs-on.mkv"):
+                longer = Path(d) / name
+                subprocess.run(["ffmpeg", "-v", "error", "-i", str(film), "-f", "lavfi", "-i", "sine=duration=6", "-c:v", "copy",
+                                str(longer)], check=True)
+                self.assertEqual(Q.inspect(longer, use_vision=False)["frames"], 100, name)
             half = Path(d) / "half.mkv"
             subprocess.run(["ffmpeg", "-v", "error", "-i", str(film), "-c", "copy", str(half)], check=True)
             half.write_bytes(half.read_bytes()[:half.stat().st_size // 2])

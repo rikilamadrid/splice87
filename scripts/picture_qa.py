@@ -63,12 +63,17 @@ class QAError(Exception):
 
 def probe(path):
     p = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
-                        "stream=width,height,avg_frame_rate:format=duration", "-of", "json", str(path)],
+                        "stream=width,height,avg_frame_rate,duration:stream_tags=DURATION:format=duration", "-of", "json",
+                        str(path)],
                        capture_output=True, text=True, timeout=60)
     try:
         d = json.loads(p.stdout)
-        num, den = d["streams"][0]["avg_frame_rate"].split("/")
-        return d["streams"][0]["width"], d["streams"][0]["height"], float(num) / float(den), float(d["format"]["duration"])
+        v = d["streams"][0]
+        num, den = v["avg_frame_rate"].split("/")
+        length = v.get("duration")                    # the picture's own length: the sound may run on after it
+        if not length and (tag := (v.get("tags") or {}).get("DURATION")):
+            length = sum(float(x) * 60 ** i for i, x in enumerate(reversed(tag.split(":"))))
+        return v["width"], v["height"], float(num) / float(den), float(length or d["format"]["duration"])
     except (ValueError, KeyError, IndexError, ZeroDivisionError) as e:
         raise QAError(f"{path}: not a readable video ({p.stderr.strip()[-200:] or e})") from None
 

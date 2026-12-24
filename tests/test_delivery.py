@@ -638,10 +638,11 @@ class FinalApproval(Package):
         self.assertTrue(any("R3 cannot be verified" in x for x in r["problems"]), r["problems"])
         plan.write_text(json.dumps({"video": []}))
         self.assertTrue(self.approve()["ok"])
-        for target in ("oops", {"media": "oops"}, {"media": {"sha256": "short"}}):
-            with self.subTest(target):
-                splice.update_brief(self.root, lambda d: self.intent.ledger(d)["items"][2].update(target=target))
-                self.assertFalse(self.approve()["ok"])
+        for kind in ("exclusion", "inclusion"):
+            for target in ("oops", {"media": "oops"}, {"media": {"sha256": "short"}}):
+                with self.subTest(kind=kind, target=target):
+                    splice.update_brief(self.root, lambda d: self.intent.ledger(d)["items"][2].update(kind=kind, target=target))
+                    self.assertFalse(self.approve()["ok"])
 
     def test_facts_that_failed_refuse_the_approval_or_stay_open_never_accepted(self):
         import fact_check
@@ -712,8 +713,15 @@ class FinalApproval(Package):
         self.assertNotIn("review gate", self.problems()[0])
         review_gate.write_atomic(review_gate.gate_record_path(self.root, digest, "final"),
                                  json.dumps({"verdict": "REFUSED", "missing": ["x", "y"]}))
-        self.assertIn("refused with 2 open point(s)", self.problems()[0])
+        self.assertIn("was refused: y", self.problems()[0])
         self.assertTrue(self.approve()["ok"], "the director saw it and approved it: accepted, and named")
+        review_gate.write_atomic(review_gate.gate_record_path(self.root, digest, "final"),
+                                 json.dumps({"verdict": "REFUSED", "missing": ["x"]}))
+        self.assertTrue(self.problems()[1]["ok"], "one point answered since: the rest is still what was approved")
+        review_gate.write_atomic(review_gate.gate_record_path(self.root, digest, "cut"),
+                                 json.dumps({"verdict": "REFUSED", "missing": ["technical: black at 0:02"]}))
+        self.assertIn("black at 0:02", self.problems()[0], "the other stage's technical refusal counts too")
+        self.assertFalse(self.approve()["ok"])
         review_gate.write_atomic(review_gate.gate_record_path(self.root, digest, "final"),
                                  json.dumps({"verdict": "REFUSED", "missing": ["x", "technical: frozen picture at 0:01"]}))
         self.assertIn("frozen picture", self.problems()[0])

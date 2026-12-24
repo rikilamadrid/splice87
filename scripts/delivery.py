@@ -886,10 +886,8 @@ def review_gate_findings(root, pkg):
         if not seen:
             out.append((f, f"review gate: never ran on {f} (review_gate.py check --kind final)", False))
         elif all(r.get("verdict") != "PASS" for r in seen):
-            points = [str(x) for x in seen[0].get("missing", [])]
-            technical = [x for x in points if x.startswith(GATE_TECHNICAL)]
-            out.append((f, f"review gate: {f} was refused with {len(points)} open point(s): "
-                        + " | ".join(technical or points)[:600], bool(technical)))
+            points = list(dict.fromkeys(str(x) for r in seen for x in r.get("missing", []))) or ["refused, no reason recorded"]
+            out += [(f, f"review gate: {f} was refused: {x}", x.startswith(GATE_TECHNICAL)) for x in points]
     return out
 
 
@@ -1026,7 +1024,10 @@ def director_intent_gate(root, di, stage, path, verified_review=None, export_dur
     problems = cap_problems + problems
     verified, unmet = cap_verified, []
     for r in results:
-        if r["strength"] == "hard" and r["status"] == "violated":
+        if r["strength"] == "hard" and r.get("damaged"):          # nobody knows what the director would be accepting
+            finding = f"director requirement {r['id']} cannot be checked ({r['kind']}): " + "; ".join(dict.fromkeys(r["uncertain"]))
+            (problems if stage == "definitive" or r["status"] == "violated" else verified).append(finding)
+        elif r["strength"] == "hard" and r["status"] == "violated":
             review = r.get("creative_review")
             if review:
                 times = ", ".join(str(t) for t in review["at"])
@@ -1042,9 +1043,9 @@ def director_intent_gate(root, di, stage, path, verified_review=None, export_dur
                     " (make the sources readable, record lineage with intent.py lineage, or ask the director)"
                 )
                 finding = f"director requirement {r['id']} cannot be verified ({r['kind']}): {why}{fallback}"
-                if r.get("damaged") or (r["kind"] == "exclusion" and not r.get("requires_creative_review")):
-                    problems.append(finding)          # a damaged entry, or rejected media nobody could look for: what
-                else:                                 # the director would be accepting is not known
+                if r["kind"] == "exclusion" and not r.get("requires_creative_review"):
+                    problems.append(finding)          # rejected media nobody could look for: it may be in the film
+                else:
                     unmet.append({"id": r["id"], "finding": finding})
             else:
                 verified.append(f"WARNING: director requirement {r['id']} UNVERIFIED: {why}")
