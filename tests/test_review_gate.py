@@ -222,6 +222,61 @@ class MeasuredIsNotHeard(Base):
         self.assertEqual(m["verify_export"]["verdict"], "ERROR")
         self.assertIn("error", m["audio_qa"])
 
+    def test_declared_frame_rate_and_blacks_reach_the_technical_check(self):
+        seen = []
+        with mock.patch.object(G, "run_tool", lambda args, timeout: (seen.append([str(a) for a in args]), (1, ""))[1]):
+            G.measure(self.proof, self.root / "m", "youtube", fps=25, black_ok=["1-2", "4-5.5"])
+            G.measure(self.proof, self.root / "m", "youtube")
+        verify = [a for a in seen if a[0].endswith("verify_export.py")]
+        self.assertEqual(verify[0][-6:], ["--fps", "25", "--black-ok", "1-2", "--black-ok", "4-5.5"])
+        self.assertNotIn("--fps", verify[1])
+
+    def test_a_declared_black_still_needs_an_eye_on_this_export(self):
+        self.pass_proof()
+        self.attest_all(self.cut, "cut")
+        dark = {**CLEAN, "blacks": [[2.1, 2.9]]}
+        gate = lambda m=dark, **kw: self.gate(self.cut, "cut", measured=m, **kw)
+        rec = gate(fps=25, black_ok=["2-3"])
+        self.assertEqual(len(rec["missing"]), 1)
+        self.assertTrue(rec["missing"][0].startswith("technical: declared black 2.10-2.90 s not looked at"), rec["missing"])
+        run("attest", "--project", self.root, "--export", self.cut, "--flag", "2.5", "--evidence",
+            "at 0:02 listened twice on headphones, nothing wrong there")
+        self.assertEqual(gate(black_ok=["2-3"])["verdict"], "REFUSED", "listening is not looking")
+        run("attest", "--project", self.root, "--export", self.cut, "--look", "2.5", "--evidence",
+            "at 0:02 the picture fades to black before the title, as designed")
+        rec = gate(fps=25, black_ok=["2-3"])
+        self.assertEqual(rec["verdict"], "PASS", rec["missing"])
+        self.assertEqual(rec["declared"], {"fps": 25, "black_ok": ["2-3"]})
+        two = {**CLEAN, "blacks": [[2.1, 2.9], [4.0, 4.6]]}
+        rec = gate(two, black_ok=["0-5.5"])
+        self.assertEqual(len(rec["missing"]), 1, "one look does not cover a second black in a wide range")
+        self.assertIn("4.00-4.60", rec["missing"][0])
+        near = {**CLEAN, "blacks": [[2.1, 2.9], [2.95, 3.4]]}
+        self.assertEqual(len(gate(near, black_ok=["2-3.5"])["missing"]), 1, "one look, one black")
+        self.assertTrue(any("0.00–2.00s at the head" in n for n in
+                            gate({**dark, "edges": ["0.00–2.00s at the head"]}, black_ok=["2-3"])["notes"]))
+        self.assertIn("matches no black", gate(black_ok=["2-3", "4-5"])["missing"][0])
+        for bad in ("3-2", "0-inf", "0-9999", "nan-3", "x"):
+            with self.assertRaises(SystemExit, msg=bad):
+                gate(black_ok=[bad])
+        with self.assertRaises(SystemExit):
+            gate(fps=0)
+
+    @unittest.skipUnless(FFMPEG, "ffmpeg needed")
+    def test_a_25_fps_film_passes_only_with_its_blacks_declared(self):
+        film = self.root / "film25.mp4"
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
+                        "testsrc2=size=1920x1080:rate=25:duration=6,drawbox=c=black:t=fill:enable='between(t,1,1.6)+between(t,3,3.6)'",
+                        "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", str(film)], check=True)
+        def fails(**kw):
+            return [f for f in G.measure(film, self.root / "m25", "youtube", **kw)["verify_export"]["fails"]
+                    if f.startswith(("frame rate", "black"))]
+        self.assertEqual(len(fails()), 3)
+        self.assertEqual(len(fails(fps=25, black_ok=["1-1.7"])), 1, "the undeclared black still fails")
+        self.assertEqual(fails(fps=25, black_ok=["1-1.7", "3-3.7"]), [])
+        found = G.measure(film, self.root / "m25", "youtube", fps=25, black_ok=["0.9-3.9"])["blacks"]
+        self.assertEqual([round(b[0]) for b in found], [1, 3], "every black a wide range hides is reported")
+
     def test_technical_fail_blocks(self):
         self.attest_all(self.proof, "proof")
         bad = dict(CLEAN, verify_export={"verdict": "FAIL", "fails": ["true peak: -0.3 dBTP"]})

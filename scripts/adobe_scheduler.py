@@ -28,7 +28,8 @@ The scheduler decides who should hold them next, and when a holder must give the
     exclusive lease when it is safely releasable. Safely releasable means no unconfirmed native operation, no live
     Adobe application operation of the same holder, the newest .prproj saved after the last Premiere
     mutation, and no mutation for `idle_release_s`. `precompact` (a Claude Code PreCompact hook, or run by hand
-    before a Codex compaction) writes a persistent checkpoint first. `offline` declares offline work. `tick`, which
+    before a Codex compaction) writes a persistent checkpoint first, and keeps the lease while nobody else
+    waits. `offline` declares offline work. `tick`, which
     every waiter runs, releases an idle, safely releasable lease on the holder's behalf when someone waits. It
     re-checks the lease generation under the lease lock and never signals a process.
   * Handover: when the lease is free, the best waiter is granted it for `grant_ttl_s`. Its `wait` returns 0 and it
@@ -920,6 +921,11 @@ def release_if_safe(env, kind, note, project=None, tokens=None):
     with S.locked(queue_path()):
         q = load_queue()
         o = occupancy(q, lease)
+        wanted = [r for r in waiting(q) if not same(r["holder"], lease.get("holder"))]
+        if kind == "compacting" and not wanted:
+            # A background build may be between two saves. The holder stays active, so a later waiter gets the lease
+            # by the ordinary rule: saved, and no Premiere change for idle_release_s.
+            return False, "nobody else waits for it" + ("" if safe else f" ({why})")
         if not safe:
             o["state"] = kind            # the reaper releases it once it becomes safe and someone waits
             S.save(queue_path(), q)

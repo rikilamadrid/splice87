@@ -1341,7 +1341,7 @@ def production_root_findings(root, probe=None):
 
 
 def preflight(root, pol, extra_productions=(), minutes=None, res="1920x1080", vault_config=None, inspector=None,
-              dup_min_mb=100, home=None, locator=None, roots_probe=None):
+              dup_min_mb=100, home=None, locator=None, roots_probe=None, scan_duplicates=True):
     internal = disk(internal_volume())
     t = pol["tiers_gb"]
     tier = tier_of(internal["free_gb"], t)
@@ -1350,7 +1350,7 @@ def preflight(root, pol, extra_productions=(), minutes=None, res="1920x1080", va
     est = production_estimate(root, pol, minutes, res)
     vroot = Path(v["root"]) if v["state"] == "connected" else None
     roots = productions([root, *extra_productions], pol.get("production_roots") or [])
-    dups = find_duplicates(roots, dup_min_mb * 1024 * 1024, vroot)
+    dups = find_duplicates(roots, dup_min_mb * 1024 * 1024, vroot) if scan_duplicates else []
     paths = paths_check(root, pol, home)
     offline = missing_references(root)
     blockers, notes = [], []
@@ -1406,7 +1406,7 @@ def preflight(root, pol, extra_productions=(), minutes=None, res="1920x1080", va
     return {"production_root": proot,"internal": {"free_gb": round(internal["free_gb"], 1), "total_gb": round(internal["total_gb"], 1), "tier": tier},
             "project_volume": {"free_gb": round(project_disk["free_gb"], 1),
                                "internal": project_disk["device"] == internal["device"]},
-            "tiers_gb": t, "vault": v, "estimate": est, "duplicates": dups, "paths": paths, "offline_references": offline,
+            "tiers_gb": t, "vault": v, "estimate": est, "duplicates": dups, "duplicates_scanned": scan_duplicates, "paths": paths, "offline_references": offline,
             "lifecycle": lifecycle, "blockers": blockers, "notes": notes, "ready": not blockers,
             "override": override, "os_floor_gb": ov["floor_gb"]}
 

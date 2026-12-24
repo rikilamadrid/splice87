@@ -168,7 +168,9 @@ approvals (`story_review.py approve-artifact`) or definitive delivery; run those
 2. **Measured is not heard.** Each high-severity `audio_qa.py` flag needs `attest --flag SECONDS --evidence "what you
    heard"`, and each hard lesson needs `attest --lesson ID` with evidence that cites times. Attestations bind to the
    export's SHA-256: a new export starts with none. Each high-severity `picture_qa.py` finding needs `attest --look SECONDS`:
-   having listened there does not answer it.
+   having listened there does not answer it. A film that is not 30 fps, or has intended blacks, says so with `--fps 25`
+   and `--black-ok START-END` (repeatable). Both are recorded; every black inside a declared range needs its own
+   `attest --look`, and a range that matches no black is refused.
 3. **Lessons compound.** The register (`FILM_EDITOR_HOME/lessons.json`, seeded by `lessons init` from
    `assets/templates/lessons.example.json`) holds studio quality floors, not techniques. A director correction is
    `lessons recur ID` when a lesson covers it (a recurrence after a lesson was written is the clearest sign a rule is

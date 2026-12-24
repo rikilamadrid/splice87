@@ -211,10 +211,47 @@ class SafeAutomaticRelease(Base):
         self.A.run_tick()
         self.assertTrue(self.S.PREMIERE_LEASE.exists())
 
-    def test_precompact_checkpoints_and_releases_when_safe(self):
-        annecy = self.holder(thread="a")
+    def test_precompact_keeps_the_lease_while_nobody_waits(self):
+        """2026-12-24: a compaction between two saves of a running build released Premiere and the next step died."""
+        annecy, ns = self.holder(thread="a"), self.holder(thread="b")
         self.hold_premiere(annecy, self.annecy)
         self.mutate(annecy, self.annecy, ago_s=20)
+        self.save_project(self.annecy, ago_s=10)
+        with mock.patch("sys.stdin", io.StringIO("")):
+            rc, out = self.run_as(annecy, "precompact")
+        self.assertEqual(rc, 0)
+        self.assertIn("nobody else waits", out)
+        self.assertEqual(self.S.load(self.S.PREMIERE_LEASE)["generation"], 7)
+        self.request(ns, self.ns)                           # someone queues while the build is between two saves
+        self.assertTrue(self.S.PREMIERE_LEASE.exists())
+
+    def test_a_compaction_before_the_save_does_not_cost_the_lease_either(self):
+        annecy, ns = self.holder(thread="a"), self.holder(thread="b")
+        self.hold_premiere(annecy, self.annecy)
+        self.save_project(self.annecy, ago_s=60)
+        self.mutate(annecy, self.annecy, ago_s=5)
+        with mock.patch("sys.stdin", io.StringIO("")):
+            self.run_as(annecy, "precompact")
+        self.mutate(annecy, self.annecy, ago_s=2)
+        self.save_project(self.annecy, ago_s=1)
+        self.request(ns, self.ns)
+        self.assertTrue(self.S.PREMIERE_LEASE.exists())
+
+    def test_a_lease_kept_at_compaction_goes_to_the_next_waiter_once_idle(self):
+        annecy, ns = self.holder(thread="a"), self.holder(thread="b")
+        self.hold_premiere(annecy, self.annecy)
+        self.mutate(annecy, self.annecy, ago_s=900)
+        self.save_project(self.annecy, ago_s=800)
+        with mock.patch("sys.stdin", io.StringIO("")):
+            self.run_as(annecy, "precompact")
+        self.request(ns, self.ns)
+        self.assertFalse(self.S.PREMIERE_LEASE.exists())
+
+    def test_precompact_checkpoints_and_releases_when_safe(self):
+        annecy, ns = self.holder(thread="a"), self.holder(thread="b")
+        self.hold_premiere(annecy, self.annecy)
+        self.mutate(annecy, self.annecy, ago_s=20)
+        self.request(ns, self.ns)                           # not yet saved: the waiter waits
         self.save_project(self.annecy, ago_s=10)
         with mock.patch("sys.stdin", io.StringIO('{"trigger": "auto"}')):
             rc, out = self.run_as(annecy, "precompact")
@@ -229,6 +266,7 @@ class SafeAutomaticRelease(Base):
         self.hold_premiere(annecy, self.annecy)
         self.save_project(self.annecy, ago_s=60)
         self.mutate(annecy, self.annecy, ago_s=5)
+        self.request(ns, self.ns)
         with mock.patch("sys.stdin", io.StringIO("")):
             rc, out = self.run_as(annecy, "precompact")
         self.assertEqual(rc, 0)

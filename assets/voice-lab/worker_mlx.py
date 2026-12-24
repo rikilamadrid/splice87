@@ -30,6 +30,24 @@ CHATTERBOX_PARAMS = ("exaggeration", "cfg_weight", "temperature", "repetition_pe
                      "max_new_tokens", "speed")
 
 
+def hopeless(done, items):
+    """Why the rest of the batch would fail too, or None: nothing has worked yet, and the engine either says that a part
+    of the model is not loaded or has failed with the same words on two different texts and every reference it could be
+    blamed on (two, or the only one in the batch). A runaway or silent take depends on its seed and never condemns the batch."""
+    if not done or any(r["ok"] for r in done):
+        return None
+    last = done[-1]["error"]
+    if "not loaded" in last:
+        return last
+    if "runaway generation" in last or "returned no audio" in last:
+        return None
+    same = [i for r, i in zip(done, items) if r["error"] == last]
+    if len({i["text"] for i in same}) > 1 and \
+            len({i["ref_audio"] for i in same}) >= min(2, len({i["ref_audio"] for i in items})):
+        return last
+    return None
+
+
 def main(job_path, result_path):
     job = json.loads(Path(job_path).read_text())
     import mlx.core as mx                      # noqa: E402 - engine environment only
@@ -81,6 +99,11 @@ def main(job_path, result_path):
         result["items"].append(rec)
         mx.clear_cache()
         Path(result_path).write_text(json.dumps(result, indent=1))
+        if stop := hopeless(result["items"], job["items"]):
+            result["stopped"] = stop
+            result["items"] += [{"id": i["id"], "out": i["out"], "ok": False, "error": f"not attempted: {stop}"}
+                                for i in job["items"][len(result["items"]):]]
+            break
     result["peak_memory_gb"] = round(mx.get_peak_memory() / 1e9, 2)
     result["total_s"] = round(time.time() - t0, 2)
     Path(result_path).write_text(json.dumps(result, indent=1))

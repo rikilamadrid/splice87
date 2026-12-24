@@ -1287,7 +1287,7 @@ def cmd_claim(a):
             return 2
         state, _ = lease_state(PREMIERE_LEASE, env)
         if state == "held" or port_owner(env)["state"] in ("other", "unknown"):
-            print("BLOCKED: Premiere is in use by another session (lease or port 8095), or the port cannot be checked. Only one session may edit.")
+            print("BLOCKED: Premiere is in use by another session (lease or port 8095), or the port cannot be checked. Only one session may edit. Queue with `adobe_scheduler.py request`: an idle, saved lease is handed over.")
             return 2
         import adobe_scheduler           # priority queue and automatic handover; silent while nobody queues
         refusal = adobe_scheduler.claim_refusal(env, project)
@@ -2801,7 +2801,9 @@ def cmd_startup(a):
     try:
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import storage as st
-        r = st.preflight(project, st.load_policy())
+        # Duplicates are informational and hash every same-size large file of every production (10 min on
+        # 2026-12-24): `storage.py preflight` and `storage.py duplicates` report them, startup never waits for them.
+        r = st.preflight(project, st.load_policy(), scan_duplicates=False)
         i, v = r["internal"], r["vault"]
         print(f"internal    : {i['free_gb']:.1f} GB free — {i['tier'].upper()}")
         print(f"vault       : {v['state']}" + (f" — {v['why']}" if v.get("why") else ""))

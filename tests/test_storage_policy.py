@@ -449,6 +449,20 @@ class Duplicates(unittest.TestCase):
             shutil.rmtree(tmp)
 
 
+class StartupNeverHashesMedia(unittest.TestCase):
+    def test_startup_asks_for_no_duplicate_scan_and_preflight_honours_it(self):
+        """2026-12-24: session.py startup hashed every production's large files for over ten minutes before READY."""
+        tmp = Path(tempfile.mkdtemp(prefix="fe-dup-start-"))
+        try:
+            with mock.patch.object(S, "find_duplicates", side_effect=AssertionError("startup must not hash media")):
+                r = S.preflight(tmp, S.load_policy(), vault_config=tmp / "none.json", home=tmp, scan_duplicates=False)
+            self.assertEqual(r["duplicates"], [])
+            startup = (Path(S.__file__).parent / "session.py").read_text()
+            self.assertIn("st.preflight(project, st.load_policy(), scan_duplicates=False)", startup)
+        finally:
+            shutil.rmtree(tmp)
+
+
 class VaultIdentity(unittest.TestCase):
     def test_uuid_must_match_the_registration(self):
         tmp = Path(tempfile.mkdtemp(prefix="fe-vid-")).resolve()

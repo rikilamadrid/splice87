@@ -5,6 +5,7 @@ tone engine; no speech model, no real voice, nothing written outside a temporary
     python3 tests/test_voice_lab.py
 """
 import ast
+import importlib.util
 import json
 import os
 import re
@@ -15,6 +16,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "voice_lab.py"
@@ -547,6 +549,42 @@ class Units(unittest.TestCase):
         ast.parse((ROOT / "assets" / "voice-lab" / "prosody_worker.py").read_text())
         self.assertFalse((ROOT / "scripts" / "prosody_worker.py").exists())
         self.assertFalse((ROOT / "scripts" / "worker_mlx.py").exists())
+
+    def test_a_model_that_cannot_load_is_named_before_the_batch(self):
+        spec = {"model": "org/tts", "revision": "a" * 40, "family": "qwen3"}
+        with tempfile.TemporaryDirectory() as t, mock.patch.object(vl, "hf_hub_dir", lambda: Path(t)):
+            snap = Path(t) / "models--org--tts" / "snapshots" / spec["revision"]
+            (snap / "speech_tokenizer").mkdir(parents=True)
+            (snap / "._model.safetensors").write_bytes(b"x")
+            self.assertFalse(vl.model_cached(spec), "a companion file is not a model")
+            (snap / "._model.safetensors").unlink()
+            (snap / "model.safetensors").write_bytes(b"x")
+            self.assertTrue(vl.model_cached(spec))
+            self.assertIn("speech_tokenizer/ has no weights", vl.model_problem(spec))
+            weights = snap / "speech_tokenizer" / "model.safetensors"
+            weights.write_bytes(b"")
+            self.assertIn("empty", vl.model_problem(spec))
+            weights.write_bytes(b"x")
+            self.assertIsNone(vl.model_problem(spec))
+            (snap / "speech_tokenizer" / "._model.safetensors").write_bytes(b"x")
+            self.assertIn("companion", vl.model_problem(spec))
+            self.assertIn("speech_tokenizer/._model.safetensors", vl.model_problem(spec))
+
+    def test_a_hopeless_batch_stops_early_but_one_bad_take_does_not(self):
+        spec = importlib.util.spec_from_file_location("worker_mlx", ROOT / "assets" / "voice-lab" / "worker_mlx.py")
+        w = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(w)
+        items = [{"text": x, "ref_audio": r} for x, r in (("one", "a"), ("two", "a"), ("three", "b"))]
+        bad = lambda *errors: w.hopeless([{"ok": False, "error": e} for e in errors], items)
+        self.assertIsNone(bad())
+        self.assertIn("not loaded", bad("ValueError: Speech tokenizer not loaded"))
+        self.assertIsNone(bad(*["RuntimeError: runaway generation: more than 12 s"] * 3), "a runaway depends on its seed")
+        self.assertIsNone(bad(*["RuntimeError: engine returned no audio"] * 3))
+        self.assertIsNone(bad("same", "same"), "one bad reference must not condemn the others")
+        self.assertEqual(bad("same", "same", "same"), "same")
+        one = [{"text": x, "ref_audio": "a"} for x in ("one", "two")]
+        self.assertEqual(w.hopeless([{"ok": False, "error": "same"}] * 2, one), "same", "the only reference there is")
+        self.assertIsNone(w.hopeless([{"ok": True}, *({"ok": False, "error": "same"},) * 2], items), "the engine works")
 
     def test_lock_pins_every_package(self):
         lines = [x for x in (ROOT / "assets" / "voice-lab" / "requirements-mlx.lock.txt").read_text().splitlines()

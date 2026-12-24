@@ -346,7 +346,7 @@ removed when the job ends, never loose into a session scratchpad. A mix simulati
 
 | Moment | Command |
 |---|---|
-| Production start | `storage.py preflight --project <root>` (also step 4 of `session.py startup`) |
+| Production start | `storage.py preflight --project <root>` (also step 4 of `session.py startup`, without the duplicate scan) |
 | Between steps of a long render, export or copy | `storage.py watch --project <root>` |
 | Before importing a large package or batch | `storage.py gate --job import --target <root> --need-gb N` (the importers gate themselves) |
 | Before any render or export | `storage.py estimate --project <root> --minutes M --res WxH [--prores hq]`; the exporters gate themselves |
