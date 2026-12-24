@@ -475,6 +475,10 @@ def cmd_complete(a, ctx):
         if (info["process_inside"] is not False
                 or any(info[key] != 0 for key in ("tracked_changes", "untracked", "ignored_non_cache"))):
             raise Refusal("legacy worktree adoption requires a clean checkout and a verified idle process state")
+        # `git ls-files -v`: S is skip-worktree, a lower-case letter is assume-unchanged. git status hides their edits.
+        rc, out, _ = git(target, "ls-files", "-v")
+        if rc or any(line[:1] == "S" or line[:1].islower() for line in out.splitlines()):
+            raise Refusal("legacy worktree adoption refused: files marked skip-worktree or assume-unchanged can hide edits")
         adopted = dict(owner_record(), branch=info["branch"], base=info["head"], path=target, adopted=True)
         try:
             with (private / OWNER_FILE).open("x") as handle:

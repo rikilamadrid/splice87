@@ -1,10 +1,10 @@
 # Phase 2 handoff | SPLICE87 Film School and Motion Lab
 
-**Waiting for a coordinator-approved background window. Zero skills validated. No native jobs queued by this branch.** Active and queued productions have priority. Do not monitor applications, negotiate a release or clear another session's state.
+**Waiting for a coordinator-approved background window. Zero skills validated. No native jobs queued.** Active and queued productions have priority. Do not monitor applications, negotiate a release or clear another session's state.
 
 ## Resume here
 
-- Recover the source from `feat/film-school-motion-lab` or its reviewed successor in a dedicated managed worktree. The [audit](audit.md) identifies the base. Leave the installed runtime, production projects and other branches alone.
+- Work from release 1.39.0 or later in a dedicated managed worktree. The [audit](audit.md) identifies the base. Leave the installed runtime, production projects and other branches alone.
 - Owner of the next native session is the **SPLICE87 root Adobe coordinator**. Creative decisions remain with the founder. The release owner handles any later integration.
 - [Field guide](field-guide.md) for the 13 lessons, selection and offline demo. [Motion Lab](motion-lab.md) for the six typed AE inputs and originating art. [Casebook](casebook.md) for timecoded evidence. [Audit](audit.md) for overlap and the GitHub review.
 - The first Illustrator-only window has its [own runbook](motion-lab.md#illustrator-admission-and-proof). Use one empty, disposable workspace and return it before any AE, Photoshop or Premiere handoff. Preserve Grease Pencil and the existing edit. Validate receiving apps separately.

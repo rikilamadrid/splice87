@@ -325,6 +325,11 @@ class Worktrees(unittest.TestCase):
         (path / "local.txt").write_text("keep my work")
         self.assertEqual(self.run_tool("complete", str(path), "--adopt")[0], 1)
         (path / "local.txt").unlink()
+        tracked = sh(path, "ls-files").splitlines()[0]
+        for hide, show in (("--skip-worktree", "--no-skip-worktree"), ("--assume-unchanged", "--no-assume-unchanged")):
+            sh(path, "update-index", hide, tracked)
+            self.assertEqual(self.run_tool("complete", str(path), "--adopt")[0], 1, hide)
+            sh(path, "update-index", show, tracked)
         self.assertEqual(self.run_tool("complete", str(path), "--adopt")[0], 0)
         self.assertTrue(self.state(path)["owner"]["adopted"])
         self.assertTrue(path.is_dir())

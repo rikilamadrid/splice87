@@ -81,7 +81,7 @@ def protected_renderers(home):
     return names
 
 
-def candidates(home):
+def candidates(home, errors):
     cache = home / "cache"
     if cache.is_dir() and not cache.is_symlink():
         renderers = (path for path in cache.iterdir() if RENDER_CACHE.fullmatch(path.name)
@@ -90,20 +90,27 @@ def candidates(home):
         older = sorted(renderers, key=lambda p: p.stat().st_mtime, reverse=True)[2:]
         yield from ((path, False) for path in older if path.name not in protected)
     # The registered external root is handled only when its UUID and mount verify.
-    choice = scratch.scratch_choice()
     roots = {Path(tempfile.gettempdir()).resolve() / "splice87-jobs"}
-    if choice["source"] == "storage-roots" and not scratch.scratch_problems(choice):
-        roots.add(choice["path"])
+    try:
+        choice = scratch.scratch_choice()
+        if choice["source"] == "storage-roots" and not scratch.scratch_problems(choice):
+            roots.add(choice["path"])
+    except (OSError, ValueError, storage.StorageRefused) as exc:
+        errors.append(f"registered scratch root skipped: {exc}")
     for root in sorted(roots):
-        if root.is_dir() and not root.is_symlink() and root.resolve() == root:
-            yield from ((path, True) for path in sorted(root.iterdir())
-                        if path.is_dir() and not path.is_symlink() and marked_orphan(path))
+        try:          # a root the LaunchAgent may not read must not hide what the others gave back
+            jobs = ([path for path in sorted(root.iterdir()) if path.is_dir() and not path.is_symlink()]
+                    if root.is_dir() and not root.is_symlink() and root.resolve() == root else [])
+        except OSError as exc:
+            errors.append(f"{root} skipped: {exc}")
+            continue
+        yield from ((path, True) for path in jobs if marked_orphan(path))
 
 
 def reclaim(home, apply=False, now=None):
     cutoff = (time.time() if now is None else now) - EXPIRY
-    report = {"applied": apply, "entries": [], "allocated_bytes": 0}
-    for path, directory in candidates(home):
+    report = {"applied": apply, "entries": [], "allocated_bytes": 0, "errors": []}
+    for path, directory in candidates(home, report["errors"]):
         if len(report["entries"]) >= MAX_ENTRIES:
             break
         try:
@@ -118,13 +125,17 @@ def reclaim(home, apply=False, now=None):
                     or measure(path, directory, cutoff, original.st_dev) != size
                     or directory and not marked_orphan(path)):
                 continue
-            if apply:
+        except OSError:
+            continue
+        if apply:
+            try:
                 if directory:
                     shutil.rmtree(path)
                 else:
                     path.unlink()
-        except OSError:
-            continue
+            except OSError as exc:
+                report["errors"].append(f"{path} may be partly removed: {exc}")
+                continue
         report["entries"].append(str(path))
         report["allocated_bytes"] += size
     return report
@@ -136,6 +147,7 @@ def main():
     args = parser.parse_args()
     home = storage.home_dir().resolve()
     lock = home / "storage/studio-reclaim.lock"
+    lock.parent.mkdir(parents=True, exist_ok=True)
     with lock.open("a") as stream:
         try:
             fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)

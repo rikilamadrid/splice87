@@ -9,6 +9,7 @@ each kind of clutter keeps its one owner:
 | Superseded exports held aside | `retention.py` |
 | Caches, stale agent scratch, browser clones | `storage.py plan`, `storage.py hygiene` (`storage.md`) |
 | Finished engineering worktrees | `tools/worktrees.py retire` |
+| Expired renderer binaries, orphaned disposable scratch jobs | `studio_reclaim.py` (preview; `--apply`) |
 | Recent-file lists, loose folders outside productions | `housekeeping.py` |
 
 ## Checkpoints

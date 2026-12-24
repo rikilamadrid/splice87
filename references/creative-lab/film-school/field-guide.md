@@ -1,6 +1,6 @@
 # SPLICE87 Film School
 
-**Experimental, local to this branch.** This is an opt-in teaching layer inside Creative Lab. No new editor, agent service, skill installation, production gate or automatic style selection. The [audit](audit.md) identifies what already exists. The [handoff](handoff.md) separates offline work from future native acceptance.
+**Experimental.** This is an opt-in teaching layer inside Creative Lab. No new editor, agent service, skill installation, production gate or automatic style selection. The [audit](audit.md) identifies what already exists. The [handoff](handoff.md) separates offline work from future native acceptance.
 
 **Start on paper.** [Six visual studies](storyboards.md#six-films-on-paper) · [Identity rehearsal](#choose-an-identity) · [Listening worksheet](storyboards.md#listening-worksheet) · [Six lessons from finished films](casebook.md#decisions-from-completed-films) · [Supervision check](#supervise-an-argument) · [Native handoff](handoff.md)
 
@@ -49,7 +49,7 @@ Put the choice and the rejected option in `editing/creative-direction.md`. Use t
 
 ### At a production boundary
 
-The v1.36.0 baseline includes `creative_identity.py`, [independent creative review](../../creative-review.md), [proof review](../../../scripts/review_gate.py) and [Adobe coordination](../../adobe-scheduling.md). These are separate from the experimental Film School lessons, paper checks and native studies on this branch.
+SPLICE87 already includes `creative_identity.py`, [independent creative review](../../creative-review.md), [proof review](../../../scripts/review_gate.py) and [Adobe coordination](../../adobe-scheduling.md). These are separate from the experimental Film School lessons, paper checks and native studies.
 
 Use the questions only on an unresolved choice in a scheduled review. Do not start a parallel test, reopen a signed-off edit or break a production hold. Keep the current runtime pinned through live work. At a saved boundary with operations complete and leases handed back, the production and release owners can compare the approved release with the active version, review relevant compatibility and rollback notes and agree any change. Never upgrade merely to read this guide. A capability requires its own [native evidence and founder decision](handoff.md#evidence-and-integration).
 
