@@ -412,10 +412,6 @@ def tick(q, pol=None, now_s=None, allow_release=True):
             idle = idle_s() or 0
             safe, why = releasable(lease)
             thread, quiet = S.codex_thread_state(lease.get("holder"))
-            act = S.load(activity_path("premiere"), {}) or {}
-            if o.get("state") == "compacting" and act.get("generation") == lease.get("generation") and \
-                    (act.get("epoch") or 0) > (o.get("state_epoch") or float("inf")):
-                o["state"] = "active"           # Premiere changed after the compaction: the holder's build goes on
             if thread == "idle" and (quiet or 0) >= pol["idle_release_s"]:
                 o["state"] = "offline"          # the Codex turn ended: nobody is driving Premiere
             if allow_release and safe and (o.get("state") in ("compacting", "offline") or idle >= pol["idle_release_s"]):
@@ -881,10 +877,11 @@ def release_if_safe(env, kind, note, project=None, tokens=None):
         o = occupancy(q, lease)
         wanted = [r for r in waiting(q) if not same(r["holder"], lease.get("holder"))]
         if safe and kind == "compacting" and not wanted:
-            safe, why = False, "nobody else waits for it"      # a build between two saves must not lose its lease
+            # A background build may be between two saves. The holder stays active, so a later waiter gets the lease
+            # by the ordinary rule: saved, and no Premiere change for idle_release_s.
+            return False, "nobody else waits for it"
         if not safe:
             o["state"] = kind            # the reaper releases it once it becomes safe and someone waits
-            o["state_epoch"] = time.time()
             S.save(queue_path(), q)
             return False, why
         ok = yield_lease(q, env, lease, kind)

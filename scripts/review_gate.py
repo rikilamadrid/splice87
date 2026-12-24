@@ -272,6 +272,9 @@ def measure(export, out, platform, timeout=3600, fps=None, black_ok=()):
         doc = json.loads(qa.read_text())
         fails = [f"{r['check']}: {r['detail']}" for r in doc.get("results", []) if r.get("level") == "FAIL"]
         res["verify_export"] = {"verdict": doc.get("verdict"), "fails": fails, "report": str(qa)}
+        res["blacks"] = [[float(x) for x in m.groups()] for r in doc.get("results", [])
+                         if r.get("check") == "black frames" and "inside an intentional range" in r["detail"]
+                         and (m := re.match(r"([\d.]+)–([\d.]+)s", r["detail"]))]
     except (OSError, ValueError):
         res["verify_export"] = {"verdict": "ERROR", "fails": [f"verify_export.py exit {rc}: {log[-400:]}"]}
     aplat = platform if platform in ("youtube", "reel") else "none"
@@ -308,8 +311,8 @@ def black_range(text):
         s, e = float(s), float(e)
     except ValueError:
         raise SystemExit(f"--black-ok takes a range START-END in seconds (for example 0-2.6), not {text!r}") from None
-    if not 0 <= s < e:
-        raise SystemExit(f"--black-ok {text}: the end must come after the start")
+    if not 0 <= s < e < float("inf"):
+        raise SystemExit(f"--black-ok {text}: a finite end after the start is needed")
     return s, e
 
 
@@ -319,9 +322,15 @@ def evaluate(root, export, kind, platform="none", proof_max=90.0, skip_measure=N
     root, export = Path(root), Path(export)
     if not export.is_file():
         raise SystemExit(f"no such export: {export}")
+    ranges = [black_range(r) for r in black_ok]          # a typing error is told before the long measurement
+    if fps is not None and not 1 <= fps <= 240:
+        raise SystemExit(f"--fps {fps:g}: give the film's frame rate")
     production = production_name(root)
     digest = sha256(export)
     length = duration(export)
+    for s, e in ranges:
+        if length is not None and e > length + 0.5:
+            raise SystemExit(f"--black-ok {s:g}-{e:g}: the film ends at {length:.2f} s")
     missing, open_items, notes = [], [], []
 
     # 1. stage: proof before production
@@ -380,17 +389,21 @@ def evaluate(root, export, kind, platform="none", proof_max=90.0, skip_measure=N
             missing.append(f"{verb} at {fmt_t(fl['t'])}: {fl['kind']} — {fl['detail']} "
                            f"(attest --{'look' if look else 'flag'} {fl['t']} --evidence 'what you {sensed}')")
 
-    # a declared black is only a claim until somebody looked at it in this very export
+    # A declared black is only a claim until somebody looked at every black it covers, in this very export. The words
+    # stay "technical:" so that delivery cannot settle an unseen gap as a matter of taste.
     if fps:
         notes.append(f"frame rate declared for this film: {fps:g} fps")
-    for r in black_ok:
-        s, e = black_range(r)
+    blacks = m.get("blacks", []) if ranges else []
+    for s, e in ranges:
+        if not skip_measure and not any(b[0] >= s - 0.11 and b[1] <= e + 0.11 for b in blacks):
+            missing.append(f"technical: declared black {s:g}-{e:g} s matches no black in this export: remove it")
+    for s, e in blacks:
         seen = [a for a in heard if a.get("sense") == "look" and s - LOOK_TOLERANCE_S <= float(a["flag"]) <= e + LOOK_TOLERANCE_S]
         if seen:
-            notes.append(f"intended black {r} s, looked at by {seen[-1].get('by')}: {seen[-1]['evidence']}")
+            notes.append(f"intended black {s:.2f}-{e:.2f} s, looked at by {seen[-1].get('by')}: {seen[-1]['evidence']}")
         else:
-            missing.append(f"look at {fmt_t(s)}: declared as an intended black ({r} s) "
-                           f"(attest --look {s:g} --evidence 'what you saw')")
+            missing.append(f"technical: declared black {s:.2f}-{e:.2f} s not looked at "
+                           f"(attest --look {s:.2f} --evidence 'what you saw')")
 
     # 3. lessons
     reg = load_register()

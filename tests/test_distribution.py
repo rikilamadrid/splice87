@@ -464,6 +464,30 @@ class Approval(Base):
             with self.subTest((platform, verdict, code)), tool(verdict, code):
                 self.assertEqual(approvals.technical(s.brand, s.book, path, core.sha(path), platform, run=True)["verdict"], want)
 
+    def test_a_declared_frame_rate_counts_only_after_a_passing_final_gate(self):
+        s = self.studio().link().collect()
+        path = s.media / "one.mp4"
+        digest, seen = core.sha(path), []
+        folder = path.parent / ".film-editor" / "review-gate"
+        folder.mkdir(parents=True, exist_ok=True)
+
+        def run(cmd, **_):
+            seen.append(cmd[9:])
+            (Path(cmd[6]) / "one.qa.json").write_text(json.dumps({"verdict": "PASS", "results": []}))
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        want = ["--fps", "25", "--black-ok", "1-2"]
+        for kind, verdict, sha, options in (("final", "REFUSED", digest, []), ("cut", "PASS", digest, []),
+                                            ("final", "PASS", "0" * 64, []), ("final", "PASS", digest, want)):
+            for old in folder.glob("*.json"):
+                old.unlink()
+            (folder / f"{digest[:12]}.{kind}.json").write_text(json.dumps(
+                {"sha256": sha, "verdict": verdict, "declared": {"fps": 25, "black_ok": ["1-2"]}}))
+            with self.subTest((kind, verdict, sha[:4])):
+                self.assertEqual(approvals.declarations(s.brand, path, digest), options)
+        with mock.patch.object(approvals.sp, "run", run):
+            approvals.technical(s.brand, s.book, path, digest, "youtube", run=True)
+        self.assertEqual(seen, [want])
+
     def test_open_questions_and_bad_copy_cannot_be_approved(self):
         s = self.studio().link().collect()
         path = content.folder(s.brand) / "c001.json"

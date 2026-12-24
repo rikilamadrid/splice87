@@ -41,7 +41,7 @@ order the release by hand. See `~/.splice87/retrospectives/2026-12-20-studio-ret
   (install it with `adobe_scheduler.py install-hook --settings <config>/settings.json`). In Codex, run it yourself
   when the context is near its limit. It always writes a persistent checkpoint, releases the lease when that is
   safe and another production waits, and never blocks compaction. While nobody waits the lease stays, so a build
-  running between two saves goes on; a Premiere change after the compaction makes the holder active again.
+  running between two saves goes on; a later waiter gets it by the idle rule below.
 
 ## Automatic release by the scheduler
 

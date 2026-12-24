@@ -30,13 +30,19 @@ CHATTERBOX_PARAMS = ("exaggeration", "cfg_weight", "temperature", "repetition_pe
                      "max_new_tokens", "speed")
 
 
-def hopeless(done):
+def hopeless(done, items):
     """Why the rest of the batch would fail too, or None: nothing has worked yet, and the engine either says that a part
-    of the model is not loaded or has failed twice with the same words."""
+    of the model is not loaded or has failed with the same words on two different texts and two different references. A
+    runaway or silent take depends on its seed and never condemns the batch."""
     if not done or any(r["ok"] for r in done):
         return None
     last = done[-1]["error"]
-    if "not loaded" in last or (len(done) > 1 and done[-2]["error"] == last):
+    if "not loaded" in last:
+        return last
+    if "runaway generation" in last or "returned no audio" in last:
+        return None
+    same = [i for r, i in zip(done, items) if r["error"] == last]
+    if len({i["text"] for i in same}) > 1 and len({i["ref_audio"] for i in same}) > 1:
         return last
     return None
 
@@ -92,7 +98,7 @@ def main(job_path, result_path):
         result["items"].append(rec)
         mx.clear_cache()
         Path(result_path).write_text(json.dumps(result, indent=1))
-        if stop := hopeless(result["items"]):
+        if stop := hopeless(result["items"], job["items"]):
             result["stopped"] = stop
             result["items"] += [{"id": i["id"], "out": i["out"], "ok": False, "error": f"not attempted: {stop}"}
                                 for i in job["items"][len(result["items"]):]]

@@ -140,7 +140,9 @@ def review(a, out):
     root = a.gate_project or a.project
     try:
         p = subprocess.run([sys.executable, str(Path(__file__).with_name("review_gate.py")), "check", "--project", str(root),
-                            "--export", str(out), "--kind", a.gate, "--platform", a.gate_platform],
+                            "--export", str(out), "--kind", a.gate, "--platform", a.gate_platform,
+                            *(["--fps", f"{a.gate_fps:g}"] if a.gate_fps else []),
+                            *(x for r in a.gate_black_ok for x in ("--black-ok", r))],
                            capture_output=True, text=True, timeout=1800)
         print(p.stdout.rstrip() or p.stderr.rstrip()[-600:])
     except (OSError, subprocess.SubprocessError) as e:
@@ -261,6 +263,8 @@ def main(argv=None):
     ap.add_argument("--gate", choices=("proof", "cut", "final", "none"), default="cut",
                     help="review_gate.py stage to run on the delivered file")
     ap.add_argument("--gate-platform", choices=("youtube", "reel", "square", "none"), default="none")
+    ap.add_argument("--gate-fps", type=float, help="review_gate.py --fps: the film's own frame rate")
+    ap.add_argument("--gate-black-ok", action="append", default=[], metavar="START-END", help="review_gate.py --black-ok")
     ap.add_argument("--gate-project", help="production folder of the gate records (default --project)")
     ap.add_argument("--max-track-gain", type=float, default=6.0, help="no track volume above this, dB")
     ap.add_argument("--save", action="store_true", help="save_project at the end (ask the director first)")

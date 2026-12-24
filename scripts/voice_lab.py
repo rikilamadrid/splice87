@@ -626,17 +626,20 @@ def model_problem(spec):
     """Why a cached model cannot load, or None. NS001 (2026-12-23) lost two whole batches to this: the engine reports
     only "Speech tokenizer not loaded", once per take, after a load of up to half an hour."""
     snap = hf_hub_dir() / ("models--" + spec["model"].replace("/", "--")) / "snapshots" / spec["revision"]
-    ghosts = sorted(str(p.relative_to(snap)) for p in snap.rglob("._*.safetensors"))
+    if spec["family"] != "qwen3":
+        return None
+    # the engine lists speech_tokenizer/ with a pattern that also matches dotfiles; root weights are not affected
+    ghosts = sorted(str(p.relative_to(snap)) for p in (snap / "speech_tokenizer").glob("._*.safetensors"))
     if ghosts:
         return (f"{len(ghosts)} macOS companion file(s) would be read as model weights ({ghosts[0]}): this copy was made "
                 "on a drive without extended attributes. Remove the ._* files from the model folder, or use a clean copy")
-    if spec["family"] == "qwen3":
-        weights = [p for p in (snap / "speech_tokenizer").glob("*.safetensors")]
-        if not weights:
-            return "speech_tokenizer/ has no weights: the download is incomplete; run voice_lab.py setup again"
-        empty = [p.name for p in weights if not p.exists() or p.stat().st_size == 0]
-        if empty:
-            return f"speech_tokenizer/{empty[0]} is empty or its link is broken; run voice_lab.py setup again"
+    weights = list((snap / "speech_tokenizer").glob("*.safetensors"))
+    if not weights:
+        return "speech_tokenizer/ has no weights: the download is incomplete; run voice_lab.py setup --yes again"
+    empty = [p.name for p in weights if not p.exists() or p.stat().st_size == 0]
+    if empty:
+        return (f"speech_tokenizer/{empty[0]} is empty or its link is broken: remove that file, then run "
+                "voice_lab.py setup --yes again")
     return None
 
 
@@ -675,7 +678,9 @@ def cmd_doctor(a):
         py = env_python(cfg)
         add("engine environment", py.exists(), f"{py} (voice_lab.py setup creates it)")
         for name, spec in engines_catalogue()["engines"].items():
-            add(f"model {name}", model_cached(spec), f"{spec['model']}@{spec['revision'][:10]} "
+            problem = model_problem(spec) if model_cached(spec) else None
+            add(f"model {name}", model_cached(spec) and not problem, (f"{problem}. " if problem else "") +
+                f"{spec['model']}@{spec['revision'][:10]} "
                 f"({spec['download_gb']} GB, weights {spec['licence_weights']}, train: "
                 f"{'yes' if spec['train'] else 'no'})")
     home_free = free_bytes(Path.home()) / GiB
@@ -700,7 +705,7 @@ def cmd_setup(a):
         raise Refused("no supported backend on this host: the Voice Lab engines run on Apple Silicon (MLX)")
     names = a.engines.split(",") if a.engines else [engines_catalogue()["default_engine"]]
     specs = {n: engine(n) for n in names}
-    todo = {n: s for n, s in specs.items() if not model_cached(s)}
+    todo = {n: s for n, s in specs.items() if not model_cached(s) or model_problem(s)}
     py = env_python(cfg)
     need = sum(s["download_gb"] for s in todo.values()) * 1e9 + (0 if py.exists() else 1.5e9)
     print(f"engine home : {cfg['engine_home']}")

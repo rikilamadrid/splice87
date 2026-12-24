@@ -222,17 +222,14 @@ class SafeAutomaticRelease(Base):
         self.assertEqual(rc, 0)
         self.assertIn("nobody else waits", out)
         self.assertEqual(self.S.load(self.S.PREMIERE_LEASE)["generation"], 7)
-        self.mutate(annecy, self.annecy)                    # the build goes on after the compaction, and saves
-        self.save_project(self.annecy)
-        self.request(ns, self.ns)
+        self.request(ns, self.ns)                           # someone queues while the build is between two saves
         self.assertTrue(self.S.PREMIERE_LEASE.exists())
-        self.assertEqual(self.queue()["occupancy"]["7"]["state"], "active")
 
-    def test_a_lease_kept_at_compaction_goes_to_the_next_waiter_when_nothing_moves(self):
+    def test_a_lease_kept_at_compaction_goes_to_the_next_waiter_once_idle(self):
         annecy, ns = self.holder(thread="a"), self.holder(thread="b")
         self.hold_premiere(annecy, self.annecy)
-        self.mutate(annecy, self.annecy, ago_s=20)
-        self.save_project(self.annecy, ago_s=10)
+        self.mutate(annecy, self.annecy, ago_s=900)
+        self.save_project(self.annecy, ago_s=800)
         with mock.patch("sys.stdin", io.StringIO("")):
             self.run_as(annecy, "precompact")
         self.request(ns, self.ns)

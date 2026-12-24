@@ -574,13 +574,15 @@ class Units(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("worker_mlx", ROOT / "assets" / "voice-lab" / "worker_mlx.py")
         w = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(w)
-        bad = lambda text: {"ok": False, "error": text}
-        self.assertIsNone(w.hopeless([]))
-        self.assertIn("not loaded", w.hopeless([bad("ValueError: Speech tokenizer not loaded")]))
-        self.assertIsNone(w.hopeless([bad("RuntimeError: runaway")]))
-        self.assertEqual(w.hopeless([bad("same"), bad("same")]), "same")
-        self.assertIsNone(w.hopeless([bad("one"), bad("two")]))
-        self.assertIsNone(w.hopeless([{"ok": True}, bad("same"), bad("same")]), "the engine works: keep going")
+        items = [{"text": x, "ref_audio": r} for x, r in (("one", "a"), ("two", "a"), ("three", "b"))]
+        bad = lambda *errors: w.hopeless([{"ok": False, "error": e} for e in errors], items)
+        self.assertIsNone(bad())
+        self.assertIn("not loaded", bad("ValueError: Speech tokenizer not loaded"))
+        self.assertIsNone(bad(*["RuntimeError: runaway generation: more than 12 s"] * 3), "a runaway depends on its seed")
+        self.assertIsNone(bad(*["RuntimeError: engine returned no audio"] * 3))
+        self.assertIsNone(bad("same", "same"), "one bad reference must not condemn the others")
+        self.assertEqual(bad("same", "same", "same"), "same")
+        self.assertIsNone(w.hopeless([{"ok": True}, *({"ok": False, "error": "same"},) * 2], items), "the engine works")
 
     def test_lock_pins_every_package(self):
         lines = [x for x in (ROOT / "assets" / "voice-lab" / "requirements-mlx.lock.txt").read_text().splitlines()

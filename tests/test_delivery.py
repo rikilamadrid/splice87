@@ -699,6 +699,9 @@ class FinalApproval(Package):
             with self.subTest(missing), self.assertRaises(D.DeliveryError):
                 self.approve(**{missing: " "})
 
+    def test_an_unseen_black_is_never_the_directors_to_settle(self):
+        self.assertTrue("technical: declared black 2.10-2.90 s not looked at".startswith(D.GATE_TECHNICAL))
+
     def test_a_package_that_asks_for_the_review_gate_needs_it_passed(self):
         import review_gate
         self.assertTrue(any("never ran on" in v for v in self.problems()[1]["verified"]), "older package: a note only")

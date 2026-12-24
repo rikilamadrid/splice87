@@ -1406,7 +1406,7 @@ def preflight(root, pol, extra_productions=(), minutes=None, res="1920x1080", va
     return {"production_root": proot,"internal": {"free_gb": round(internal["free_gb"], 1), "total_gb": round(internal["total_gb"], 1), "tier": tier},
             "project_volume": {"free_gb": round(project_disk["free_gb"], 1),
                                "internal": project_disk["device"] == internal["device"]},
-            "tiers_gb": t, "vault": v, "estimate": est, "duplicates": dups, "paths": paths, "offline_references": offline,
+            "tiers_gb": t, "vault": v, "estimate": est, "duplicates": dups, "duplicates_scanned": scan_duplicates, "paths": paths, "offline_references": offline,
             "lifecycle": lifecycle, "blockers": blockers, "notes": notes, "ready": not blockers,
             "override": override, "os_floor_gb": ov["floor_gb"]}
 

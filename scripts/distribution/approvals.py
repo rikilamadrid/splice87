@@ -50,8 +50,11 @@ def media(brand, book, item):
 
 
 def technical(brand, book, path, digest, platform, run=False):
-    """verify_export.py, once per file and platform."""
-    known = book.state(f"qc:{digest}:{platform}")
+    """verify_export.py, once per file, platform and declaration. A frame rate or intended blacks count only when the
+    final review gate passed with them on exactly these bytes."""
+    declared = declarations(brand, path, digest)
+    key = f"qc:{digest}:{platform}" + (":" + core.digest(declared)[:12] if declared else "")
+    known = book.state(key)
     if known or not run:
         return known or {"verdict": "NOT RUN", "fails": []}
     import resource_broker
@@ -60,7 +63,7 @@ def technical(brand, book, path, digest, platform, run=False):
     report = out / (path.stem + ".qa.json")
     report.unlink(missing_ok=True)
     with resource_broker.reservation(f"distribution-qc-{digest[:16]}-{platform}", "light"):
-        proc = sp.run(["nice", "-n", "10", sys.executable, str(VERIFY), str(path), str(out), "--platform", platform],
+        proc = sp.run(["nice", "-n", "10", sys.executable, str(VERIFY), str(path), str(out), "--platform", platform, *declared],
                       capture_output=True, text=True, timeout=3600)
     if not report.is_file():
         return {"verdict": "ERROR", "fails": ["verify_export.py did not finish: " + core.clean(proc.stderr[-160:])]}
@@ -68,12 +71,27 @@ def technical(brand, book, path, digest, platform, run=False):
     if (proc.returncode == 0) != doc["verdict"].startswith("PASS"):
         return {"verdict": "ERROR", "fails": ["verify_export.py's exit status and verdict disagree"]}
     result = {"verdict": doc["verdict"], "fails": [f"{r['check']}: {r['detail']}" for r in doc["results"] if r["level"] == "FAIL"]}
-    book.state(f"qc:{digest}:{platform}", result)
+    book.state(key, result)
     return result
 
 
+def declarations(brand, path, digest):
+    """verify_export.py options the passing final gate recorded for these bytes."""
+    doc = gate_record(brand, path, digest)
+    if not doc or doc["verdict"] != "PASS" or doc["_kind"] != "final":
+        return []
+    d = doc.get("declared") or {}
+    return (["--fps", f"{d['fps']:g}"] if d.get("fps") else []) + [x for r in d.get("black_ok") or [] for x in ("--black-ok", r)]
+
+
 def review_gate(brand, path, digest):
-    """The verdict SPLICE87's review gate recorded for exactly these bytes, found by walking up to the production."""
+    """The verdict SPLICE87's review gate recorded for exactly these bytes."""
+    doc = gate_record(brand, path, digest)
+    return f"{doc['_kind']} {doc['verdict']}" if doc else "none"
+
+
+def gate_record(brand, path, digest):
+    """The review gate's record for exactly these bytes, found by walking up to the production."""
     roots = [Path(r).resolve() for r in (*brand.config["content"]["roots"], brand.output)]
     for parent in path.resolve().parents:
         folder = parent / ".film-editor" / "review-gate"
@@ -82,10 +100,10 @@ def review_gate(brand, path, digest):
             if record.is_file():
                 doc = json.loads(record.read_text())
                 if doc.get("sha256") == digest:
-                    return f"{kind} {doc['verdict']}"
+                    return {**doc, "_kind": kind}
         if parent in roots:
             break
-    return "none"
+    return None
 
 
 def required(brand, item):
