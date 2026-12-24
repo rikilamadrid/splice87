@@ -6,16 +6,44 @@ All notable changes to SPLICE87 (formerly Film Editor), by Lamadrid Labs. The fo
 - **MINOR**: new backward-compatible capabilities and integrations.
 - **MAJOR**: breaking changes, with migration instructions.
 
-## Unreleased
+## 1.38.0 — 2026-12-24
+
+Release notes: [docs/releases/1.38.0.md](docs/releases/1.38.0.md).
 
 ### Added
 
+- **Picture QA** (`scripts/picture_qa.py`): missing panels beside a picture, text over faces, text held for less than its
+  reading time, small text, cut faces and returning pictures, found on the finished file or on an offline preview with
+  ffmpeg and on-device Vision. Every report names what it did not judge. `--against` shows which seconds a correction
+  changed. `review_gate.py check` runs it, and each serious finding must be looked at.
+- **One final approval** (`delivery.py approve`): the director's words bound to the SHA-256 of the exact exports close the
+  creative findings as `accepted_exceptions`, never as passes. Technical, factual, runtime and integrity checks still block,
+  and so does a fault found after the approval.
+- **Requirements per film** (`intent.py add --film`, `intent.py redirect`): a film's change of direction retires its older
+  instructions without touching other films in the same project. `intent.py carried` names the sources a rebuild leaves out.
+- `review_gate.py lessons stats` counts full exports and export minutes per production.
 - **Studio housekeeping** (`scripts/housekeeping.py`, `splice.py housekeeping`, `references/housekeeping.md`): a read-only
   audit across productions (free space, generically named Adobe projects, recent-file lists, quarantined
   items, and a repository's worktrees with `--checkout`); pruning of dead or generic entries from the After Effects and Premiere recent-project lists, only
   while the application is closed and with a backup; and a same-volume quarantine with a manifest and `restore`. It is a
   checkpoint after closeout and at the end of an engineering session. Tested on synthetic preferences; pruning has not yet
   been confirmed in a relaunched application.
+
+### Changed
+
+- **One full export per finish.** `native_finish.py` applies a loudness correction to the file just exported, with the picture
+  copied bit for bit, and no longer exports the film again for 0.1 dB. A clipped mix still goes back to Premiere.
+- `native_finish.py` runs the review gate on what it delivers, and packages from the current `delivery.py template` need it
+  passed. Packages written before this version get a note instead.
+- New proofs must also cover `story`: one human scene and the last image. Approvals already recorded keep their coverage.
+- Lessons on rebuilds, sound repairs and endings are more precise in the seed register.
+
+### Fixed
+
+- Verifying an archive checks the vault's identity once before and once after the pass, not once per file, and
+  the steps of one closeout share their digests. Verifying a real archive of 18,291 files went from about 20 minutes to 5
+  seconds when nothing had changed; changed files are always read again.
+- Links to installed skills inside a project, and links the archive recorded, no longer block a closeout.
 
 ## 1.37.0 — 2026-12-22
 
