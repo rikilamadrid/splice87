@@ -12,6 +12,7 @@ From the NS001 closeout (a 25 fps essay film; evidence in the production's retro
 
 ### Fixed
 
+- Lifecycle guard: a film kept inside a channel folder (`NON SEQUITUR/NS001 …`) answers with its own lifecycle record. The channel folder must not be a production itself (no record, no `.film-editor/`, no project file at its top); otherwise it still answers for everything inside.
 - **The review gate can pass a film that is not 30 fps or has intended blacks.** `review_gate.py check` takes `--fps` and
   `--black-ok START-END`, hands them to `verify_export.py` and records them. The defaults are unchanged, an undeclared
   black inside the film still fails (one at its head or tail is a note), and every black inside a declared range needs an `attest --look` on that exact export. `native_finish.py`

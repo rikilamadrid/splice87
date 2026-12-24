@@ -994,6 +994,39 @@ class Gates(Base):
         self.set("approved", approved_by="director", deliverables=["Film Master"])
         self.assertEqual(self.archive()["status"], "archived")
 
+    def test_a_film_inside_a_channel_folder_answers_with_its_own_record(self):
+        channel = self.prod.parent / "Channel"
+        film, other = channel / "Film 01", channel / "Film 02"
+        for f in (film, other):
+            (f / ".film-editor").mkdir(parents=True)
+            (f / "a.txt").write_text("x")
+        def record(folder, state):
+            steps = L.STATES[:L.STATES.index(state) + 1]
+            history = [{"from": x, "to": y, "at": L.now(), "by": "t"} for x, y in zip(steps, steps[1:])]
+            for h in history:
+                if h["to"] == "approved":
+                    h["approved_by"] = "director"
+            doc = {**L.fresh(folder.name), "state": state, "history": history, "deliverables": ["Film Master"]}
+            (folder / L.STATE_FILE).write_text(json.dumps(doc))
+        record(film, "approved")
+        record(other, "editing")
+        gate = lambda p: L.gate(p, L.ARCHIVAL_STATES, "vault archive", self.pol)  # noqa: E731
+        self.assertEqual(gate(film), "approved")
+        self.assertEqual(gate(film / "a.txt"), "approved")
+        for p, name in ((other, "Film 02 is Editing"), (channel, "Channel is Active"), (channel / "loose", "Channel is Active")):
+            with self.assertRaisesRegex(L.Refused, name):
+                gate(p)
+        # a channel folder that is itself a production keeps answering: an approved copy inside it is not a way through
+        (channel / "Main.prproj").write_text("x")
+        with self.assertRaisesRegex(L.Refused, "Channel is Active"):
+            gate(film)
+        (channel / "Main.prproj").unlink()
+        record_dir = channel / ".film-editor"
+        record_dir.mkdir()
+        record(channel, "editing")
+        with self.assertRaisesRegex(L.Refused, "Channel is Editing"):
+            gate(film)
+
     def test_reclaim_needs_local_cleanup(self):
         self.to_approved()
         self.archive()
