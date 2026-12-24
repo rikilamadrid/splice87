@@ -14,7 +14,7 @@ From the NS001 closeout (a 25 fps essay film; evidence in the production's retro
 
 - **The review gate can pass a film that is not 30 fps or has intended blacks.** `review_gate.py check` takes `--fps` and
   `--black-ok START-END`, hands them to `verify_export.py` and records them. The defaults are unchanged, an undeclared
-  black still fails, and every black inside a declared range needs an `attest --look` on that exact export. `native_finish.py`
+  black inside the film still fails (one at its head or tail is a note), and every black inside a declared range needs an `attest --look` on that exact export. `native_finish.py`
   passes them on (`--gate-fps`, `--gate-black-ok`); distribution reuses them only from a passing final gate on the same bytes.
 - **Compaction no longer releases Premiere when nobody waits.** A build between two saves lost its lease. A later waiter gets
   it by the ordinary idle rule.
@@ -22,7 +22,7 @@ From the NS001 closeout (a 25 fps essay film; evidence in the production's retro
   drive). `storage.py preflight` and `storage.py duplicates` still report duplicates.
 - **A Voice Lab batch that cannot work stops at once.** Before loading, `voice_lab.py` names a speech tokenizer that
   is missing, empty or mixed with macOS `._*` files, and `doctor` and `setup` see it too. The worker stops when a model part
-  is not loaded, or when nothing has worked and different texts and references fail with the same words.
+  is not loaded, or when nothing has worked and different texts and references fail with the same words (or different texts, with a single reference).
 
 ## 1.38.0 — 2026-12-24
 

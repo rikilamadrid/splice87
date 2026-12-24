@@ -225,6 +225,18 @@ class SafeAutomaticRelease(Base):
         self.request(ns, self.ns)                           # someone queues while the build is between two saves
         self.assertTrue(self.S.PREMIERE_LEASE.exists())
 
+    def test_a_compaction_before_the_save_does_not_cost_the_lease_either(self):
+        annecy, ns = self.holder(thread="a"), self.holder(thread="b")
+        self.hold_premiere(annecy, self.annecy)
+        self.save_project(self.annecy, ago_s=60)
+        self.mutate(annecy, self.annecy, ago_s=5)
+        with mock.patch("sys.stdin", io.StringIO("")):
+            self.run_as(annecy, "precompact")
+        self.mutate(annecy, self.annecy, ago_s=2)
+        self.save_project(self.annecy, ago_s=1)
+        self.request(ns, self.ns)
+        self.assertTrue(self.S.PREMIERE_LEASE.exists())
+
     def test_a_lease_kept_at_compaction_goes_to_the_next_waiter_once_idle(self):
         annecy, ns = self.holder(thread="a"), self.holder(thread="b")
         self.hold_premiere(annecy, self.annecy)
@@ -254,6 +266,7 @@ class SafeAutomaticRelease(Base):
         self.hold_premiere(annecy, self.annecy)
         self.save_project(self.annecy, ago_s=60)
         self.mutate(annecy, self.annecy, ago_s=5)
+        self.request(ns, self.ns)
         with mock.patch("sys.stdin", io.StringIO("")):
             rc, out = self.run_as(annecy, "precompact")
         self.assertEqual(rc, 0)

@@ -251,6 +251,10 @@ class MeasuredIsNotHeard(Base):
         rec = gate(two, black_ok=["0-5.5"])
         self.assertEqual(len(rec["missing"]), 1, "one look does not cover a second black in a wide range")
         self.assertIn("4.00-4.60", rec["missing"][0])
+        near = {**CLEAN, "blacks": [[2.1, 2.9], [2.95, 3.4]]}
+        self.assertEqual(len(gate(near, black_ok=["2-3.5"])["missing"]), 1, "one look, one black")
+        self.assertTrue(any("0.00–2.00s at the head" in n for n in
+                            gate({**dark, "edges": ["0.00–2.00s at the head"]}, black_ok=["2-3"])["notes"]))
         self.assertIn("matches no black", gate(black_ok=["2-3", "4-5"])["missing"][0])
         for bad in ("3-2", "0-inf", "0-9999", "nan-3", "x"):
             with self.assertRaises(SystemExit, msg=bad):

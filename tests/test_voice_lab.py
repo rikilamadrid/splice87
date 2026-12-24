@@ -582,6 +582,8 @@ class Units(unittest.TestCase):
         self.assertIsNone(bad(*["RuntimeError: engine returned no audio"] * 3))
         self.assertIsNone(bad("same", "same"), "one bad reference must not condemn the others")
         self.assertEqual(bad("same", "same", "same"), "same")
+        one = [{"text": x, "ref_audio": "a"} for x in ("one", "two")]
+        self.assertEqual(w.hopeless([{"ok": False, "error": "same"}] * 2, one), "same", "the only reference there is")
         self.assertIsNone(w.hopeless([{"ok": True}, *({"ok": False, "error": "same"},) * 2], items), "the engine works")
 
     def test_lock_pins_every_package(self):

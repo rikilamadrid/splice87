@@ -283,6 +283,10 @@ def main(argv=None):
     ap.add_argument("--assume-lease", nargs="?", const=True, default=False, help=argparse.SUPPRESS)   # fake server tests only
     storage.add_override(ap)
     a = ap.parse_args(argv)
+    if a.gate_black_ok:
+        import review_gate
+        for r in a.gate_black_ok:
+            review_gate.black_range(r)          # a typing error is told before the export, not after it
     out = Path(a.out)
     started = time.monotonic()
     try:

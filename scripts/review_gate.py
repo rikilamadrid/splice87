@@ -275,6 +275,8 @@ def measure(export, out, platform, timeout=3600, fps=None, black_ok=()):
         res["blacks"] = [[float(x) for x in m.groups()] for r in doc.get("results", [])
                          if r.get("check") == "black frames" and "inside an intentional range" in r["detail"]
                          and (m := re.match(r"([\d.]+)–([\d.]+)s", r["detail"]))]
+        res["edges"] = [r["detail"].split(":")[0] for r in doc.get("results", [])
+                        if r.get("check") == "black frames" and r.get("level") == "WARN"]
     except (OSError, ValueError):
         res["verify_export"] = {"verdict": "ERROR", "fails": [f"verify_export.py exit {rc}: {log[-400:]}"]}
     aplat = platform if platform in ("youtube", "reel") else "none"
@@ -393,12 +395,13 @@ def evaluate(root, export, kind, platform="none", proof_max=90.0, skip_measure=N
     # stay "technical:" so that delivery cannot settle an unseen gap as a matter of taste.
     if fps:
         notes.append(f"frame rate declared for this film: {fps:g} fps")
+    notes += [f"black {x}: not checked by this gate, look at it" for x in m.get("edges", [])]
     blacks = m.get("blacks", []) if ranges else []
     for s, e in ranges:
         if not skip_measure and not any(b[0] >= s - 0.11 and b[1] <= e + 0.11 for b in blacks):
             missing.append(f"technical: declared black {s:g}-{e:g} s matches no black in this export: remove it")
     for s, e in blacks:
-        seen = [a for a in heard if a.get("sense") == "look" and s - LOOK_TOLERANCE_S <= float(a["flag"]) <= e + LOOK_TOLERANCE_S]
+        seen = [a for a in heard if a.get("sense") == "look" and s - 0.1 <= float(a["flag"]) <= e + 0.1]
         if seen:
             notes.append(f"intended black {s:.2f}-{e:.2f} s, looked at by {seen[-1].get('by')}: {seen[-1]['evidence']}")
         else:

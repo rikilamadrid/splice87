@@ -638,8 +638,8 @@ def model_problem(spec):
         return "speech_tokenizer/ has no weights: the download is incomplete; run voice_lab.py setup --yes again"
     empty = [p.name for p in weights if not p.exists() or p.stat().st_size == 0]
     if empty:
-        return (f"speech_tokenizer/{empty[0]} is empty or its link is broken: remove that file, then run "
-                "voice_lab.py setup --yes again")
+        return (f"speech_tokenizer/{empty[0]} is empty or its link is broken: remove it and the file it "
+                "points to in blobs/, then run voice_lab.py setup --yes again")
     return None
 
 
@@ -729,6 +729,8 @@ def cmd_setup(a):
         run([py, "-c", "import sys; from huggingface_hub import snapshot_download as d; "
              "print(d(sys.argv[1], revision=sys.argv[2]))", s["model"], s["revision"]], timeout=7200,
             env={**os.environ, "HF_HUB_DISABLE_TELEMETRY": "1"})
+        if problem := model_problem(s):
+            raise LabError(f"{n} was downloaded but still cannot load: {problem}")
     print("setup complete")
     return 0
 

@@ -876,10 +876,10 @@ def release_if_safe(env, kind, note, project=None, tokens=None):
         q = load_queue()
         o = occupancy(q, lease)
         wanted = [r for r in waiting(q) if not same(r["holder"], lease.get("holder"))]
-        if safe and kind == "compacting" and not wanted:
+        if kind == "compacting" and not wanted:
             # A background build may be between two saves. The holder stays active, so a later waiter gets the lease
             # by the ordinary rule: saved, and no Premiere change for idle_release_s.
-            return False, "nobody else waits for it"
+            return False, "nobody else waits for it" + ("" if safe else f" ({why})")
         if not safe:
             o["state"] = kind            # the reaper releases it once it becomes safe and someone waits
             S.save(queue_path(), q)

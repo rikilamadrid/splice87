@@ -32,8 +32,8 @@ CHATTERBOX_PARAMS = ("exaggeration", "cfg_weight", "temperature", "repetition_pe
 
 def hopeless(done, items):
     """Why the rest of the batch would fail too, or None: nothing has worked yet, and the engine either says that a part
-    of the model is not loaded or has failed with the same words on two different texts and two different references. A
-    runaway or silent take depends on its seed and never condemns the batch."""
+    of the model is not loaded or has failed with the same words on two different texts and every reference it could be
+    blamed on (two, or the only one in the batch). A runaway or silent take depends on its seed and never condemns the batch."""
     if not done or any(r["ok"] for r in done):
         return None
     last = done[-1]["error"]
@@ -42,7 +42,8 @@ def hopeless(done, items):
     if "runaway generation" in last or "returned no audio" in last:
         return None
     same = [i for r, i in zip(done, items) if r["error"] == last]
-    if len({i["text"] for i in same}) > 1 and len({i["ref_audio"] for i in same}) > 1:
+    if len({i["text"] for i in same}) > 1 and \
+            len({i["ref_audio"] for i in same}) >= min(2, len({i["ref_audio"] for i in items})):
         return last
     return None
 
