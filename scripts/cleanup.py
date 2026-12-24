@@ -234,7 +234,9 @@ def read_jsonl(path):
 
 # ---------------------------------------------------------------- the production and its facts
 
-def production_root(project, pol):
+def production_root(project, pol, inside_channel=False):
+    """The production folder itself. inside_channel also accepts a film kept inside a channel folder, by its own
+    lifecycle record: only for copy-only commands, since other_productions() does not read its sibling films."""
     p = Path(project).expanduser()
     if p.is_symlink():
         raise Refused(f"{p} is a symlink: name the production folder itself")
@@ -245,6 +247,8 @@ def production_root(project, pol):
     if not root.is_dir():
         raise Refused(f"not a folder: {root}")
     prod = L.production_of(root, pol)
+    if inside_channel and prod is not None:
+        prod = L.recorded_inside(root, prod) or prod
     if prod is None or Path(L.resolved(prod)) != root:
         raise Refused(f"{root} is not a production folder (no .prproj, CLAUDE.md or .film-editor/, or it lies inside "
                       f"{prod}): name the production folder itself")
@@ -2560,7 +2564,7 @@ def archive_products(project, to=None, vault=False, collection=None, film=None, 
     folder the director names (--to). Without apply it only reports the layout. Never removes or changes anything
     in the production except recording the archive in .film-editor/final-products.json."""
     pol = pol if pol is not None else S.load_policy()
-    root = production_root(project, pol)
+    root = production_root(project, pol, inside_channel=bool(vault))
     try:
         L.gate(root, L.ARCHIVAL_STATES, "final-products archive", pol)
     except L.Refused as e:
