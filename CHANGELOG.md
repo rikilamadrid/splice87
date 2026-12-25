@@ -16,6 +16,8 @@ Release notes: [docs/releases/1.39.1.md](docs/releases/1.39.1.md).
   folder and could remove media a sibling film still uses; a record copied deeper inside a production could also answer
   for it. Only `vault.py archive` and `cleanup.py archive-products --vault` now read a channel film's own record, and only
   for a direct child of the channel with its own project file or CLAUDE.md and a real (not linked) record.
+  A film with its project only in a sub-folder, or `Channel/Season/Film`, is no longer accepted. This holds for a channel
+  directly under a configured production root; elsewhere each recorded film folder is its own production, as before.
 
 ## 1.39.0 — 2026-12-24
 
