@@ -6,6 +6,15 @@ All notable changes to SPLICE87 (formerly Film Editor), by Lamadrid Labs. The fo
 - **MINOR**: new backward-compatible capabilities and integrations.
 - **MAJOR**: breaking changes, with migration instructions.
 
+## Unreleased
+
+### Fixed
+
+- **Channel films are copy-only.** In 1.39.0 `vault.py reclaim-plan`/`reclaim-apply` accepted a film inside a channel
+  folder and could remove media a sibling film still uses; a record copied deeper inside a production could also answer
+  for it. Only `vault.py archive` and `cleanup.py archive-products --vault` now read a channel film's own record, and only
+  for a direct child of the channel with its own project file or CLAUDE.md and a real (not linked) record.
+
 ## 1.39.0 — 2026-12-24
 
 Release notes: [docs/releases/1.39.0.md](docs/releases/1.39.0.md).

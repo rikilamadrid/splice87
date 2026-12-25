@@ -2566,7 +2566,7 @@ def archive_products(project, to=None, vault=False, collection=None, film=None, 
     pol = pol if pol is not None else S.load_policy()
     root = production_root(project, pol, inside_channel=bool(vault))
     try:
-        L.gate(root, L.ARCHIVAL_STATES, "final-products archive", pol)
+        L.gate(root, L.ARCHIVAL_STATES, "final-products archive", pol, channel_films=bool(vault))
     except L.Refused as e:
         raise Refused(str(e))
     if bool(vault) == bool(to):

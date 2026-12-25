@@ -1000,6 +1000,7 @@ class Gates(Base):
         for f in (film, other):
             (f / ".film-editor").mkdir(parents=True)
             (f / "a.txt").write_text("x")
+            (f / "a.prproj").write_text("x")
         def record(folder, state):
             steps = L.STATES[:L.STATES.index(state) + 1]
             history = [{"from": x, "to": y, "at": L.now(), "by": "t"} for x, y in zip(steps, steps[1:])]
@@ -1010,9 +1011,31 @@ class Gates(Base):
             (folder / L.STATE_FILE).write_text(json.dumps(doc))
         record(film, "approved")
         record(other, "editing")
-        gate = lambda p: L.gate(p, L.ARCHIVAL_STATES, "vault archive", self.pol)  # noqa: E731
+        gate = lambda p: L.gate(p, L.ARCHIVAL_STATES, "vault archive", self.pol, channel_films=True)  # noqa: E731
         self.assertEqual(gate(film), "approved")
         self.assertEqual(gate(film / "a.txt"), "approved")
+        # anything that removes or moves files still sees the channel: sibling films may use this film's media
+        with self.assertRaisesRegex(L.Refused, "Channel is Active"):
+            L.gate(film, L.ARCHIVAL_STATES, "cleanup", self.pol)
+        with mock.patch.object(L.S, "load_policy", return_value=self.pol):      # the vault gate reads the host policy
+            self.vault.archive(film, "Productions/Film 01")                      # the copy itself is allowed
+            record(film, "local-cleanup")
+            with self.assertRaisesRegex(V.VaultError, "reclaim-plan refused: Channel is Active"):
+                self.vault.reclaim_plan(film, "Productions/Film 01", self.tmp / "plan.json")
+        record(film, "approved")
+        # a stray record deeper in an editing film never answers, and neither does a linked record
+        stray = other / "old"
+        (stray / ".film-editor").mkdir(parents=True)
+        (stray / "a.prproj").write_text("x")
+        record(stray, "approved")
+        with self.assertRaisesRegex(L.Refused, "Film 02 is Editing"):
+            gate(stray)
+        linked = channel / "Film 03"
+        linked.mkdir()
+        (linked / "a.prproj").write_text("x")
+        (linked / ".film-editor").symlink_to(film / ".film-editor")
+        with self.assertRaisesRegex(L.Refused, "Channel is Active"):
+            gate(linked)
         for p, name in ((other, "Film 02 is Editing"), (channel, "Channel is Active"), (channel / "loose", "Channel is Active")):
             with self.assertRaisesRegex(L.Refused, name):
                 gate(p)

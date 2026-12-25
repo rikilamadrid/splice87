@@ -493,28 +493,32 @@ def productions_within(path, pol, depth=4):
 
 def recorded_inside(path, top):
     """The film a path belongs to when `top` (a child of a production root) is only a folder of productions, such as
-    a channel: the nearest folder below `top`, at or above `path`, with its own lifecycle record. `top` itself must
-    be no production (no record, .film-editor/, CLAUDE.md or project file directly in it); otherwise None, so a stray record
-    copied inside a production never answers for it."""
+    a channel: the direct child of `top` holding `path`, if it has its own lifecycle record (a real file, not a link)
+    and its own CLAUDE.md or project file. `top` itself must be no production (no .film-editor/, CLAUDE.md or project
+    file directly in it). Otherwise None, so a stray record deeper inside never answers for a production.
+    Only copy-only commands may use the answer: the reclaim and cleanup scans do not read sibling films."""
     top = Path(top)
     if (top / ".film-editor").exists() or (top / "CLAUDE.md").exists() or not top.is_dir() or \
             any(is_project_file(x) for x in top.iterdir() if x.is_file()):
         return None
     p = Path(path).expanduser().resolve()
-    for c in [p, *p.parents]:
-        if c == top or not c.is_relative_to(top):
-            return None
-        if state_path(c).is_file():
-            return c
-    return None
+    if p == top or not p.is_relative_to(top):
+        return None
+    film = top / p.relative_to(top).parts[0]
+    record = state_path(film)
+    if not record.is_file() or record.is_symlink() or record.parent.is_symlink():
+        return None
+    return film if (film / "CLAUDE.md").is_file() or _has_project(film) else None
 
 
-def gate(path, allowed, action, pol=None):
+def gate(path, allowed, action, pol=None, channel_films=False):
     """Refuse an archival, cleanup or relocation command on a production that is protected or not in an allowed
     state. A path that is a production root, or holds productions without being inside one (a folder of
     productions, an ancestor), is refused outright: name one production at a time. A path that belongs to no
     production and holds none (a Takeout folder, scratch) passes. Returns the production's state (or None).
-    Closing a project in Premiere never changes the state: only lifecycle.py set does."""
+    Closing a project in Premiere never changes the state: only lifecycle.py set does.
+    channel_films lets a film inside a channel folder answer with its own record; pass it only where nothing is
+    removed or moved."""
     pol = pol if pol is not None else S.load_policy()
     if is_protected(path, pol):
         raise Refused(f"{action} refused: {Path(index_key(path)).name} is a protected production (never touched)")
@@ -530,7 +534,8 @@ def gate(path, allowed, action, pol=None):
         raise Refused(f"{action} refused: {prod.name} is a protected production (never touched)")
     if not prod.is_dir():
         raise Refused(f"{action} refused: the production folder {prod} is missing, so its lifecycle cannot be checked")
-    prod = recorded_inside(path, prod) or prod
+    if channel_films:
+        prod = recorded_inside(path, prod) or prod
     if is_protected(prod, pol):
         raise Refused(f"{action} refused: {prod.name} is a protected production (never touched)")
     doc = load(prod)

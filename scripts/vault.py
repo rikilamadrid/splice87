@@ -920,7 +920,7 @@ class Vault:
             return op['result']
 
     def _archive(self, source, relative, exclude=()):
-        lifecycle_gate(source, 'ARCHIVAL_STATES', 'vault archive')
+        lifecycle_gate(source, 'ARCHIVAL_STATES', 'vault archive', channel_films=True)  # copy-only
         with self.locked() as root:
             given = Path(source).expanduser().resolve(strict=True)
             if given.is_relative_to(root) or root.is_relative_to(given):
@@ -1213,13 +1213,13 @@ def relink(project, old_root, new_root, output, vault_root=None):
             'relative': list(relative.values()), 'missing_after_rewrite': [r['new'] for r in missing]}
 
 
-def lifecycle_gate(path, allowed, action):
+def lifecycle_gate(path, allowed, action, channel_films=False):
     """SPLICE87 production lifecycle: archival, cleanup and relocation only for productions in an allowed state,
     never for protected ones (lifecycle.gate). Paths outside every production pass."""
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import lifecycle as L
     try:
-        L.gate(path, getattr(L, allowed), action)
+        L.gate(path, getattr(L, allowed), action, channel_films=channel_films)
     except L.Refused as e:
         raise VaultError(str(e)) from e
 
