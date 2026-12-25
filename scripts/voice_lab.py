@@ -623,7 +623,7 @@ def model_cached(spec):
 
 
 def model_problem(spec):
-    """Why a cached model cannot load, or None. NS001 (2026-12-23) lost two whole batches to this: the engine reports
+    """Why a cached model cannot load, or None. A film on 2026-12-23 lost two whole batches to this: the engine reports
     only "Speech tokenizer not loaded", once per take, after a load of up to half an hour."""
     snap = hf_hub_dir() / ("models--" + spec["model"].replace("/", "--")) / "snapshots" / spec["revision"]
     if spec["family"] != "qwen3":
@@ -1568,11 +1568,47 @@ def fake_generate(items, sr=24000):
     return {"ok": True, "items": res, "load_s": 0, "peak_memory_gb": 0, "family": "fake"}
 
 
-def generate(cfg, eng, items, workdir, wait_s=600):
-    """Run one engine job: admission (memory, one engine process at a time), a niced worker, results read back.
-    The worker exits at the end of the job, which returns the model's memory to the system."""
-    spec = engine(eng)
-    if not items:
+LOAD_TIMEOUT_S = 2400             # the slowest load recorded from the disk image took 1,895 s
+ENGINE_CORES = 2.0                # what a niced MLX worker keeps busy beside the GPU
+
+
+def declared_peak_gb(spec):
+    """What the host must be able to give an engine at its worst moment: its measured peak, never the smaller figure it
+    settles at. The peak grows with the longest single clip, which is turned into sound in one step (`max_item_words`)."""
+    return float(spec.get("start_peak_gb") or spec.get("memory_gb", 8))
+
+
+@contextlib.contextmanager
+def engine_admission(eng, spec, workdir, audio_s, cfg, wait_s=600):
+    """A model load, admitted like every other heavy job on this host: room on the drive for the audio, then a
+    reservation in the host resource broker for the engine's measured peak. The broker looks at memory pressure,
+    swap-out rate and free memory now, and at what every other session reserved. There is no ceiling on swap already
+    in use: swap left over from earlier work is not a reason to wait."""
+    import resource_broker as RB
+    workdir = Path(workdir)
+    admit(workdir, max(0.05 * GiB, audio_s * SR * 3 * 4), cfg, "narration audio")      # raw, processed, assembled, spare
+    if is_internal(workdir) and not cfg.get("allow_internal"):
+        raise Refused(f"{workdir} is on the internal disk: generated voice goes to the production drive")
+    try:
+        with RB.reservation(f"voice-lab:{eng}", "heavy", cores=ENGINE_CORES, mem_gb=declared_peak_gb(spec),
+                            wait_max=wait_s, command=f"voice_lab {eng} in {workdir}") as grant:
+            deadline, need = time.time() + wait_s, float(spec.get("memory_gb", 8))
+            while (available_memory_gb() or 0) < need:      # memory held by programs nobody reserved for
+                if time.time() > deadline:
+                    raise Refused(f"not enough free memory for {eng}: {available_memory_gb()} GB available, {need:g} GB "
+                                  "needed. Close memory-heavy apps or wait for other jobs; nothing was generated")
+                time.sleep(10)
+            yield grant
+    except RB.BrokerError as e:
+        raise Refused(f"{eng} was not loaded: {e}. Nothing was generated") from e
+
+
+def generate(cfg, eng, items, workdir, wait_s=600, extra=None, spec=None):
+    """Run one engine job: admission (drive, host resource broker, one engine process at a time), a niced worker,
+    results read back. The worker exits at the end of the job, which returns the model's memory to the system.
+    `extra` adds worker options to the job (embed, probe); `spec` replaces the catalogue entry (a probe needs less)."""
+    spec = spec or engine(eng)
+    if not items and not extra:
         return {"ok": True, "items": []}
     if spec["family"] == "fake":
         for it in items:
@@ -1582,6 +1618,10 @@ def generate(cfg, eng, items, workdir, wait_s=600):
         if failed:
             print(f"warning: {len(failed)} take(s) failed: {failed[0].get('error')}", file=sys.stderr)
         return out
+    longest = max((len(i["text"].split()) for i in items), default=0)
+    if spec.get("max_item_words") and longest > spec["max_item_words"]:
+        raise Refused(f"one clip has {longest} words; {spec['max_item_words']} is the longest measured within the "
+                      f"{declared_peak_gb(spec):g} GB {eng} reserves. Split it at a paragraph")
     if backend() != spec.get("environment"):
         raise Refused(f"{eng} needs the {spec.get('environment')} backend; this host offers {backend() or 'none'}")
     py = env_python(cfg, spec["environment"])
@@ -1600,29 +1640,31 @@ def generate(cfg, eng, items, workdir, wait_s=600):
         time.sleep(5)
         lock = engine_lock(cfg)
     try:
-        need = float(spec.get("memory_gb", 8))
-        while (available_memory_gb() or 0) < need:
-            if time.time() > deadline:
-                raise Refused(f"not enough free memory for {eng}: {available_memory_gb()} GB available, {need} GB "
-                              "needed. Close memory-heavy apps or wait for other jobs; nothing was generated")
-            time.sleep(10)
-        workdir = Path(workdir)
-        workdir.mkdir(parents=True, exist_ok=True)
-        job = workdir / "engine-job.json"
-        res = workdir / "engine-result.json"
         for it in items:  # a model that never stops talking is cut off, not left to fill the disk
             it.setdefault("max_audio_s", max_audio_s(it["text"]))
-        write_json(job, {"family": spec["family"], "model": spec["model"], "revision": spec["revision"],
-                         "items": items})
-        env = {**os.environ, "HF_HUB_OFFLINE": "1", "HF_HUB_DISABLE_TELEMETRY": "1", "TOKENIZERS_PARALLELISM": "false"}
-        env.pop("PYTHONPATH", None)
-        t0 = time.time()
-        r = guarded_run(["nice", "-n", "10", str(py), "-I", str(ASSETS / "worker_mlx.py"), str(job), str(res)],
-                        env=env, timeout=max(600, 120 * len(items)))
+        workdir = Path(workdir)
+        with engine_admission(eng, spec, workdir, sum(i["max_audio_s"] for i in items), cfg,
+                              max(0, deadline - time.time())):
+            workdir.mkdir(parents=True, exist_ok=True)
+            job = workdir / "engine-job.json"
+            res = workdir / "engine-result.json"
+            res.unlink(missing_ok=True)      # an old result must never be read as this job's
+            write_json(job, {"family": spec["family"], "model": spec["model"], "revision": spec["revision"],
+                             "cache_limit_gb": spec.get("cache_limit_gb"), "items": items, **(extra or {})})
+            env = {**os.environ, "HF_HUB_OFFLINE": "1", "HF_HUB_DISABLE_TELEMETRY": "1",
+                   "TOKENIZERS_PARALLELISM": "false"}
+            env.pop("PYTHONPATH", None)
+            t0 = time.time()
+            r = guarded_run(["nice", "-n", "10", str(py), "-I", str(ASSETS / "worker_mlx.py"), str(job), str(res)],
+                            env=env, timeout=max(LOAD_TIMEOUT_S, LOAD_TIMEOUT_S + 120 * len(items)))
         if not res.exists():
             raise LabError(f"engine worker failed (exit {r.returncode}): {r.stderr.strip()[-800:]}")
         out = read_json(res)
         out["wall_s"] = round(time.time() - t0, 2)
+        peak = (out.get("footprint_gb") or {}).get("peak")
+        if peak and peak > declared_peak_gb(spec) * 1.1:
+            print(f"warning: {eng} peaked at {peak:g} GB but declares {declared_peak_gb(spec):g}: raise start_peak_gb in "
+                  "assets/voice-lab/engines.json", file=sys.stderr)
         failed = [i for i in out["items"] if not i.get("ok")]
         if failed:
             print(f"warning: {len(failed)} take(s) failed: {failed[0].get('error')}", file=sys.stderr)

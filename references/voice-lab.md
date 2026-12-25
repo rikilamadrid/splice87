@@ -62,10 +62,25 @@ refused unless the configuration allows it.
 
 ## Resources
 
-One engine process at a time across every agent (a lock in the engine home), started with `nice`, admitted only
-when the system reports enough free memory for the model (macOS `memory_pressure`; Qwen 1.7B peaked at about
-9.2 GB on a 24 GB M5, Qwen 0.6B about 7 GB, Chatterbox about 4.9 GB). The worker exits after each job, which
-returns the model memory. Measured on that machine with synthetic reference voices (`docs/evidence/voice-lab.json`):
+One engine process at a time across every agent (a lock in the engine home), started with `nice`. A model load is
+admitted like every other heavy job on the host, by the resource broker (`scripts/resource_broker.py`): Qwen 1.7B
+reserves its measured peak of 17 GB (`start_peak_gb` in `engines.json`; the other engines reserve their declared
+`memory_gb`, which is not a measured peak), and waits for normal memory pressure, no active
+swapping out and enough free memory. **No production sets its own swap limit**: swap left over from earlier work is not a
+reason to wait.
+
+**What the 17 GB reservation means for a host:** Qwen 1.7B needs a 24 GB machine or larger, and under 48 GB the
+Adobe apps closed, because the broker protects memory for them while they run. Smaller hosts use another engine. After
+three deferrals within two hours the broker refuses further tries under the same job name (`resource_broker.py status`
+shows them); `preflight` does not check this. A voice job started inside a smaller outer reservation (`run`,
+`scratch.py run`) uses that reservation instead of its own, so do not wrap voice jobs. The drive is checked first (room for the audio, never the internal disk), and the model must still fit in
+the memory that is available (Qwen 1.7B settles at about 9.2 GB on a 24 GB M5, Qwen 0.6B about 7 GB, Chatterbox about
+4.9 GB). Memory grows with the
+longest single clip: clips up to about 40 s peaked near 10 GB, one of 64 s took 15.6 GB in one step, so a longer one is
+refused (`max_item_words`). A job that peaks above what its engine declares says so. The worker
+reads every weight file completely before the GPU uses it: weights read on demand from a slow or busy drive end in
+a GPU timeout, which used to surface only as "speech tokenizer not loaded". It exits after each job, which returns the
+model memory. Measured on that machine with synthetic reference voices (`docs/evidence/voice-lab.json`):
 cold loads of 50–117 s from the external cache, generation at 1.75–2.8 s of wall time per second of audio.
 
 ## Workflow
@@ -215,6 +230,37 @@ notes. `--serve` serves it on 127.0.0.1 only and appends notes to `DIR/feedback.
 Spec: `{"title", "subtitle", "criteria": [...], "passages": [{"id", "title", "text", "genuine": {"audio",
 "report"}, "variants": [{"key", "label", "description", "audio", "report", "report_item"}]}]}`. The page and its
 audio stay in the private session folder.
+
+## One performance: continuity
+
+A narration made of separate clips can sound like a voice that keeps starting again. `scripts/voice_continuity.py` finds
+out, for one voice and one script, which way of generating it does not, and lets the director decide by ear:
+
+```bash
+python3 scripts/voice_continuity.py preflight --probe                 # environment, model, drive, memory; the tokenizer alone
+python3 scripts/voice_continuity.py generate --spec SPEC.json --out DIR --dry-run   # what it will cost
+python3 scripts/voice_continuity.py generate --spec SPEC.json --out DIR             # every strategy, one model load
+python3 scripts/voice_continuity.py measure --out DIR                 # words, joins, drift, identity, cost
+python3 scripts/voice_continuity.py blind --out DIR                   # DIR/LISTEN/index.html, and the key in its own folder
+python3 scripts/voice_continuity.py reveal --out DIR --answers voice-listening-answers.json
+```
+
+- **Strategies**: `film` (a clip per paragraph, a reference per direction, each clip levelled alone: how paragraph narration works),
+  `one-reference`, `chained` (the engine continues from its own previous sentences) and `continuous` (the passage in one go).
+  None is assumed better. A repair of one paragraph is compared with and without the sentences before it.
+- **Context** is a job option of the engine worker (`context`, Qwen only): earlier audio and its exact words follow the
+  reference in the prompt, and the voice identity still comes from the genuine recording alone.
+- **The ruler** compares the voice at paragraph joins with the same reading's own sentence boundaries; `recording --audio F`
+  measures a genuine recording. **Not validated:** on 2026-12-25 its limits failed a film's joins, and the narrator's genuine
+  recordings too, so restarts, steps and drift are reported and decide nothing. The word check admits a reading to the
+  test; the identity check is reported per strategy and filters nothing, so read `report.json` before handing the page
+  over.
+- **The blind test** has one loudness, one room tone, shuffled letters and neutral file names. Take 1 is heard unless its
+  words are wrong; no take is chosen for measuring well. The page works offline and never refers to the key.
+- A clip recorded as finished is kept with its request: running `generate` again makes only what is missing or changed.
+  Clips are recorded when the engine job returns, so a run that is interrupted or times out makes them all again.
+
+Measurements decide what is worth hearing. They never decide what sounds like one person speaking.
 
 ## Pronunciation
 

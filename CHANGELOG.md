@@ -6,6 +6,28 @@ All notable changes to SPLICE87 (formerly Film Editor), by Lamadrid Labs. The fo
 - **MINOR**: new backward-compatible capabilities and integrations.
 - **MAJOR**: breaking changes, with migration instructions.
 
+## 1.40.0 — 2026-12-25
+
+Release notes: [docs/releases/1.40.0.md](docs/releases/1.40.0.md).
+
+### Added (Voice Lab continuity, experimental)
+
+- **Narration that sounds like one performance** (`scripts/voice_continuity.py`, [guidance](references/voice-lab.md#one-performance-continuity)):
+  four ways of generating the same passage in one model load, measured at the same joins, and a blind listening page with a
+  separate key. The engine worker can continue from earlier sentences (`context`) while the identity stays with the genuine
+  reference. No strategy is adopted until the voice's owner has listened.
+- **Preflight** for a narration run: environment, model files, drive speed, room, host admission and, with `--probe`, the
+  speech tokenizer alone with its real error.
+
+### Fixed (Voice Lab)
+
+- A model load goes through the host resource broker, with Qwen 1.7B's measured 17 GB peak instead of a smaller declared
+  figure, and checks the drive first. No absolute swap limit is involved. Under 48 GB, close Adobe apps first; hosts
+  under 24 GB cannot load Qwen 1.7B.
+- Weight files are read completely before the GPU uses them. Weights read on demand from a busy USB drive ended in a GPU
+  timeout, one cause of "speech tokenizer not loaded".
+- "Speech tokenizer not loaded" now carries the engine's own reason, and stops the job before any take is attempted.
+
 ## 1.39.1 — 2026-12-25
 
 Release notes: [docs/releases/1.39.1.md](docs/releases/1.39.1.md).

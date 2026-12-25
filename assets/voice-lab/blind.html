@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="connect-src 'none'; script-src 'unsafe-inline'; form-action 'none'">
+<title>__TITLE__</title>
+<style>
+:root{--bg:#f6f4ef;--card:#fff;--ink:#1c1b19;--soft:#6a665e;--line:#ddd8cd;--accent:#8a5a12;--on:#fff}
+@media(prefers-color-scheme:dark){:root{--bg:#171613;--card:#211f1b;--ink:#f0ece2;--soft:#a9a395;--line:#3a372f;--accent:#e0a84a;--on:#171613}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.55 -apple-system,system-ui,sans-serif}
+main{max-width:820px;margin:0 auto;padding:36px 20px 120px}h1{font-size:28px;line-height:1.2;margin:0 0 10px}h2{font-size:21px;margin:44px 0 4px}
+p{margin:8px 0}.soft{color:var(--soft)}details{margin:6px 0 12px}summary{cursor:pointer;color:var(--soft)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px 18px;margin:12px 0}
+.top{display:flex;align-items:center;gap:14px;flex-wrap:wrap}.letter{font-size:24px;font-weight:700;width:28px}
+button{font:inherit;border:1px solid var(--line);background:transparent;color:var(--ink);border-radius:9px;padding:9px 15px;cursor:pointer}
+button:focus-visible,input:focus-visible,textarea:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+.play{min-width:92px;background:var(--accent);border-color:var(--accent);color:var(--on);font-weight:600}
+.bar{flex:1;min-width:150px;height:44px;display:flex;align-items:center}.bar input{width:100%;accent-color:var(--accent)}
+.tap{border-width:2px;border-color:var(--accent);font-weight:600}.time{font-variant-numeric:tabular-nums;color:var(--soft);min-width:84px;text-align:right}
+.q{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px}.q>span:first-child{flex:1 1 300px}
+.q label{position:relative;display:inline-block}.q input{position:absolute;opacity:0;inset:0}
+.q label span{display:inline-block;width:38px;text-align:center;border:1px solid var(--line);border-radius:8px;padding:5px 0}
+.q input:checked+span{background:var(--accent);color:var(--on);border-color:var(--accent)}.q input:focus-visible+span{outline:3px solid var(--accent);outline-offset:2px}
+.best label span{width:auto;padding:5px 14px}textarea{width:100%;font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:9px;padding:10px;margin-top:12px}
+footer{position:fixed;inset:auto 0 0 0;background:var(--card);border-top:1px solid var(--line)}footer div{max-width:820px;margin:0 auto;padding:12px 20px;display:flex;gap:14px;align-items:center;justify-content:space-between}
+.save{background:var(--accent);border-color:var(--accent);color:var(--on);font-weight:600}
+</style></head><body><main>
+<h1>__TITLE__</h1>
+<p>Same words, same voice, same loudness. Only the way the narration was made is different, and the letters are shuffled in every section.</p>
+<p>Use headphones. Play each sample once from start to finish. Every time the voice seems to <b>start again</b>, press <b>It restarted</b>, or the R key. Then score it. Listen again as often as you like.</p>
+<p class="soft">Your answers stay on this computer. When you finish, press Save answers.</p>
+<div id="parts"></div>
+<label for="notes"><h2>Anything else you heard</h2></label><textarea id="notes" rows="4"></textarea>
+</main><footer><div><span id="state" class="soft" role="status"></span><button class="save" id="save">Save answers</button></div></footer>
+<script>
+const DATA=__DATA__;
+const ASK=[['one','One continuous performance'],['natural','A person speaking naturally'],['me','Sounds like me']];
+const HEAD={main:['Section','Score each sample, then choose the best one.'],repair:['Section','One paragraph was replaced in two of these. Press It restarted if you can tell where.'],long:['Optional','Longer samples. Does the voice change or tire from beginning to end?']};
+const KEY='voice-blind-'+DATA.test;let A={samples:{},best:{},notes:''};
+try{A=Object.assign(A,JSON.parse(localStorage.getItem(KEY)||'{}'))}catch(e){}
+const el=(t,c,x)=>{const n=document.createElement(t);if(c)n.className=c;if(x!=null)n.textContent=x;return n};
+const fmt=s=>Math.floor(s/60)+':'+String(Math.floor(s%60)).padStart(2,'0');
+const all=[];let now=null,total=0;
+const get=c=>A.samples[c]||(A.samples[c]={taps:[],scores:{},played:0});
+function keep(){try{localStorage.setItem(KEY,JSON.stringify(A))}catch(e){}
+ const done=all.filter(s=>!s.optional&&ASK.every(([q])=>(get(s.code).scores||{})[q])).length;
+ document.getElementById('state').textContent=done+' of '+total+' samples scored'}
+function choice(name,values,chosen,on){const g=el('span');g.setAttribute('role','radiogroup');values.forEach(([v,label])=>{const l=el('label'),i=el('input');
+ i.type='radio';i.name=name;i.value=v;i.checked=String(chosen)===String(v);i.setAttribute('aria-label',label);i.onchange=()=>on(v);l.append(i,el('span','',label));g.append(l,' ')});return g}
+DATA.parts.forEach((p,n)=>{const s=el('section'),[h,sub]=HEAD[p.kind];s.append(el('h2','',h+' '+(n+1)+': '+p.title),el('p','soft',sub));
+ const d=el('details');d.append(el('summary','','Read the words'));p.text.forEach(t=>d.append(el('p','',t)));s.append(d);
+ p.samples.forEach(x=>{x.optional=p.kind==='long';all.push(x);if(!x.optional)total++;const c=el('div','card'),t=el('div','top'),au=new Audio('audio/'+x.code+'.wav');au.preload='metadata';x.au=au;
+  const pl=el('button','play','Play'),bar=el('span','bar'),r=el('input'),tm=el('span','time','0:00 / '+fmt(x.seconds)),tap=el('button','tap'),undo=el('button','','Undo');
+  r.type='range';r.min=0;r.max=x.seconds;r.step=.1;r.value=0;r.setAttribute('aria-label','Position in sample '+x.letter);bar.append(r);pl.setAttribute('aria-label','Play sample '+x.letter);
+  const show=()=>{const k=get(x.code).taps.length;tap.textContent='It restarted'+(k?' ('+k+')':'');undo.hidden=!k};
+  x.tap=()=>{get(x.code).taps.push(+au.currentTime.toFixed(2));show();keep()};x.toggle=()=>au.paused?au.play():au.pause();
+  pl.onclick=()=>x.toggle();tap.onclick=()=>x.tap();undo.onclick=()=>{get(x.code).taps.pop();show();keep()};r.oninput=()=>au.currentTime=+r.value;
+  au.onplay=()=>{all.forEach(o=>o!==x&&o.au.pause());now=x;pl.textContent='Pause'};au.onpause=()=>pl.textContent='Play';au.onended=()=>{get(x.code).played++;keep()};
+  au.ontimeupdate=()=>{r.value=au.currentTime;tm.textContent=fmt(au.currentTime)+' / '+fmt(au.duration||x.seconds)};au.onerror=()=>tm.textContent='cannot play';
+  t.append(el('span','letter',x.letter),pl,bar,tm,tap,undo);c.append(t);show();
+  ASK.forEach(([q,label])=>{const row=el('div','q');row.append(el('span','',label),choice(x.code+q,[1,2,3,4,5].map(v=>[v,v]),get(x.code).scores[q],v=>{get(x.code).scores[q]=v;keep()}));c.append(row)});s.append(c)});
+ const b=el('div','q best');b.append(el('span','','The best of these'),choice('best'+n,[...p.samples.map(x=>[x.code,x.letter]),['none','None']],A.best[n],v=>{A.best[n]=v;keep()}));s.append(b);document.getElementById('parts').append(s)});
+const notes=document.getElementById('notes');notes.value=A.notes||'';notes.oninput=()=>{A.notes=notes.value;keep()};
+document.onkeydown=e=>{if(e.target.tagName==='TEXTAREA'||e.metaKey||e.ctrlKey||e.altKey)return;if(e.key.toLowerCase()==='r'&&now){e.preventDefault();now.tap()}};
+document.getElementById('save').onclick=()=>{const u=URL.createObjectURL(new Blob([JSON.stringify(Object.assign({test:DATA.test,at:new Date().toISOString()},A),null,1)],{type:'application/json'}));
+ const a=el('a');a.href=u;a.download='voice-listening-answers.json';a.click();setTimeout(()=>URL.revokeObjectURL(u),5000);document.getElementById('state').textContent='Saved to your Downloads folder as voice-listening-answers.json'};
+keep();
+</script></body></html>
